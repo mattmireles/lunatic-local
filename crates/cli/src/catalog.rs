@@ -237,6 +237,15 @@ const APPLE_ONLY_HW: &[&str] = &["apple-silicon"];
 // zero-`cuBLAS` CUDA engine on NVIDIA DGX Spark `GB10` (`sm_121a`) and RTX 3090 (`sm_86`).
 // The NVFP4 HF directory loads only on the CUDA engine (`DORY2_CUDA_HW`).
 const DORY2_CUDA_HW: &[&str] = &["nvidia-dgx-spark", "nvidia-ampere"];
+// Neutrino-2 FV51: Apple Silicon Metal and the zero-NCCL CUDA engine on NVIDIA RTX 3090 (`sm_86`,
+// `TP = 1|2`) plus the Blackwell/DGX Spark targets (`sm_120a` / `sm_121a`).
+const NEUTRINO_HW: &[&str] = &[
+    "apple-silicon",
+    "nvidia-ampere",
+    "nvidia-blackwell",
+    "nvidia-dgx-spark",
+    "nvidia-n1x",
+];
 const DORY2_HW: &[&str] = &["apple-silicon", "amd-rdna-apu", "amd-rdna-dgpu", "intel-arc", "nvidia-dgx-spark", "nvidia-ampere"];
 
 // NemoChonk GGUF (+ resident `.qsc` sidecar): Apple Silicon Metal and zero-cuBLAS CUDA
@@ -483,7 +492,7 @@ pub const MODELS: &[ModelSpec] = &[
         replicated_weight_frac: 0.08,
         supports_vision: true,
         supports_tp: true,
-        features: "vision, DFlash2, mmap PLE",
+        features: "vision, DFlash2, mmap PLE, Linux Vulkan --slots N concurrent greedy decode (M=B rows; sampled/multimodal use c=1)",
         quants: &[
             QuantEntry {
                 name: "NVFP4",
@@ -1250,17 +1259,17 @@ pub const MODELS: &[ModelSpec] = &[
         kv_bytes_per_tok: 32_768.0,
         state_bytes_per_slot: 0.0,
         fixed_gib: 2.23,
-        replicated_weight_frac: 1.0,
+        replicated_weight_frac: 0.15,
         supports_vision: false,
-        supports_tp: false,
-        features: "text only, one slot, FP16 KV, optional EAGLE3 draft, one Metal GPU",
+        supports_tp: true,
+        features: "text only, one slot, FP16 KV, optional EAGLE3 draft, CUDA TP=1|2 (sm_86/sm_120a/sm_121a) or one Metal GPU",
         quants: &[QuantEntry {
             name: "FV51",
             weights_gib: 5.695,
             recommended: true,
             min_tp: 1,
-            hardware_ids: APPLE_ONLY_HW,
-            notes: "Fermion-2 Mac checkpoint directory (4.8 GB); expanded codes need 24 GB+, fused decode 16 GB.",
+            hardware_ids: NEUTRINO_HW,
+            notes: "Fermion-2 checkpoint directory (4.8 GB); CUDA TP=1|2 (expert-parallel + head-sharded attention), fused decode 16 GB+, Metal 16 GB+.",
         }],
     },
     ModelSpec {
@@ -1570,14 +1579,14 @@ pub const MODELS: &[ModelSpec] = &[
         replicated_weight_frac: 1.0,
         supports_vision: false,
         supports_tp: false,
-        features: "speaker embeddings and stateless voiceprint identification only, does not transcribe: 80-bin fbank + ECAPA-TDNN (embed-voice, identify-voice, serve <spk_dir>, --speaker-model) on Linux Vulkan (AMD RDNA / Intel Xe) and NVIDIA CUDA, pure CPU elsewhere",
+        features: "speaker embeddings and stateless voiceprint identification only, does not transcribe: 80-bin fbank + ECAPA-TDNN (embed-voice, identify-voice, serve <spk_dir>, --speaker-model) on Apple Silicon Metal, Linux Vulkan (AMD RDNA / Intel Xe) and NVIDIA CUDA, pure CPU elsewhere",
         quants: &[QuantEntry {
             name: "f16",
             weights_gib: 0.085,
             recommended: true,
             min_tp: 1,
             hardware_ids: ALL_HW_PLUS_CPU,
-            notes: "speaker embedder only, use with embed-voice / identify-voice / serve <spk_dir> or --speaker-model; Vulkan (AMD RDNA / Intel Xe) on Linux, CUDA on NVIDIA, pure CPU everywhere else",
+            notes: "speaker embedder only, use with embed-voice / identify-voice / serve <spk_dir> or --speaker-model; Metal on Apple Silicon, Vulkan (AMD RDNA / Intel Xe) on Linux, CUDA on NVIDIA, pure CPU everywhere else",
         }],
     },
     ModelSpec {

@@ -362,7 +362,7 @@ Weights are 189.7 MiB resident on the GPU (207.6 MiB with step scratch), plus 2 
 
 ### Voice ID (SpeechBrain ECAPA-TDNN speaker embeddings) on Apple Silicon CPU
 
-`lunatic-local` Voice ID (`ecapa_tdnn_speaker`) runs 80-bin SpeechBrain fbank + FP32 ECAPA-TDNN + `mean_var_norm_emb` with 192-dimensional unit embeddings and stateless open-set cosine matching; the CPU engine is the portable backend; the GPU engines are NVIDIA CUDA ([x86 CPU and RTX 3090](#voice-id-speechbrain-ecapa-tdnn-speaker-embeddings-on-x86-cpu-and-nvidia-rtx-3090-cuda-sm_86)) and Linux Vulkan ([AMD RDNA 3.5](#voice-id-speechbrain-ecapa-tdnn-speaker-embeddings-on-amd-rdna-35-vulkan-radeon-890m)), both reproducing the CPU embedding to cosine `1.0`. All figures below are **measured** on an Apple M4 (10 cores, 16 GiB unified memory, macOS 26.6.2 `25G83`), `perf_voice_id` from commit `7893c68` (engine unchanged from `a1e41cf`), built `cargo build --release --locked --no-default-features --features cpu`. Checkpoint: `speechbrain/spkrec-ecapa-voxceleb` revision `0f99f2d0ebe89ac095bcc5903c4dd8f72b367286` exported by `tools/voice_id_reference/export_ecapa.py` (`model.safetensors` 83,246,892 bytes, SHA-256 `1e730b868567dc6b6cddb5c842112797ee27cc005d1609f4a6889523b62aa826`, compatibility key `ecapa_tdnn_speaker:v1:192:1e730b868567dc6b`; uncalibrated — no `operating_point`).
+`lunatic-local` Voice ID (`ecapa_tdnn_speaker`) runs 80-bin SpeechBrain fbank + FP32 ECAPA-TDNN + `mean_var_norm_emb` with 192-dimensional unit embeddings and stateless open-set cosine matching; the CPU engine is the portable backend; the GPU engines are NVIDIA CUDA ([x86 CPU and RTX 3090](#voice-id-speechbrain-ecapa-tdnn-speaker-embeddings-on-x86-cpu-and-nvidia-rtx-3090-cuda-sm_86)), Linux Vulkan ([AMD RDNA 3.5](#voice-id-speechbrain-ecapa-tdnn-speaker-embeddings-on-amd-rdna-35-vulkan-radeon-890m)) and Apple Silicon Metal ([Metal](#voice-id-speechbrain-ecapa-tdnn-speaker-embeddings-on-apple-silicon-metal)), all reproducing the CPU embedding to cosine `1.0`. All figures below are **measured** on an Apple M4 (10 cores, 16 GiB unified memory, macOS 26.6.2 `25G83`), `perf_voice_id` from commit `7893c68` (engine unchanged from `a1e41cf`), built `cargo build --release --locked --no-default-features --features cpu`. Checkpoint: `speechbrain/spkrec-ecapa-voxceleb` revision `0f99f2d0ebe89ac095bcc5903c4dd8f72b367286` exported by `tools/voice_id_reference/export_ecapa.py` (`model.safetensors` 83,246,892 bytes, SHA-256 `1e730b868567dc6b6cddb5c842112797ee27cc005d1609f4a6889523b62aa826`, compatibility key `ecapa_tdnn_speaker:v1:192:1e730b868567dc6b`; uncalibrated — no `operating_point`).
 
 **Embedding latency and memory** (`perf_voice_id --model <spk_dir> --wav <wav> --runs 3 --warmup 1`, median of 3 runs after 1 warmup; the 1.5 s fixture row used `--runs 5` on the SpeechBrain golden `audio.wav`; the other clips are generated harmonic/syllable 16 kHz mono WAVs, so this measures engine cost, not dataset accuracy):
 
@@ -432,7 +432,7 @@ cargo build --release --locked --no-default-features --features cuda --bin lunat
 
 ### Voice ID (SpeechBrain ECAPA-TDNN speaker embeddings) on AMD RDNA 3.5 Vulkan (Radeon 890M)
 
-The Linux Vulkan engine (`model::speaker_embedding::EcapaVk`: GPU SpeechBrain fbank + FP32 ECAPA-TDNN in one shader module over a single arena buffer, no tensor cores, no cooperative matrix) reproduces the CPU engine to `cosine 1.00000000` (network max `|diff|` `4.4e-7`, fbank max `|diff|` `5.4e-4`, every intermediate tap within `2.5e-5`) on the model crate's synthetic checkpoint; candidate profiles enrolled on the CPU or CUDA engine carry over unchanged. Measured on **AMD Ryzen AI 9 HX 370 / Radeon 890M (RADV STRIX1)** with the default `vulkan` build (`cargo test --release --locked -p model --test voice_id_vk -- --nocapture`), using a **synthetic checkpoint with the real model's shapes** (`channels [1024, 1024, 1024, 1024, 3072]`, `res2net_scale 8`, `attention_channels 128`, `embedding_dim 192`) and random weights — the real `speechbrain/spkrec-ecapa-voxceleb` export was not available on this host, so these are shape-equivalent timings, not real-checkpoint numbers:
+The Linux Vulkan engine (`model::speaker_embedding::EcapaVk`: GPU SpeechBrain fbank + FP32 ECAPA-TDNN in two shader modules over a single arena buffer, no tensor cores, no cooperative matrix) reproduces the CPU engine to `cosine 1.00000000` (network max `|diff|` `4.4e-7`, fbank max `|diff|` `5.4e-4`, every intermediate tap within `2.5e-5`) on the model crate's synthetic checkpoint; candidate profiles enrolled on the CPU or CUDA engine carry over unchanged. Measured on **AMD Ryzen AI 9 HX 370 / Radeon 890M (RADV STRIX1)** with the default `vulkan` build (`cargo test --release --locked -p model --test voice_id_vk -- --nocapture`), using a **synthetic checkpoint with the real model's shapes** (`channels [1024, 1024, 1024, 1024, 3072]`, `res2net_scale 8`, `attention_channels 128`, `embedding_dim 192`) and random weights — the real `speechbrain/spkrec-ecapa-voxceleb` export was not available on this host, so these are shape-equivalent timings, not real-checkpoint numbers:
 
 | clip | engine time | RT (real time) | notes |
 |---:|---:|---:|---|
@@ -448,6 +448,29 @@ Arena 269 MiB (weights repacked into 16-wide k blocks at load, fbank tables, scr
 cargo test --release --locked -p model --test voice_id_vk -- --nocapture                     # parity on the synthetic tiny checkpoint
 VOICE_ID_DIR=/path/to/ecapa-tdnn-voxceleb cargo test --release --locked -p model --test voice_id_vk -- --ignored --nocapture   # real-checkpoint parity + latency
 ./target/release/perf_voice_id --model models/ecapa-tdnn-voxceleb --wav clip16k.wav --runs 3 --warmup 1      # backend=vulkan
+```
+
+### Voice ID (SpeechBrain ECAPA-TDNN speaker embeddings) on Apple Silicon Metal
+
+The same `model::speaker_embedding::EcapaVk` engine runs on Apple Silicon through the Metal shim (`metal` feature, the default macOS build). The fbank ops (`8, 9`, `voice_id_fbank.comp`) are transpiled to MSL (17 KiB of static threadgroup memory, inside Metal's 32 KiB limit); the network ops (`0..=7`) are a **native Metal port** (`crates/vk/metal_shaders/voice_id_ops.metal`, same arena layout, `PcVi` push-constant ABI and op numbering as `voice_id_ops.comp`), because an Apple GPU gives a thread ~64 FP32 registers before spilling: the Vulkan GEMM tile (16 rows x 4 frames = 64 accumulators per thread) ran at **0.23 TFLOPS** on an M4 (455 ms for the 30 s network pass), the native 8 x 4 = 32-accumulator tile (`VI_GEMM_BN = 64` on macOS) at **1.7 TFLOPS** (57% of the 2.96 TFLOPS raw FP32 FMA ceiling; `simdgroup_float8x8` FP32 was slower at 0.73 TFLOPS). Math ops in the native shader use `precise::` — Metal's fast-math `tanh(x)` returns `0` for `x >= 44` and `NaN` for `x > ~44.4` (it evaluates `exp(2x)`) and produced `NaN` on real-shape activations. `perf_voice_id --json` reports `backend: "metal"`; `SpeakerEmbeddingEngine::load` picks it automatically, and `--device cpu` still forces the CPU engine.
+
+Measured on **Apple M4 (10-core GPU, 16 GiB unified memory, macOS 26.6.2)** with `cargo test --release --locked --features metal -p model --test voice_id_vk -- --nocapture`: reproduces the CPU engine to `cosine 1.00000000` on the model crate's synthetic tiny checkpoint (1 s / 2 s / 7 s clips: network max `|diff|` `2.6e-7`–`4.9e-7`, fbank max `|diff|` `2.0e-4`–`4.7e-4`, every intermediate tap within `2.1e-5`, 32 s windowed cosine `1.00000000`; on the published shapes every tap within `2.1e-4`). Shape-equivalent latency (`ecapa_vk_real_shape_latency`, `#[ignore]`: a synthetic checkpoint with the published shapes — `channels [1024, 1024, 1024, 1024, 3072]`, `res2net_scale 8`, `attention_channels 128`, `embedding_dim 192` — and random weights; the real export was not present on this host, so these are shape-equivalent timings, not real-checkpoint numbers):
+
+| clip | engine time | RT (real time) | host CPU engine | notes |
+|---:|---:|---:|---:|---|
+| 1 s | **6.5 ms** | 154x | 241 ms | split-K on the GEMMs (few tiles at this length) |
+| 5 s | **15.2 ms** | 328x | 1.09 s | |
+| 15 s | **41 ms** | 369x | 3.23 s | |
+| 30 s | **78 ms** | 386x | 6.49 s | one pass (was 455 ms with the transpiled shader) |
+| 45 s | **122 ms** | 368x | 9.79 s | two 15 s windows, averaged and re-normalized |
+
+Real-checkpoint latency was **not measured** on this host (the pinned `speechbrain/spkrec-ecapa-voxceleb` export was not present); run the ignored real-checkpoint test and `perf_voice_id` above with `--device 0` to record it.
+
+```bash
+cargo test --locked --features metal -p model --test voice_id_vk -- --nocapture                           # parity on the synthetic tiny checkpoint
+cargo test --release --locked --features metal -p model --test voice_id_vk ecapa_vk_real_shape_latency -- --ignored --nocapture  # shape-equivalent latency
+VOICE_ID_DIR=/path/to/ecapa-tdnn-voxceleb cargo test --release --locked --features metal -p model --test voice_id_vk -- --ignored --nocapture
+./target/release/perf_voice_id --model models/ecapa-tdnn-voxceleb --wav clip16k.wav --runs 3 --warmup 1    # backend=metal (device 0)
 ```
 
 ### Nemotron-3-Diarization (speaker diarisation) on NVIDIA Blackwell CUDA (`sm_120a`)
@@ -712,7 +735,7 @@ All configurations run with lossless `FP16` SWA-2048 + Global NoPE KV (`kv=swa_f
 
 | Muse Glimmer 1.5 30B Checkpoint + `DFlash-2` (`ctx = 32,768`, `TP = 1`) | Total Mem (`FP16` KV) | `pp4096` Prefill | Plain `M=1` Decode (% of `233.5 GB/s` Roof) | `DFlash-2` Greedy LRU-512 (3-trial median) | `DFlash-2` Greedy (`T=0`) JSON / Code / Math | `DFlash-2` Sampled (`T=0.6`) JSON / Code / Math |
 |---|---:|---:|---:|---:|---:|---:|
-| **Official HF `NVFP4`** (`meta-models/…-NVFP4` + `…-NVFP4-assistant`) | `25.63 GiB` | **`4,436.3–4,570.1 tok/s`** (`4,438–4,606` `pp2048`) | `14.77 tok/s` (**`94.4%`**, `220.3 GB/s`) | **`99.46–104.52 tok/s`** (`8.52–8.96` tok/rnd, best `104.76`*) | **`126.0–131.8 / 80.8–85.2 / 110.6–115.6 tok/s`** (`92.9` Code @ `0.55`) | **`125.8–126.0 / 74.1 / 88.8–94.0 tok/s`** |
+| **Official HF `NVFP4`** (`meta-models/…-NVFP4` + `…-NVFP4-assistant`) | `25.63 GiB` | **`4,436.3–4,570.1 tok/s`** (`4,438–4,606` `pp2048`) | `14.77 tok/s` (**`94.4%`**, `220.3 GB/s`) | **`99.46–104.52 tok/s`** (`8.52–8.96` tok/rnd, best `104.76`*) | **`126.0–131.8 / 80.8–85.2 / 110.6–115.6 tok/s`** (`92.9` Code @ `0.55`) | **`135.5 / 92.8 / 114.0 tok/s`** (`109.4` LRU-512, `37.1` Prose, `Tree-32`) |
 | **GGUF `NVFP4`** (`unsloth` + `dflash-NVFP4.gguf`) | `25.73 GiB` | **`4,174.1 tok/s`** | `14.76 tok/s` (**`94.3%`**, `220.2 GB/s`) | **`100.93 tok/s`** (`8.66` tok/rnd, best `100.97`) | **`137.4 / 87.6 / 99.3 tok/s`** (`12.40` tok/rnd JSON) | **`125.3 / 77.9 / 91.7 tok/s`** |
 | **Official HF `NVFP4` + BF16 Assistant** (`…-assistant -> Q8_0`) | `26.95 GiB` | **`4,186.7 tok/s`** | `14.77 tok/s` (`94.4%`) | **`82.38 tok/s`** (`7.74` tok/rnd, best `82.84`) | **`120.2 / 75.5 / 109.0 tok/s`** (`249/249` JSON) | `114.5 / 60.3 / 86.1 tok/s` |
 | **Official Meta GGUF `INT4-Q4_K`** (`+ dflash-INT4-Q4_K.gguf`) | `25.38 GiB` | `845.1 tok/s` | `14.24 tok/s` (**`91.0%`**, `212.4 GB/s`) | **`86.98 tok/s`** (**`9.12` tok/rnd**, best `87.07`) | **`95.3 / 58.4 / 81.8 tok/s`** (`95.8 / 64.9 / 87.4` `TREE=32`) | **`95.3 / 54.5 / 70.2 tok/s`** |
@@ -1028,6 +1051,25 @@ End-to-end on the same host (`ctx 8192`, `chunk 512`, `FP16` KV, 512-token BST p
 | `TP=4` | DFlash-2 `n-gen=512` | `236.9 tok/s` (`2.16 s`) | **`308.8 tok/s`** (`1.65 s`) | **1.30×** |
 
 `verify_block16` is per target-verify round; end-to-end DFlash includes draft/accept-length differences from FP reordering, so its speedups need not equal the per-round ratio. VRAM is `13.74 GiB/rank` at `TP=2` (`+4.81 GiB` draft/shortlist on rank 0) and `7.81 / 7.20 / 7.20 / 7.20 GiB` at `TP=4`. **Drafter on `sm_86`:** `DFlashCuda` (the drafter of the tiled engines) used to load every NVFP4 drafter weight without its per-tensor `.scale` — the GGUFs name it after the stem (`blk.0.attn_q.scale`, `fc.scale`) while the lookup built `{name}.scale` — so `dflash-Muse-Glimmer-1.5-30B-NVFP4.gguf` proposed token 0 for every slot (`1.03 tok/step`). With the stem-named lookup fixed, all three drafters accept alike on the `Q4_K` target at `TP=2` (511-token BST prompt): **Q4_K `9.66 tok/step` / `491 tok/s`**, **Q8_0 `9.12 tok/step` / `400 tok/s`**, **NVFP4 `8.96 tok/step` / `331 tok/s`** (the NVFP4 drafter runs the generic `IMMA` kernels on Ampere, the tiled Q4_K drafter the dedicated ones). A drafter that is not a Q4_K export must be passed with `--draft` (`discover_glimmer_dflash` only auto-discovers a drafter containing a `Q4_K` tensor). Tests: `qsc_parity::qsc_coal_m_splitk_parity_and_determinism` (7 formats × `m = 4/5/7/8/9/16` × `split = 2/4/7`, deterministic and within `1e-4` of the split-free launch), `GLIMMER_TOY_Q8=1 glimmer_toy_parity` (covers `m = 1/4/15/16/17/32/63/64/65/129`), `glimmer_smoke::glimmer_q8_verify_splitk_bench` and `glimmer_q8_m1_splitk_bench` (`--ignored`), and `tp_tree_gather` at `TP=2/4` on the real `Q8_0` checkpoint. Recipe: [recipes/muse-glimmer-1.5/muse-glimmer-1.5-rtx3090.md](../recipes/muse-glimmer-1.5/muse-glimmer-1.5-rtx3090.md#q8_0-on-2--4-rtx-3090-tp--2--tp--4).
+
+### 3a.2 Muse Glimmer 1.5 30B `T > 0` Depth-Seeded Tree-16 & `Q8_0`-KV Tree Compaction on RTX 3090 (`sm_86`)
+
+Measured on the same RTX 3090 (`sm_86`) host (`ctx=4096`, `n-gen=256`, `T=0.7, top_k=40, top_p=0.9, seed=42` for `Q4_K`; `T=0.0` & `T=0.6` for `NVFP4`). Previously `GlimmerQ4kCuda`/`TpNGlimmer` bypassed DFlash-2 whenever `T > 0` (falling back to plain `M=1` host-sampled decode at `50.7 / 58.6 tok/s`) and `GlimmerCuda` disabled tree verification on `sm_86` and `Q8_0` global KV. Now:
+
+- **`GlimmerQ4kCuda` (`TP=1`)** CUDA-graphs `GlimmerHead::AllLogits`, applies `logit_scale` + `final_logit_softcapping` in place (`gl_logit_softcap_argmax`), and samples all rows on GPU via depth-seeded `ink2_sample_rows_f32` (reading back only 64 B of `u32` token IDs).
+- **`TpNGlimmer` (`TP=2|4`)** scales/softcaps each rank's vocab shard in VRAM, DMAs shards to a pinned `HostMappedBuffer` in parallel, gathers them into a `12.9 MiB` device buffer on rank 0, and runs `ink2_sample_rows_f32` on GPU 0 (~1.2 ms vs ~20 ms CPU sampling).
+- **`GlimmerCuda` (`sm_86`, NVFP4 / vision / `--slots > 1`)** unlocks Tree-16 (greedy, sampled, and batched) on `sm_86` with race-free `uint2` (`34`-u32/head) `Q8_0` global KV compaction in `gl_commit_path` and `gl_commit_path_paged_batched` (`f0 = 1.0`).
+- **Edge calibration (`df_selector_tree`, `LUNATIC_GLIMMER_TREE_{BETA0,BETA_DEEP,GAMMA,TEMP}`):** defaults remain `beta=1.0`, `inv_temp=0.55/0.575`; A/B on real `Q4_K` showed `beta=1.0, inv_temp=0.55` beats `beta=0.5, tau=1.5` (`inv_temp=0.667`) on prose (`162.2` vs `124.0` greedy; `144.0` vs `106.4` sampled), JSON (`256.3` vs `250.2`; `260.4` vs `254.1`), and math (`380.0` vs `367.3`), while `beta=0.5, tau=1.5` leads on code (`203.9` vs `190.2` greedy; `192.1` vs `173.9` sampled).
+
+| Engine / Config (`256` out tok, `ctx=4096`) | Old RTX 3090 baseline | Chain (`TREE=0`) | **New `Tree-16`** | Gain vs old |
+|---|---:|---:|---:|---:|
+| **`Q4_K` `TP=1` `T=0.7`** (Prose / Code / JSON / Math) | `50.7 / 50.7 / 50.7 / 50.5` | `86.1 / 137.8 / 234.0 / 284.7` | **`144.0 / 173.9 / 260.4 / 365.8 tok/s`** | **2.84×–7.24×** |
+| **`Q4_K` `TP=2` `T=0.7`** (Prose / Code / JSON / Math) | `58.8 / 58.7 / 58.4 / 58.5` | `230.6 / 155.6 / 249.2 / 339.7` | **`267.4 / 200.2 / 284.7 / 419.2 tok/s`** | **3.41×–7.16×** |
+| **`Q4_K` `TP=4` `T=0.7`** (Prose / Code / JSON / Math) | — | — | **`144.9 / 163.4 / 271.8 / 371.1 tok/s`** | — |
+| **`NVFP4` `TP=1` `Q8_0` KV** Greedy (Prose / Code) | `16.6 / 27.5` *(chain)* | `16.6 / 27.5` | **`22.1 / 33.2 tok/s`** | **+33.0% / +20.8%** |
+| **`NVFP4` `TP=1` `Q8_0` KV** `T=0.6` (Prose / Code) | `16.5 / 30.8` *(chain)* | `16.5 / 30.8` | **`20.4 / 36.4 tok/s`** | **+23.6% / +18.3%** |
+
+Seeded `T=0.7` replay determinism is exact on both `TP=1` and `TP=2`. Design & details: [`docs/superpowers/specs/2026-12-28-glimmer-rtx3090-sampled-tree-and-q8-kv-compaction.md`](./superpowers/specs/2026-12-28-glimmer-rtx3090-sampled-tree-and-q8-kv-compaction.md).
 
 ### 3b. Hybrid Multi-GPU `PP × TP` (`4×`–`8×` RTX 3090) & Qwen3.8-Flash-Next (`Q8_0`, 180B / 6B Active, `256K` Context)
 
@@ -2195,6 +2237,17 @@ links, Metal head discovery, memory budgets, accuracy and observed greedy output
 
 Proxy round trip Qwen4 → Qwen3.8-27B → Qwen4: evicting Qwen4 (including the dump) took 0.38 s, the switch back loaded weights in 5.9 s plus a 115 ms restore, and the next turn reused the full prefix where a cold switch-back re-prefilled 7.7K tokens in 14.4 s. Restoring is as fast as the in-process warm turn (1.39 s vs 1.35 s at 8K, 1.33 s vs 1.32 s at 32K). Restoring from a snapshot twice into fresh state, or running the same cold prefill twice, differs by up to 0.25 max logit on this Vulkan backend (the kernels are not run-to-run deterministic), so the parity oracle is the byte-exact bank / pool / anchor comparison in `kv_snapshot_round_trip_is_byte_exact` (`LUNATIC_TEST_MODEL=<qwen4 gguf> cargo test --release --locked -p model --lib kv_snapshot -- --ignored --nocapture --test-threads=1`), not greedy text.
 
+### KV Cache Snapshot Across Restarts on NVIDIA DGX Spark (`--kv-snapshot`, Qwen4-35B-A3B GGUF and HF `NVFP4` on `GB10` CUDA)
+
+The CUDA Qwen4 engines persist a conversation the same way the Metal/Vulkan engine does: `serve --kv-snapshot <file>` (proxy: `kv_cache_dir` + `kv_cache: true`) dumps the live conversation at `SIGTERM` and reloads it at startup, so a restarted server or a model switched back in an `exclusive_pool` skips the cold re-prefill. GGUF `qwen4`/`qwen4exp` dumps the linear live cache (`[0..len)` trunk + MTP KV rows, index pool and tails, live GDN/conv/PLE-conv state) plus up to 3 anchors; HF `NVFP4`/`FP8` dumps slot 0's K/V/scale rows, index pool and the two prompt-cache checkpoints (chunk-aligned boundary and prompt end). Files are a CUDA-only `QKC1` container validated against the model file, `--ctx`, KV quantization, layer count, KV geometry and drafter presence; a mismatched, truncated or missing file is a cold start. Restored anchors carry no DFlash-2 KV copy, so the engine resets the drafter for that restore (lossless). Method: `python3 scripts/bench_kv_snapshot.py --port 8081 --tokens 8000 --restart --snapshot /dev/shm/q4.kv` against a standalone server (`--ctx 16384`, DFlash-2 drafter auto-discovered, snapshot on `/dev/shm`, temperature 0), turn 2 re-sent first after the restart; parity = the greedy text of turn 2 after the restart against the un-interrupted run.
+
+| Engine / checkpoint | Conversation | Cold turn 1 | Dump at `SIGTERM` | Restore at start | Next turn after restart |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| GGUF `UD-IQ2_M` | 7,841 tokens, 3 anchors | 2.9 s | `410.5 MiB`, 353 ms | 236 ms (process ready 21.1 s) | `cached_tokens=7759`, 0.49 s (warm in-process 0.72 s) |
+| HF `NVFP4` | 7,809 tokens (`boundary@4096`, `end@7809`) | 2.2 s | `262.5 MiB`, 266 ms | 192 ms (process ready 76.8 s) | identical retry `cached_tokens=7809`, 0.31 s (warm in-process 1.37 s at `cached_tokens=4096`) |
+
+Both restored turn 2 texts matched the un-interrupted run exactly. The HF engine's prompt-end checkpoint holds the final hidden state, so an identical prompt retry resumes without any prefill; a new turn extends from the chunk-aligned `boundary` checkpoint instead. Copies stage through pinned host memory with `cuMemcpyAsync`, so VRAM KV and UVA-mapped host KV (`--host-kv`) take the same path (`QWEN4_HF_HOST_KV=1` round-trip test on `GB10`). Tests: `crates/cuda/tests/qwen4_kv_snapshot.rs` (round trip, inline-MTP engine, other model / smaller `--ctx` / truncated / `off` / missing file) and `crates/cuda/tests/qwen4_hf_kv_snapshot.rs` (round trip with and without the drafter, truncated / disabled / tiny prompt), both against the real checkpoints.
+
 ### NVIDIA Nemotron-Labs Dory 2.0 4B (`dory2`, Looped Hybrid on Apple Silicon Metal)
 
 Measured on `NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16.gguf` (`8.24 GB`, 52 physical layers: 14 input + 24 recurrent layers looped `K = 1..4` times per token + 14 output; 23 Gated DeltaProduct + 6 NoPE GQA + 23 `ReLU²` MLP) via `tools/dory2_reference/bench.py` (`--ctx 4096`, `temperature: 0`, ~900-token deterministic prompt, 128 generated tokens, fresh prefix per run, median of 3 runs per cell; spread `< 1.5%`).
@@ -2362,6 +2415,42 @@ Native Rust/Metal reader for the `FV51MAC1` checkpoint (`FermionResearch/Neutrin
 
 - **Fused 16 GB path (`crates/model/src/neutrino/fv51.metal`):** Automatically selected when the expanded 16-bit LUT estimate exceeds Metal's recommended working set (`LUNATIC_NEUTRINO_FUSED=0|1` overrides). Uses 192-thread (6 SIMD groups × 16-symbol block) coalesced `uint2`/`uint4` shift-register decoding with inline LUT `fma` accumulation (`fused_block_apply` for `M=1` and EAGLE3 `small_routes`, `fused_half_block` for prefill `ExpertTile::unpack`), cutting the 96 `Expert` dispatches from 47.8 ms to **16.8 ms** on M4.
 - **M5+ (`Apple10+`) NAX:** `OP_Expert` and `OP_Projection` dispatch Metal 4 `mpp::tensor_ops::matmul2d` on `Apple9` and `Apple10+ && LUNATIC_HAS_NAX` (restricting tiles to `{8, 16, 32}`, honoring `LUNATIC_ENABLE_NAX=0`, with automatic `simdgroup_float8x8` fallback). See [`recipes/neutrino-2/README.md`](../recipes/neutrino-2/README.md).
+
+#### Neutrino-2 CUDA (`sm_86`, RTX 3090 `TP=1` / `TP=2`)
+
+Zero-`cuBLAS` CUDA engine (`crates/cuda/src/neutrino.rs`, `crates/cuda/cu/neutrino_ops.cu`) reading the
+same `FV51MAC1` checkpoint directory: fused cyclic 4–8 bit expert decode inline (no expanded LUT),
+NF4/NF5 attention projections, FP16 KV, optional v4 EAGLE3 draft, text only, one slot, context
+`1..=131_072`. `--tp 1` or `--tp 2` (expert-parallel experts `0..63`/`64..127`, head-sharded
+attention by KV group, zero-NCCL host-mapped 4-slot exchange ring, 2 exchanges per visit = 96/token,
+one CUDA graph per rank, TP=2 rank 1 skips head/draft ops).
+
+| Machine | Mode | Decode (`ctx 4096`, greedy, 96-step best-of-3) | Notes |
+|---|---|---:|---|
+| 1× RTX 3090 (24 GB) | `TP=1`, no draft | **113 tok/s** (`8.8 ms/tok`) | ~1250 kernels/token; kernel sum ~8.4 ms |
+| 2× RTX 3090 (24 GB) | `TP=2 --devices 0,1`, no draft | **121 tok/s** (`8.3 ms/tok`) | + 96 exchanges at ~6.5 µs each |
+| 1× / 2× RTX 3090 | EAGLE3 draft | same greedy text as no-draft | draft proposed/accepted `15/9` in the 16-token fixture |
+
+- **TP=1 vs TP=2 parity:** greedy tokens match on the short fixture (`The capital of France is` →
+  `" Paris.\n\nThe capital of France is Paris.\n\nThe capital of France is"`), max logit diff
+  `~0.007`; longer runs can flip near-tie tokens (expert-parallel partial-sum float association).
+- **Per-token kernel breakdown (TP=1):** `neu_expert_gemv` ~3.0 ms (fused packed payloads, 2.1 GB/token
+  at ~670 GB/s ≈ 80% of the 3090's 843 GB/s), `neu_attn_proj` ~0.85 ms, `neu_depth` ~0.70 ms,
+  `neu_rotate` ~0.6 ms, `neu_attn_dec_part`+`sum` ~0.5 ms, `neu_dense_h` ~0.52 ms, `neu_nf4` ~0.40 ms,
+  `neu_gate_route` ~0.30 ms, `neu_message_gate`/`neu_normalize_pair`/`neu_residual` ~0.2 ms each,
+  head (`neu_tail` + `neu_nf3` + `neu_nf4` tier 1) ~0.32 ms, plus ~2 µs elementwise floors.
+- **TP=2 per-rank:** expert GEMV ~2.0–2.2 ms, `attn_proj` ~0.5 ms, exchange ring ~0.6 ms of the
+  critical path; the remaining ~4 ms of dense ops (`rotate`, `depth`, `dense_h`, `nf4`, head) are
+  replicated because they mix all hidden dimensions every visit.
+- **Tuning highlights:** 8-warp `neu_expert_gemv`; `ld.global.cs` streaming loads for one-shot payloads;
+  packed 1D `(task, row-group)` `attn_proj` grid with dynamic splits (block 384); dynamic-split
+  `neu_nf4` (block 1024 for `o_proj`); `neu_gate_route` at 128 single-logit CTAs (block 512) with the
+  TP=2 expert filter in its router epilogue; single-barrier `block_sum8`/`block_sum_n`; 4-warp-group
+  down-rotation; attention decode `n_splits` 4 local / `clamp(ceil(ctx/1024),2,16)` global.
+- **Tests:** `cargo test --release --locked --no-default-features --features cuda -p cuda --test
+  neutrino_kernels` (scalar references + TP=2 exchange round-trip), and with `NEUTRINO_MODEL_DIR`:
+  `--test neutrino_cuda -- --ignored --nocapture` (TP=1 greedy, TP=2 parity, decode benchmark).
+  `0` `ptxas` spills on `sm_86`/`sm_120a`/`sm_121a`.
 
 ### Upstream `llama.cpp` baseline
 

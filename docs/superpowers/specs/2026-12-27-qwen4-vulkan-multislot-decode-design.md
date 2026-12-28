@@ -45,23 +45,39 @@ rows, and history-bank prefix reuse while `slots > 1` (banks stay as they are fo
 
 ### 1. Per-row addressing in the frame
 
-Extend `i_frame` to `16 + 2*BATCH_M` u32 words. New rows go after the 16 fixed words:
-`frame[16 + m]` = logical position of row `m`, `frame[16 + BATCH_M + m]` = sequence slot of row `m`.
-Set a mode bit in `frame[6]` (`rmode`, bit `0x0400_0000`, currently unused) — call it
-`Q4_RMODE_MULTISLOT`. When clear, every shader keeps its current `pos0 + m` / `frame[1]` arithmetic
-bit-for-bit, so single-slot decode, MTP, DFlash-2 and BurstEdit are untouched. When set, each shader
-swaps `pos` for `frame[16 + m]` and its KV/state base for `frame[16 + BATCH_M + m]`. `m_lim`
-(`rmode & 0xFF`) already caps the row loops; padding rows `m >= m_lim` must not write state (check each
-op honours `m_lim`; `Q4_OP_GDN_QK_NORM_GB` and `QSA_OP_PREP` do not read it today).
+`i_frame` is 32 `u32` words (`qwen4_gpu.rs`). Rows are fixed-offset so every `BATCH_M` specialization
+reads the same words:
+
+| words | single-slot (bit clear) | multislot (bit set) |
+|---|---|---|
+| `[0..13]` | pos0, live_slot, n_state_slots, flags, mrope, rmode, tree words | unchanged (`[0]`/`[1]` unused) |
+| `[13..16]` | 0 | per-slot row strides: KV (`n_qsa * ctx`), index pool (`n_qsa * ctx/4`), raw ring (`n_qsa * 4096`) |
+| `[16..24]` | 0 | row `m` logical position |
+| `[24..32]` | 0 | row `m` sequence slot |
+
+A mode bit in `frame[6]` (`rmode`, `0x0400_0000`) — `Q4_RMODE_MULTISLOT` — selects the per-row
+layout; the low byte of `rmode` stays the active row count (`m_lim`), so padding rows `m >= m_lim`
+must not write state, KV or the index pool. When clear, every shader keeps its current `pos0 + m` /
+`frame[1]` arithmetic bit-for-bit, so single-slot decode, MTP, DFlash-2 and BurstEdit are untouched.
+
+Shaders honouring the bit (Linux Vulkan `.comp` only; `.metal` copies are a follow-up):
+`qwen4_ops.comp` (`Q4_OP_PLE_CONV_ADD`, `Q4_OP_GDN_CONV_SILU`), `qwen4_gdn.comp`,
+`qwen4_qsa.comp` (`QSA_OP_PREP`, `IDX_PREP`, `IDX_SCORE`, `IDX_TOPK`, `ATTN_GATE_Q`) and both
+decode-attention kernels (`qwen4_qsa_dec_wave32.comp`, `qwen4_qsa_dec_xmx.comp`).
+`crates/kernels/tests/qwen4_multislot.rs` checks each against per-row single-sequence runs
+(F16 and Q8 KV, dense and sparse attention, and `m_lim` gating).
 
 ### 2. KV and index pools per slot
 
-Make the three caches `[slot][layer][...]`: `i_kv_cache` = `[n_slots][n_qsa][ctx]`,
-`i_idx_pool` = `[n_slots][n_qsa][ctx/4]`, `i_idx_raw` = `[n_slots][n_qsa][4096]`. A row's base is
-`slot * n_qsa * ctx` (shaders get `n_qsa` from a push constant or reuse `pc.layer` plus a new
-`pc.slot_stride`). Prefill and `eval_logits` for one slot pass that slot's base too (new `pc.kv_slot`
-or a `frame[4]` word), so the prefill kernels (`qwen4_pf_ops.comp`, `qwen4_qsa_fa*.comp`,
-`qwen4_gdn_chunk*.comp`) only add one base term; they stay single-slot and run one slot at a time.
+(As implemented: no prefill shader changes.) The three caches are `[region][layer][...]`:
+`i_kv_cache` = `[n_regions][n_qsa][ctx]`, `i_idx_pool` = `[n_regions][n_qsa][ctx/4]`,
+`i_idx_raw` = `[n_regions][n_qsa][4096]`, with `n_regions = slots + 1` in concurrent mode (region 0 is
+the single-sequence scratch). User slot `s` owns region and state slot `s + 1`, so the c=1 path and
+per-slot prefill keep using region 0 exactly as the single-sequence engine does. `prefill_ragged_slots`
+prefills one prompt at a time into region 0 and copies the region (KV, pool, raw ring) to `s + 1` with
+one recorded `Copy` per buffer; the copy is ~0.1 GiB at 4K and ~0.7 GiB at 32K ctx per admission.
+The per-slot strides go to `frame[13..16]` for the multislot decode frame, and `frame[24 + m]` carries
+the region id of row `m`.
 
 Size the slot count the way Inkling does (`inkling_gpu.rs:847`): cap by the Vulkan
 `maxStorageBufferRange` (4 GiB) and by the UMA/discrete heap (`check_metal_slots`), at
@@ -70,44 +86,43 @@ Size the slot count the way Inkling does (`inkling_gpu.rs:847`): cap by the Vulk
 
 ### 3. State slots become sequence slots
 
-With `slots > 1`, `n_slots_state = slots` for `i_gdn_state`, `i_gdn_conv`, `i_ple_conv`.
-`Q4_RMODE_MULTISLOT` rows read state from `slot = frame[16 + BATCH_M + m]`, run one recurrence step
+With `slots > 1`, `n_slots_state = slots + 1` (regions, keeping any ring the c=1 path needs) for `i_gdn_state`, `i_gdn_conv`, `i_ple_conv`; prefill sets `live_slot` to the region so state lands in the slot directly (no state copy).
+`Q4_RMODE_MULTISLOT` rows read state from `slot = frame[24 + m]`, run one recurrence step
 for that one token and write back to the same slot (no ring advance). `replay_ssm` / commit stays the
 single-slot path (`replay_ssm` is built for `m_cap > 1` verify; batched multi-slot decode commits
-in place per row). `Q4_OP_PLE_CONV_ADD` and `Q4_OP_GDN_CONV_SILU` need the independent-row branch
-(single step per row from its own slot) in addition to the chained `h0..h8` loop.
+in place per row). `Q4_OP_PLE_CONV_ADD` and `Q4_OP_GDN_CONV_SILU` step each row from its own slot
+in place (already implemented in phase 1).
 
 ### 4. Engine API and serve
 
-On `Qwen4Gpu`:
-- `open(..., slots, ...)` keeps the existing `slots` parameter. `slots == 1` = today's history banks.
-  `slots > 1` = `slots` concurrent sequence slots (no history banks; `enable_auto_history_banks` is
-  skipped).
-- `reset_seq_slot(gpu, slot)`: zero that slot's GDN/conv/PLE-conv state and its KV/index length; keep
-  the existing bank reset for `slots == 1`.
-- `prefill_ragged_slots(gpu, &[(slot, ids)]) -> Vec<u32>`: sequential per slot (prompt prefill is
-  already ~600 tok/s; CUDA `Qwen35` also prefills serially). Each slot's prefill writes its own KV
-  region/state slot and returns its first token (argmax only in v1; sampled rows fall back to the c=1
-  path exactly like the Inkling arm).
-- `step_decode_slots(gpu, &[(slot, tok, pos)]) -> Vec<u32>`: one `M = B` graph with
-  `Q4_RMODE_MULTISLOT` (`m_lim = B`, padding rows point at an unused scratch slot and are ignored),
-  greedy argmax per row.
+On `Qwen4Gpu` (as implemented):
+- `open(..., slots, ...)`: `slots == 1` = history banks (unchanged). `slots > 1` (Linux Vulkan) =
+  `n_conc_slots = slots` concurrent sequence slots; history banks are skipped, prefix anchors and the
+  c=1 path keep working on region 0. macOS keeps `slots > 1` as history banks (Metal shaders unchanged).
+- `n_conc_slots()`, `ctx_cap()`; `reset_seq_slot(gpu, slot)` zeroes that slot's state and forgets its
+  prompt history.
+- `prefill_ragged_slots(gpu, &[(slot, ids)]) -> Result<Vec<u32>>`: sequential per slot, returns each
+  slot's first greedy token; clears the single-sequence bookkeeping afterwards so a later c=1 request
+  never restores a stale prefix.
+- `step_decode_slots(gpu, slot_ids, toks, positions) -> Result<Vec<u32>>`: one `M = batch_m` graph
+  (`cmd_batch`, `m_lim = B`, padding rows repeat the last row and use a valid region) with the
+  multislot frame, per-row PLE rows from each slot's own history, greedy argmax per row.
 
-In `serve`: add a `ModelGraph::Qwen4` arm mirroring the Inkling loop (`serve/src/lib.rs:5796`):
-greedy text-only rows, `publish_batched_disabled_prefix`, requests with `sample.is_some()` or `mm`
-left queued for the c=1 path, `num_slots()` = `q4.n_conc_slots`. Single-request behaviour must stay
-byte-identical to today (`slots == 1`, or one active slot on the c=1 path keeps MTP/DFlash/BurstEdit).
+In `serve`: the Inkling batched loop was extracted into `drive_batched_slots` (`BatchedSlotCall`
+Reset/Prefill/Step); Inkling and Qwen4 arms both call it. `num_slots()` = `q4.n_conc_slots()`. Sampled
+or multimodal fronts take the c=1 path (greedy-only batcher). `batch_m = 8` is requested when
+`slots > 1` even without a drafter so the batched graph exists.
 
 ## Phasing
 
-1. **Kernels + frame plumbing**: `Q4_RMODE_MULTISLOT` in the decode shaders (ops, qsa, gdn, qsa_dec
-   wave32 + xmx) with per-row pos/slot; test: two rows with different slots/positions on a synthetic
-   checkpoint match two sequential single-row runs (`crates/model` GPU test, `#[ignore]` like
-   `qwen4_batch_parity.rs`).
-2. **Per-slot KV/state/prefill**: `[slot][layer]` caches, `reset_seq_slot`, `prefill_ragged_slots`,
-   memory cap + `budget.rs`/`info`/`probe` slot accounting.
-3. **Batched decode + serve**: `step_decode_slots`, the serve arm, `catalog`/recipe/AGENTS updates,
-   and an HTTP test with two concurrent `/v1/chat/completions` streams.
+1. **Kernels + frame plumbing** (landed, #247): `Q4_RMODE_MULTISLOT` in the decode shaders with
+   per-row pos/slot; kernel tests in `crates/kernels/tests/qwen4_multislot.rs`.
+2. **Per-slot KV/state/prefill + batched decode** (this change): `n_conc_slots`, per-region caches,
+   `reset_seq_slot`, `prefill_ragged_slots` (region 0 + copy), `step_decode_slots`, `budget.rs`
+   `slots + 1` accounting, engine test `crates/model/tests/qwen4_multislot.rs` (8/8 greedy tokens per
+   slot vs single-sequence runs on Qwen4-35B-A3B-UD-IQ4_XS, Radeon 890M).
+3. **Serve integration** (this change): shared `drive_batched_slots` driver + Qwen4 arm, HTTP check
+   of three concurrent `/v1/chat/completions` streams against single-request baselines.
 
 ## Verification
 
