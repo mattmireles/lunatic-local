@@ -2232,7 +2232,8 @@ impl Qwen4Gpu {
         // single-sequence scratch at region/state slot 0 (per-slot prefill runs into region 0 and
         // copies across; the c=1 path keeps region 0). History banks are off in this mode.
         // Linux Vulkan only: the macOS `.metal` shader copies do not implement the multislot frame.
-        let n_conc_slots = if slots > 1 && !cfg!(target_os = "macos") { slots } else { 0 };
+        // One batched pass decodes at most `M = 8` rows, so `--slots N` serves `min(N, 8)` concurrent slots.
+        let n_conc_slots = if slots > 1 && !cfg!(target_os = "macos") { slots.min(8) } else { 0 };
         let conc_regions = if n_conc_slots > 0 { n_conc_slots + 1 } else { 1 };
         let base_state_slots = if replay_ssm || m_cap <= 1 { 1 } else { m_cap + 1 };
         let n_slots_state = base_state_slots.max(conc_regions);
@@ -4492,8 +4493,18 @@ impl Qwen4Gpu {
                 bail!("step_decode_slots row {m}: pos {} exceeds ctx {}", positions[m], self.ctx);
             }
         }
-        let m_graph = self.batch_m;
-        anyhow::ensure!(self.cmd_batch.is_some(), "step_decode_slots requires a batched graph (batch_m > 1)");
+        // Pick the smallest recorded trunk graph that fits the active rows: the M=8 graph costs
+        // twice the compute of M=4 for three rows, and a lone trailing slot runs at M=1 speed.
+        let m_graph = if b <= 1 {
+            1
+        } else if b <= 2 && self.cmd_m2.is_some() {
+            2
+        } else if b <= 4 && self.cmd_m4.is_some() {
+            4
+        } else {
+            anyhow::ensure!(self.cmd_batch.is_some(), "step_decode_slots requires a batched graph (batch_m > 1)");
+            self.batch_m
+        };
         let e = self.cfg.n_embd as usize;
         let hc = self.cfg.hc_mult as usize;
         let hc_dim = self.cfg.hc_dim() as usize;
@@ -4535,17 +4546,23 @@ impl Qwen4Gpu {
             frame[16 + m] = positions[m] as u32;
             frame[24 + m] = (slot_ids[m] + 1) as u32;
         }
-        for m in b..8 {
+        for m in b..m_graph.max(b) {
             frame[16 + m] = 0;
             frame[24 + m] = (slot_ids[0] + 1) as u32;
         }
         gpu.write_buf(&self.keep[self.i_frame], bytemuck::cast_slice(&frame))?;
+        let cmd: &RecordedCmd = match m_graph {
+            1 => &self.cmd_m1,
+            2 if self.cmd_m2.is_some() => self.cmd_m2.as_ref().unwrap(),
+            4 if self.cmd_m4.is_some() => self.cmd_m4.as_ref().unwrap(),
+            _ => self.cmd_batch.as_ref().unwrap(),
+        };
         if self.moe_streamer.is_some() {
-            let dummy_ptr = self.cmd_batch.as_ref().unwrap() as *const RecordedCmd;
+            let dummy_ptr = cmd as *const RecordedCmd;
             // SAFETY: `submit_trunk_m` does not read `resident_cmd` when `moe_streamer.is_some()`.
             self.submit_trunk_m(gpu, m_graph, m_graph, unsafe { &*dummy_ptr })?;
         } else {
-            gpu.submit_recorded(self.cmd_batch.as_ref().unwrap())?;
+            gpu.submit_recorded(cmd)?;
         }
         let mut out = vec![0u32; m_graph];
         gpu.read_buf(&self.keep[self.i_argmax], bytemuck::cast_slice_mut(&mut out))?;

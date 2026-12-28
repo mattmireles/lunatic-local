@@ -476,6 +476,12 @@ fn build_hint(
     if model.arch == "qwen4exp" && tp == 4 {
         parts.push("auto 4-way VramSharded PLE".into());
     }
+    if model.arch == "qwen4exp" && tp == 1 && matches!(target_id, "amd-rdna-apu" | "amd-rdna-dgpu") {
+        parts.push("Linux Vulkan --slots N > 1 runs N concurrent greedy decode slots (M=B rows; sampled/multimodal use c=1)".into());
+    }
+    if matches!(model.arch, "qwen35" | "qwen35moe") && tp == 1 && matches!(target_id, "amd-rdna-apu" | "amd-rdna-dgpu") {
+        parts.push("Linux Vulkan --slots N > 1 runs N concurrent greedy decode slots (up to 8 rows; sampled/multimodal use c=1)".into());
+    }
     // Native TP=4 + hybrid PP x TP scaling hints for Qwen4 / Qwen3.8 when 4+ cards are present.
     if model.arch == "qwen4exp" && tp == 2 && n_gpus >= 4 {
         if model.id == "qwen4-35b-a3b" {
@@ -1764,6 +1770,27 @@ mod tests {
             .iter()
             .find(|e| e.model.id == "nemotron-3.5-transcribe-30b-a4b")
             .expect("Nemotron 3.5 Transcribe 30B must be listed on AMD RDNA APU");
+        assert_eq!(row.quant.name, "IQ4_NL");
+        assert!(row.status.runnable(), "status {:?} est {:.2} GiB", row.status, row.est_mem_per_gpu_gib);
+        host.gpus[0].supports_asr = false;
+        let rows = evaluate_fit(&host, &opts);
+        assert!(!rows.iter().any(|e| e.model.id == "nemotron-3.5-transcribe-30b-a4b"));
+    }
+
+    #[test]
+    fn transcribe_30b_is_runnable_on_intel_arc() {
+        let mut host = mock_mac(32.0, 23.0);
+        host.matched_target_id = Some("intel-arc");
+        host.gpus[0].vendor = GpuVendor::Intel;
+        host.gpus[0].backend = BackendKind::Vulkan;
+        host.gpus[0].name = "Intel(R) Arc(tm) B390 (PTL)".into();
+        host.gpus[0].supports_asr = true;
+        let opts = ProbeOptions { kind: Some(ModelKind::Asr), show_all: true, ..Default::default() };
+        let rows = evaluate_fit(&host, &opts);
+        let row = rows
+            .iter()
+            .find(|e| e.model.id == "nemotron-3.5-transcribe-30b-a4b")
+            .expect("Nemotron 3.5 Transcribe 30B must be listed on Intel Arc");
         assert_eq!(row.quant.name, "IQ4_NL");
         assert!(row.status.runnable(), "status {:?} est {:.2} GiB", row.status, row.est_mem_per_gpu_gib);
         host.gpus[0].supports_asr = false;
