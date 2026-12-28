@@ -16,3 +16,10 @@ deps-spirv/
 /.worktrees/
 /.superpowers/
 /dist/
+.DS_Store
+.env
+.env.*
+!.env.example
+/tmp/
+/generated/
+node_modules/
