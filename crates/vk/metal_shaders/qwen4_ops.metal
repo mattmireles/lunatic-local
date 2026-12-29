@@ -45,6 +45,7 @@ constexpr constant uint Q4_OP_F16_TO_Q8          = 25u;
 constexpr constant uint Q4_OP_MOE_COMBINE_NORM_Q = 26u;
 constexpr constant uint Q4_OP_HC_UP_GATE_MIX_Q   = 27u;
 constexpr constant uint Q4_OP_TREE_COMPACT_KV    = 28u;
+constexpr constant uint Q4_OP_WHT128_Q8          = 31u;
 constexpr constant uint Q4_RMODE_TREE            = 0x08000000u;
 
 struct Pc {
@@ -748,12 +749,41 @@ kernel void main0(
         float tot = (sm0[0]+sm0[1]) + (sm0[2]+sm0[3]);
         if (hd > 128u) tot += (sm0[4]+sm0[5]) + (sm0[6]+sm0[7]);
         float sc = rsqrt(tot / float(hd) + pc.f0);
+        float y = 0.0f;
         if (t < hd) {
             float zv = b1f[tok_m * pc.a3 + pc.a2 + h * hd + t];
-            float gate_v = (pc.a4 != 0u) ? (zv / (1.0f + exp(-zv))) : (1.0f / (1.0f + exp(-zv)));
-            float y  = (v * sc * b2f[t]) * gate_v;
+            float gate_v = ((pc.a4 & 1u) != 0u) ? (zv / (1.0f + exp(-zv))) : (1.0f / (1.0f + exp(-zv)));
+            y = (v * sc * b2f[t]) * gate_v;
             if ((pc.a4 & 2u) != 0u) { b5f[d_off + t] = y; }
-            uint g   = (tok_m * nv + h) * (hd >> 5u) + warp;
+        }
+        if ((pc.a4 & 4u) != 0u) {
+            threadgroup float sm_wht[256];
+            float wv = y;
+            #pragma unroll
+            for (uint st = 1u; st < 32u; st <<= 1u) {
+                float o = simd_shuffle_xor(wv, st);
+                wv = ((lane & st) == 0u) ? (wv + o) : (o - wv);
+            }
+            sm_wht[t] = wv;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (t < hd) {
+                uint base_w = warp & ~3u;
+                uint sub_w = warp & 3u;
+                float a0 = sm_wht[(base_w + 0u) * 32u + lane];
+                float a1 = sm_wht[(base_w + 1u) * 32u + lane];
+                float a2 = sm_wht[(base_w + 2u) * 32u + lane];
+                float a3 = sm_wht[(base_w + 3u) * 32u + lane];
+                float out_y = (sub_w == 0u) ? ((a0 + a1) + (a2 + a3))
+                            : (sub_w == 1u) ? ((a0 - a1) + (a2 - a3))
+                            : (sub_w == 2u) ? ((a0 + a1) - (a2 + a3))
+                                            : ((a0 - a1) - (a2 - a3));
+                uint g = (tok_m * nv + h) * (hd >> 5u) + warp;
+                warp_quant_store(out_y * 0.08838834764831844f, lane, g, g, b3i, b4f);
+            }
+            return;
+        }
+        if (t < hd) {
+            uint g = (tok_m * nv + h) * (hd >> 5u) + warp;
             warp_quant_store(y, lane, g, g, b3i, b4f);
         }
         return;
@@ -844,21 +874,50 @@ kernel void main0(
 
     if (op == Q4_OP_SWIGLU_Q) {
         uint g = wg_id.x * 8u + warp;
-        if (g >= pc.a1) return;
         uint slot = wg_id.y;
-        uint i = g * 32u + lane;
-        float gv, uv;
-        if (pc.a2 != 0u) {
-            uint base = slot * (2u * pc.a0);
-            gv = b0f[base + i];
-            uv = b0f[base + pc.a0 + i];
-        } else {
-            uint off = slot * pc.a0 + i;
-            gv = b0f[off];
-            uv = b1f[off];
+        float y = 0.0f;
+        if (g < pc.a1) {
+            uint i = g * 32u + lane;
+            float gv, uv;
+            if (pc.a2 != 0u) {
+                uint base = slot * (2u * pc.a0);
+                gv = b0f[base + i];
+                uv = b0f[base + pc.a0 + i];
+            } else {
+                uint off = slot * pc.a0 + i;
+                gv = b0f[off];
+                uv = b1f[off];
+            }
+            y = (gv / (1.0f + exp(-gv))) * uv;
+            if (pc.a3 != 0u) { b2f[slot * pc.a0 + i] = y; }
         }
-        float y = (gv / (1.0f + exp(-gv))) * uv;
-        if (pc.a3 != 0u) { b2f[slot * pc.a0 + i] = y; }
+        if (pc.a4 != 0u) {
+            threadgroup float sm_wht[256];
+            float wv = y;
+            #pragma unroll
+            for (uint st = 1u; st < 32u; st <<= 1u) {
+                float o = simd_shuffle_xor(wv, st);
+                wv = ((lane & st) == 0u) ? (wv + o) : (o - wv);
+            }
+            sm_wht[t] = wv;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (g < pc.a1) {
+                uint base_w = warp & ~3u;
+                uint sub_w = warp & 3u;
+                float a0 = sm_wht[(base_w + 0u) * 32u + lane];
+                float a1 = sm_wht[(base_w + 1u) * 32u + lane];
+                float a2 = sm_wht[(base_w + 2u) * 32u + lane];
+                float a3 = sm_wht[(base_w + 3u) * 32u + lane];
+                float out_y = (sub_w == 0u) ? ((a0 + a1) + (a2 + a3))
+                            : (sub_w == 1u) ? ((a0 - a1) + (a2 - a3))
+                            : (sub_w == 2u) ? ((a0 + a1) - (a2 + a3))
+                                            : ((a0 - a1) - (a2 - a3));
+                uint qblk = slot * pc.a1 + g;
+                warp_quant_store(out_y * 0.08838834764831844f, lane, qblk, qblk, b3i, b4f);
+            }
+            return;
+        }
+        if (g >= pc.a1) return;
         uint qblk = slot * pc.a1 + g;
         warp_quant_store(y, lane, qblk, qblk, b3i, b4f);
         return;
@@ -1573,6 +1632,39 @@ kernel void main0(
             float y = b5f[base + i] * sc * b6f[wbase + i];
             if (pc.a3 == 0u) { b7f[base + i] = y; }
             warp_quant_store(y, lane, g_base + g, g_base + g, b8i, b9f);
+        }
+        return;
+    }
+
+    if (op == Q4_OP_WHT128_Q8) {
+        // Normalized 128-point WHT + Q8_0 quantization (FP32 [M, K] -> Q8_0 [M, K], sa [M, K/32]).
+        // 1 warp (32 lanes x 4 floats) per 128-element block; 8 warps/WG = 1024 elements/WG.
+        // Zero threadgroup memory, zero barriers. b0f=x_f32, b1i=out_q8, b2f=out_sa, pc.a0=K.
+        uint blk128 = wg_id.x * 8u + warp;
+        uint n_blk128 = pc.a0 >> 7u;
+        if (blk128 >= n_blk128) return;
+        uint tok = wg_id.y;
+        uint base4 = tok * (pc.a0 >> 2u) + blk128 * 32u + lane;
+        float4 v = reinterpret_cast<device const float4*>(b0f)[base4];
+        v = float4(v.x + v.y, v.x - v.y, v.z + v.w, v.z - v.w);
+        v = float4(v.x + v.z, v.y + v.w, v.x - v.z, v.y - v.w);
+        #pragma unroll
+        for (uint st = 1u; st < 32u; st <<= 1u) {
+            float4 o = simd_shuffle_xor(v, st);
+            v = ((lane & st) == 0u) ? (v + o) : (o - v);
+        }
+        v *= 0.08838834764831844f;
+        float4 av = fabs(v);
+        float amax = max(max(av.x, av.y), max(av.z, av.w));
+        amax = max(amax, simd_shuffle_xor(amax, 1u));
+        amax = max(amax, simd_shuffle_xor(amax, 2u));
+        amax = max(amax, simd_shuffle_xor(amax, 4u));
+        float d = amax * (1.0f / 127.0f);
+        float inv = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
+        char4 q4 = char4(clamp(int4(rint(v * inv)), -127, 127));
+        reinterpret_cast<device char4*>(b1f)[base4] = q4;
+        if ((lane & 7u) == 0u) {
+            b2f[tok * (pc.a0 >> 5u) + blk128 * 4u + (lane >> 3u)] = d;
         }
         return;
     }

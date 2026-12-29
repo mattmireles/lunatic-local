@@ -37,7 +37,7 @@ constexpr constant uint TM       = 64u;
 struct Pc { uint M; uint N; uint K; uint pad; };
 
 #if SPEC_0 == 0
-// Vectorized char4 Q8_0 -> per-KGRP int8_t weight repack.
+// Vectorized Q8_0 (SPEC_2==0) or Q4_0 (SPEC_2==1) -> per-KGRP int8_t weight repack.
 // Grid: [(M * n_grp).div_ceil(4), 1, 1], 128 threads (4 simdgroups, 1 simdgroup per (row, grp)).
 kernel void main0(
     device const uchar* codes [[buffer(0)]],
@@ -62,6 +62,31 @@ kernel void main0(
 
     const uint b0 = (g * grp_sz) / 32u;
     const uint b_cnt = grp_sz / 32u;
+#if SPEC_2 == 1
+    float amax = 0.0f;
+    for (uint b = lane; b < b_cnt; b += 32u) {
+        amax = max(amax, fabs(float(w_sc[ulong(row) * nb32 + b0 + b])));
+    }
+    amax = simd_max(amax);
+    // Q4_0 signed codes lie in [-8, 7]; expand to full [-127, 127] int8 range so out_sc = amax * 8 / 127.
+    const float inv = (amax > 0.0f) ? (127.0f / (8.0f * amax)) : 0.0f;
+    if (lane == 0u) { out_sc[ulong(row) * n_grp + g] = amax * (8.0f / 127.0f); }
+
+    device const uchar* src_base = codes + ulong(row) * (K >> 1u) + b0 * 16u;
+    device int8_t* dst_base = out_i8 + ulong(row) * K + b0 * 32u;
+    const uint n_c4 = b_cnt * 4u; // 4 uchar4s (16 bytes) per 32-element block
+    for (uint i = lane; i < n_c4; i += 32u) {
+        const uint b = i >> 2u;
+        const uint j4 = (i & 3u) * 4u;
+        const float ratio = float(w_sc[ulong(row) * nb32 + b0 + b]) * inv;
+        const uchar4 raw = *reinterpret_cast<device const uchar4*>(src_base + b * 16u + j4);
+        const float4 vlo = float4(char4(raw & 0x0Fu) - char4(8)) * ratio;
+        const float4 vhi = float4(char4(raw >> 4u)   - char4(8)) * ratio;
+        *reinterpret_cast<device char4*>(dst_base + b * 32u + j4)       = char4(clamp(int4(rint(vlo)), -127, 127));
+        *reinterpret_cast<device char4*>(dst_base + b * 32u + 16u + j4) = char4(clamp(int4(rint(vhi)), -127, 127));
+    }
+    return;
+#else
     if (b_cnt <= 256u && (b_cnt == 8u || (b_cnt & 15u) == 0u)) {
         const uint n32 = (b_cnt + 31u) >> 5u;
         float sc_reg[8];
@@ -122,6 +147,7 @@ kernel void main0(
         const float4 v = float4(src4[i]) * ratio;
         dst4[i] = char4(clamp(int4(rint(v)), -127, 127));
     }
+#endif
 }
 
 #elif SPEC_0 == 1

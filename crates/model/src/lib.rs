@@ -91,6 +91,8 @@ pub mod speaker_embedding;
 pub mod suffix;
 #[cfg(feature = "vulkan")]
 mod qwen4_prefill;
+#[cfg(feature = "vulkan")]
+mod qwen4_wht;
 pub mod sample;
 pub mod tts_cache;
 pub mod vision;

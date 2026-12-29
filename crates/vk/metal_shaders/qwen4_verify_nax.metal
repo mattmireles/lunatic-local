@@ -30,7 +30,7 @@
 using namespace metal;
 using namespace mpp::tensor_ops;
 
-constexpr constant uint FMT  = SPEC_1; // Q4_MOE_* (kinds 1, 2); 0 Q8_0, 1 BF16, 2 F16 (kind 0)
+constexpr constant uint FMT  = SPEC_1; // Q4_MOE_* (kinds 1, 2); 0 Q8_0, 1 BF16, 2 F16, 3 Q4_0 (kind 0)
 constexpr constant uint M    = SPEC_2; // tokens: up to 16 in state steps (4, 7, 8), up to 32 in stateless (0, 1, 2, 5, 9)
 constexpr constant uint HALVES = (M + 7u) / 8u;   // 8-token halves a lane holds: 1..4
 constexpr constant uint FRAGS  = (M + 15u) / 16u; // 16-token matmul2d fragments: 1 or 2
@@ -53,12 +53,16 @@ constexpr constant float LOW = 4096.0f;
 inline half4 low4(float4 v, half4 rounded) { return half4((v - float4(rounded)) * LOW); }
 
 #if SPEC_0 == 0 || SPEC_0 == 5 || SPEC_0 == 11
-#if SPEC_1 == 0
+#if SPEC_1 == 0 || SPEC_1 == 3
 typedef int8_t X;  // int8 activations directly into Apple10 INT8 NAX
 typedef int8_t W;
 typedef int32_t D;
 typedef char Act;
+#if SPEC_1 == 3
+typedef uchar Code;
+#else
 typedef char Code;
+#endif
 #elif SPEC_1 == 1
 typedef half X;  // FP32 activations in two halves; BF16 weights go in as they are
 typedef bfloat W;
@@ -82,12 +86,12 @@ inline void dense_sums(
 ) {
     const uint k = nb * 32u, y = lane_row(lane);
     constexpr auto desc = matmul2d_descriptor(int(TILE), int(COLS), int(STEP), false, true, false,
-        FMT == 0u ? matmul2d_descriptor::mode::multiply : matmul2d_descriptor::mode::multiply_accumulate);
+        (FMT == 0u || FMT == 3u) ? matmul2d_descriptor::mode::multiply : matmul2d_descriptor::mode::multiply_accumulate);
     matmul2d<desc, execution_simdgroup> op;
     auto x = op.template get_left_input_cooperative_tensor<X, W, D>();
     auto w = op.template get_right_input_cooperative_tensor<X, W, D>();
     auto sums0 = op.template get_destination_cooperative_tensor<decltype(x), decltype(w), D>();
-#if SPEC_1 != 0
+#if SPEC_1 != 0 && SPEC_1 != 3
     auto xl = op.template get_left_input_cooperative_tensor<X, W, D>();
     auto low0 = op.template get_destination_cooperative_tensor<decltype(x), decltype(w), D>();
 #if SPEC_2 > 16
@@ -102,7 +106,7 @@ inline void dense_sums(
     for (ushort e = 0; e < COLS / 2u; ++e) { sums0[e] = D(0); }
     #pragma unroll
     for (ushort e = 0; e < 16; ++e) { x[e] = X(0); }
-#if SPEC_1 != 0
+#if SPEC_1 != 0 && SPEC_1 != 3
     #pragma unroll
     for (ushort e = 0; e < COLS / 2u; ++e) {
         low0[e] = 0.0f;
@@ -115,18 +119,30 @@ inline void dense_sums(
 #endif
 
     const bool live = y < M;
+#if SPEC_1 == 3
+    const uint k_half = nb * 16u;
+    device const uchar* cw = codes + ulong(row0 + y) * k_half + lane_k(lane);
+#else
     device const Code* cw = codes + ulong(row0 + y) * k + lane_k(lane);
+#endif
     device const Act* cx = act + y * k + lane_k(lane);
-#if SPEC_1 == 0
+#if SPEC_1 == 0 || SPEC_1 == 3
     device const half* d = params + ulong(row0 + lane_k(lane)) * nb;
     device const float* sa = asc + y * nb;
 #endif
     for (uint b = first; b < nb; b += step) {
         #pragma unroll
         for (uint j = 0u; j < RUNS; ++j) {
+#if SPEC_1 == 3
+            device const uchar* q = cw + ulong(8u * j) * k_half + b * 16u;
+            const uchar4 raw = *reinterpret_cast<device const uchar4*>(q);
+            const char4 lo = char4(raw & 0x0Fu) - char4(8);
+            const char4 hi = char4(raw >> 4u)   - char4(8);
+#else
             device const Code* q = cw + ulong(8u * j) * k + b * 32u;
             const vec<W, 4> lo = vec<W, 4>(*reinterpret_cast<device const vec<Code, 4>*>(q));
             const vec<W, 4> hi = vec<W, 4>(*reinterpret_cast<device const vec<Code, 4>*>(q + 16));
+#endif
             #pragma unroll
             for (uint i = 0u; i < 4u; ++i) {
                 w[4u * j + i] = lo[i];
@@ -135,7 +151,7 @@ inline void dense_sums(
         }
         #pragma unroll
         for (uint f = 0u; f < FRAGS; ++f) {
-#if SPEC_1 == 0
+#if SPEC_1 == 0 || SPEC_1 == 3
             #pragma unroll
             for (uint h = 0u; h < 2u; ++h) {
                 const uint H = 2u * f + h;
@@ -197,7 +213,7 @@ inline void dense_sums(
 #endif
         }
     }
-#if SPEC_1 != 0
+#if SPEC_1 != 0 && SPEC_1 != 3
     if (!live) { return; }
     constexpr float LO_SCALE = 1.0f / LOW;
     #pragma unroll
@@ -1041,11 +1057,34 @@ kernel void main0(
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
+#if SPEC_1 != 0
+    for (uint m = 0u; m < m_lim; ++m) {
+        const float sc = rsqrt(((squares[0][m] + squares[1][m]) + (squares[2][m] + squares[3][m])) / float(S) + pc.eps);
+        const float z = qkvz[m * pc.z_stride + pc.conv_dim + h * S + j0 + lane];
+        float v = sv[m][lane] * sc * norm[j0 + lane] / (1.0f + exp(-z));
+        #pragma unroll
+        for (uint st = 1u; st < 32u; st <<= 1u) {
+            const float o = simd_shuffle_xor(v, st);
+            v = ((lane & st) == 0u) ? (v + o) : (o - v);
+        }
+        sv[m][lane] = v;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint m = 0u; m < m_lim; ++m) {
+        const float a0 = sv_[0][m][lane], a1 = sv_[1][m][lane], a2 = sv_[2][m][lane], a3 = sv_[3][m][lane];
+        float y = (sg == 0u) ? ((a0 + a1) + (a2 + a3))
+                : (sg == 1u) ? ((a0 - a1) + (a2 - a3))
+                : (sg == 2u) ? ((a0 + a1) - (a2 + a3))
+                             : ((a0 - a1) - (a2 - a3));
+        quant_store(y * 0.08838834764831844f, lane, (m * pc.n_v_heads + h) * 4u + sg, out_q8, out_sa);
+    }
+#else
     for (uint m = 0u; m < m_lim; ++m) {
         const float sc = rsqrt(((squares[0][m] + squares[1][m]) + (squares[2][m] + squares[3][m])) / float(S) + pc.eps);
         const float z = qkvz[m * pc.z_stride + pc.conv_dim + h * S + j0 + lane];
         quant_store(sv[m][lane] * sc * norm[j0 + lane] / (1.0f + exp(-z)), lane, (m * pc.n_v_heads + h) * 4u + sg, out_q8, out_sa);
     }
+#endif
 }
 
 #elif SPEC_0 == 9

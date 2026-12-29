@@ -106,8 +106,9 @@ kernel void main0(
     device float*       b3f = static_cast<device float*>(b3_raw);
     device uint*        b3u = static_cast<device uint*>(b3_raw);
 
-#if SPEC_0 == 1u
+#if SPEC_0 == 1u || SPEC_0 == 2u
     // OP 1: Reduce SK partials + sigmoid(gate) + int8 quant (256 threads = 8 simdgroups of 32!)
+    // OP 2: Same, with fused normalized 128-point WHT across each 128-element half before Q8_0 quant.
     uint h = tgid.x;
     uint tok_m = tgid.y;
     uint sk = pc.split_k;
@@ -133,6 +134,28 @@ kernel void main0(
     uint g_off = (tok_m * pc.n_head + h) * HD + tid;
     float out_v = (l_tot > 0.0f) ? ((o_tot / l_tot) / (1.0f + exp(-b0f[g_off]))) : 0.0f;
     if (pc.top_blk == 0x7FFFFFFFu) { b0f[g_off] = out_v; }
+
+#if SPEC_0 == 2u
+    threadgroup float sm_wht[256];
+    float wv = out_v;
+    #pragma unroll
+    for (uint st = 1u; st < 32u; st <<= 1u) {
+        float o = simd_shuffle_xor(wv, st);
+        wv = ((lane & st) == 0u) ? (wv + o) : (o - wv);
+    }
+    sm_wht[tid] = wv;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint base_sg = sg & ~3u;
+    uint sub_sg = sg & 3u;
+    float a0 = sm_wht[(base_sg + 0u) * 32u + lane];
+    float a1 = sm_wht[(base_sg + 1u) * 32u + lane];
+    float a2 = sm_wht[(base_sg + 2u) * 32u + lane];
+    float a3 = sm_wht[(base_sg + 3u) * 32u + lane];
+    out_v = ((sub_sg == 0u) ? ((a0 + a1) + (a2 + a3))
+          :  (sub_sg == 1u) ? ((a0 - a1) + (a2 - a3))
+          :  (sub_sg == 2u) ? ((a0 + a1) - (a2 + a3))
+                            : ((a0 - a1) - (a2 - a3))) * 0.08838834764831844f;
+#endif
 
     float amax = simd_max(abs(out_v));
     float d = amax / 127.0f;

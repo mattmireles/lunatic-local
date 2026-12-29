@@ -210,6 +210,7 @@ pub const PF_OP_HC_COMBINE_NORM_F16: u32 = 12;
 pub const PF_OP_IDX_Q_PREP_F16: u32 = 13;
 pub const PF_OP_RMS_NORM_F16: u32 = 14;
 pub const PF_OP_MOE_GATHER_X_F16: u32 = 15;
+pub const PF_OP_WHT128_F16: u32 = 16;
 
 #[allow(clippy::too_many_arguments)]
 pub fn pipe_q4_pf_op(
@@ -246,7 +247,8 @@ pub fn pipe_q4_pf_op8(
             .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
             .unwrap_or(true)
     });
-    let spv = if native { QWEN4_PF_OPS_SPV } else { QWEN4_PF_OPS_SC_SPV };
+    // `PF_OP_WHT128_F16` exists only in the native Metal shader (`qwen4_pf_ops.metal`), not the SPIRV-Cross path.
+    let spv = if native || spec_op == PF_OP_WHT128_F16 { QWEN4_PF_OPS_SPV } else { QWEN4_PF_OPS_SC_SPV };
     let pipe = if gpu.subgroup.1 <= 32 && gpu.subgroup.2 >= 32 {
         gpu.new_pipe_sg(
             spv,
@@ -1075,6 +1077,7 @@ pub fn pipe_dense_verify_nax(
         quant::Canonical::Q8 => 0,
         quant::Canonical::Bf16 => 1,
         quant::Canonical::F16 => 2,
+        quant::Canonical::Q4_0 => 3,
         c => anyhow::bail!("pipe_dense_verify_nax: {c:?}"),
     };
     verify_pipe(gpu, &[codes, params, q8, sa, out], 12, splits * 32, &[(0, 0), (1, fmt), (2, m), (3, cols), (4, splits)])
@@ -1312,11 +1315,19 @@ pub struct PcQ4GdnVerify {
 
 /// `pipe_q4_gdn` followed by `Q4_OP_GDN_NORM_GATE_Q` (sigmoid gate), for verify passes (`m <= 16`) that leave the state
 /// alone (rmode bit 29), on the M5+ matrix units: F16 states of 128 x 128 a head. `gx = n_v_heads`, 128 threads.
+/// When `wht128` is true, applies normalized 128-point Walsh-Hadamard transform to each head before Q8_0 quantization.
 #[allow(clippy::too_many_arguments)]
-pub fn pipe_q4_gdn_verify_nax(gpu: &Gpu, m: u32, qkv: &Buf, gb: &Buf, state: &Buf, frame: &Buf, qkvz: &Buf, norm: &Buf, out_q8: &Buf, out_sa: &Buf) -> Result<Pipe> {
+pub fn pipe_q4_gdn_verify_nax_opt(gpu: &Gpu, m: u32, wht128: bool, qkv: &Buf, gb: &Buf, state: &Buf, frame: &Buf, qkvz: &Buf, norm: &Buf, out_q8: &Buf, out_sa: &Buf) -> Result<Pipe> {
     anyhow::ensure!((1..=16).contains(&m) && verify_nax_ok(gpu), "pipe_q4_gdn_verify_nax: m={m}");
     let bufs = [qkv, gb, state, out_q8, frame, qkvz, norm, out_sa, out_sa, out_sa];
-    verify_pipe(gpu, &bufs, 28, 128, &[(0, 4), (1, 0), (2, m), (3, 32)])
+    verify_pipe(gpu, &bufs, 28, 128, &[(0, 4), (1, u32::from(wht128)), (2, m), (3, 32)])
+}
+
+/// `pipe_q4_gdn` followed by `Q4_OP_GDN_NORM_GATE_Q` (sigmoid gate), for verify passes (`m <= 16`) that leave the state
+/// alone (rmode bit 29), on the M5+ matrix units: F16 states of 128 x 128 a head. `gx = n_v_heads`, 128 threads.
+#[allow(clippy::too_many_arguments)]
+pub fn pipe_q4_gdn_verify_nax(gpu: &Gpu, m: u32, qkv: &Buf, gb: &Buf, state: &Buf, frame: &Buf, qkvz: &Buf, norm: &Buf, out_q8: &Buf, out_sa: &Buf) -> Result<Pipe> {
+    pipe_q4_gdn_verify_nax_opt(gpu, m, false, qkv, gb, state, frame, qkvz, norm, out_q8, out_sa)
 }
 
 /// Push constants for `pipe_q4_gdn_conv_qk_gb_verify` (`SPEC_0 == 10` in `qwen4_verify_nax.metal`).
@@ -1426,17 +1437,33 @@ pub struct PcQ4PfInt8 {
     pub pad: u32,
 }
 
-/// Whether `qwen4_prefill_int8_nax.metal` supports this Q8_0 dense projection on this GPU.
+/// Whether `qwen4_prefill_int8_nax.metal` supports this Q8_0 or Q4_0 dense projection on this GPU.
 /// `kgrp` is `0` (per-row full K) or a group size (e.g. `256` / `512` / `2048`) dividing `k`.
 pub fn mm_prefill_int8_nax_supported(gpu: &Gpu, canon: quant::Canonical, out_mode: u32, rows: u32, k: u32, kgrp: u32) -> bool {
-    canon == quant::Canonical::Q8
+    matches!(canon, quant::Canonical::Q8 | quant::Canonical::Q4_0)
         && out_mode <= 2
+        && (canon == quant::Canonical::Q8 || out_mode <= 1)
         && rows >= 64
         && k >= 256
         && k % 256 == 0
         && (kgrp == 0 || (kgrp >= 256 && k % kgrp == 0))
         && (out_mode != 2 || kgrp == 0)
         && prefill_nax_ok(gpu)
+}
+
+/// Repack Q4_0 weights `(codes, params)` into per-`kgrp` `int8_t` `(w_i8, w_sc)` (`qwen4_prefill_int8_nax.metal`, kind 0, `SPEC_2 = 1`).
+#[allow(clippy::too_many_arguments)]
+pub fn pipe_q4_pf_int8_repack_q4_0(
+    gpu: &Gpu,
+    kgrp: u32,
+    codes: &Buf,
+    params: &Buf,
+    w_i8: &Buf,
+    w_sc: &Buf,
+    dummy: &Buf,
+) -> Result<Pipe> {
+    let spec = [(0, 0), (1, 128), (2, 1), (3, kgrp)];
+    require_threads(gpu.new_pipe_sg(QWEN4_PREFILL_INT8_NAX, &[codes, params, w_i8, w_sc, dummy, dummy, dummy, dummy, dummy], 16, 128, &spec, 32)?, "prefill INT8 Q4_0 weight repack")
 }
 
 /// Repack Q8_0 weights `(codes, params)` into per-`kgrp` `int8_t` `(w_i8, w_sc)` (`qwen4_prefill_int8_nax.metal`, kind 0).
@@ -1603,8 +1630,9 @@ pub fn prefill_nax_ok(gpu: &Gpu) -> bool {
 /// by `k`, with its K in `split_k` parts at most.
 pub fn mm_prefill_nax_supported(gpu: &Gpu, canon: quant::Canonical, out_mode: u32, rows: u32, k: u32, split_k: u32) -> bool {
     use quant::Canonical::*;
-    matches!(canon, Q8 | Q4K | Q5K | Q6K | Iq4Xs | Bf16 | F16 | F32)
+    matches!(canon, Q8 | Q4_0 | Q4K | Q5K | Q6K | Iq4Xs | Bf16 | F16 | F32)
         && out_mode <= 2
+        && (canon != Q4_0 || out_mode <= 1)
         && rows >= 32
         && rows % 4 == 0
         && k % (256 * split_k.max(1)) == 0
@@ -2029,6 +2057,7 @@ pub const Q4_OP_TREE_COMPACT_KV: u32 = 28;
 /// profiles go by.
 pub const Q4_OP_HC_UP_MIX_VERIFY: u32 = 29;
 pub const Q4_OP_ROUTE_VERIFY: u32 = 30;
+pub const Q4_OP_WHT128_Q8: u32 = 31;
 pub const Q4_RMODE_TREE: u32 = 0x0800_0000;
 
 // qwen4_qsa.comp op codes
@@ -2037,6 +2066,7 @@ pub const QSA_OP_IDX_PREP: u32 = 1;
 pub const QSA_OP_IDX_SCORE: u32 = 2;
 pub const QSA_OP_IDX_TOPK: u32 = 3;
 pub const QSA_OP_ATTN_GATE_Q: u32 = 4;
+pub const QSA_OP_ATTN_GATE_WHT_Q: u32 = 5;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]

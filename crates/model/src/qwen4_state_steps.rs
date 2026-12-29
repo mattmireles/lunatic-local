@@ -123,6 +123,7 @@ pub(super) fn gdn_state_steps(
     gdn_idx: u32,
     [conv_w, ssm_dt, ssm_a, ssm_norm]: [&Buf; 4],
     replay: bool,
+    wht128: bool,
 ) -> Result<()> {
     let (qkvz, ba) = (b.qkvz[gdn_idx as usize], b.ba[gdn_idx as usize]);
     let layer_conv_off = gdn_idx * s.conv_dim * s.conv_hist;
@@ -179,7 +180,7 @@ pub(super) fn gdn_state_steps(
     // round the state to F16 after each token as M=1 decode does, so two tokens, where every other
     // kernel agrees with M=1 to FP32 rounding, keep the one that does.
     if s.nax(gpu, m) && m > 2 && s.replay_f16 && s.d_state == 128 && !replay {
-        let p = kernels::qwen4::pipe_q4_gdn_verify_nax(gpu, m, b.qkv_silu, b.gb, b.gdn_state, b.frame, qkvz, ssm_norm, b.attn_q8, b.attn_sa)?;
+        let p = kernels::qwen4::pipe_q4_gdn_verify_nax_opt(gpu, m, wht128, b.qkv_silu, b.gb, b.gdn_state, b.frame, qkvz, ssm_norm, b.attn_q8, b.attn_sa)?;
         let pc = kernels::qwen4::PcQ4GdnVerify {
             block: gdn_idx,
             n_v_heads: s.nv,
@@ -206,7 +207,7 @@ pub(super) fn gdn_state_steps(
         let p_ng = push_pipe(pipes, pipe_q4_op(gpu, Q4_OP_GDN_NORM_GATE_Q, m, b.delta_out, qkvz, ssm_norm, b.attn_q8, b.attn_sa, b.dummy)?);
         steps.push(q4_step(
             p_ng,
-            q4_op_push(Q4_OP_GDN_NORM_GATE_Q, s.d_state, s.nv, s.conv_dim, s.qkvz_dim, 0, s.eps, 0.0),
+            q4_op_push(Q4_OP_GDN_NORM_GATE_Q, s.d_state, s.nv, s.conv_dim, s.qkvz_dim, if wht128 { 4 } else { 0 }, s.eps, 0.0),
             s.nv,
             m,
             true,
@@ -373,6 +374,7 @@ pub(super) fn qsa_state_steps(
     idx_norms: &Buf,
     need_idx_q: bool,
     kv_done: bool,
+    wht128: bool,
 ) -> Result<()> {
     let d = b.dummy;
     let bytes = |pc: &PcQ4Qsa| bytemuck::bytes_of(pc).to_vec();
@@ -414,7 +416,7 @@ pub(super) fn qsa_state_steps(
             pipe_q4_qsa_dec_xmx(gpu, 0, s.kv_fmt, b.q_buf, b.kv, b.idx_sel, b.part_o, b.part_ml, b.frame)?
         };
         let p_dec0 = push_pipe(pipes, p_dec0);
-        let p_dec1 = push_pipe(pipes, pipe_q4_qsa_dec_xmx(gpu, 1, s.kv_fmt, b.gate_buf, b.part_o, b.part_ml, b.attn_q8, b.attn_sa, b.frame)?);
+        let p_dec1 = push_pipe(pipes, pipe_q4_qsa_dec_xmx(gpu, if wht128 { 2 } else { 1 }, s.kv_fmt, b.gate_buf, b.part_o, b.part_ml, b.attn_q8, b.attn_sa, b.frame)?);
         let pc = PcQ4QsaDecXmx {
             layer: qsa_idx,
             ctx: rows,
@@ -428,8 +430,9 @@ pub(super) fn qsa_state_steps(
         steps.push(q4_step(p_dec0, bytemuck::bytes_of(&pc).to_vec(), s.qsa_dec_sk, m * s.nkv * q_blks, true));
         steps.push(q4_step(p_dec1, bytemuck::bytes_of(&pc).to_vec(), s.nh, m, true));
     } else {
-        let p_att = push_pipe(pipes, pipe_q4_qsa_kv(gpu, QSA_OP_ATTN_GATE_Q, m, s.kv_fmt, b.q_buf, b.gate_buf, b.kv, b.idx_sel, d, b.frame, b.attn_q8, b.attn_sa)?);
-        let pc = PcQ4Qsa { f0: 1.0 / (s.hd as f32).sqrt(), f1: 0.0, ..main(QSA_OP_ATTN_GATE_Q) };
+        let gate_op = if wht128 { kernels::qwen4::QSA_OP_ATTN_GATE_WHT_Q } else { QSA_OP_ATTN_GATE_Q };
+        let p_att = push_pipe(pipes, pipe_q4_qsa_kv(gpu, gate_op, m, s.kv_fmt, b.q_buf, b.gate_buf, b.kv, b.idx_sel, d, b.frame, b.attn_q8, b.attn_sa)?);
+        let pc = PcQ4Qsa { f0: 1.0 / (s.hd as f32).sqrt(), f1: 0.0, ..main(gate_op) };
         steps.push(q4_step(p_att, bytes(&pc), s.nh, m, true));
     }
     Ok(())

@@ -22,7 +22,8 @@ constexpr constant uint QSA_OP_PREP        = 0u;
 constexpr constant uint QSA_OP_IDX_PREP    = 1u;
 constexpr constant uint QSA_OP_IDX_SCORE   = 2u;
 constexpr constant uint QSA_OP_IDX_TOPK    = 3u;
-constexpr constant uint QSA_OP_ATTN_GATE_Q = 4u;
+constexpr constant uint QSA_OP_ATTN_GATE_Q     = 4u;
+constexpr constant uint QSA_OP_ATTN_GATE_WHT_Q = 5u;
 constexpr constant uint IDX_RAW_RING       = 4096u;
 constexpr constant uint IDX_RAW_MASK       = 4095u;
 
@@ -643,7 +644,7 @@ kernel void main0(
         return;
     }
 
-    if (op == QSA_OP_ATTN_GATE_Q) {
+    if (op == QSA_OP_ATTN_GATE_Q || op == QSA_OP_ATTN_GATE_WHT_Q) {
         uint h = wg_id.x, tok_m = wg_id.y;
         uint live_m = b5u[6] & 0xFFu;
         if (live_m != 0u && tok_m >= live_m) return;
@@ -737,6 +738,32 @@ kernel void main0(
         float gv = (t < hd) ? b1f[q_off + t] : 0.0f;
         float out_v = (t < hd) ? ((acc / l_sum) / (1.0f + exp(-gv))) : 0.0f;
         if (pc.top_blk == 0x7FFFFFFFu && t < hd) { b1f[q_off + t] = out_v; }
+        if (op == QSA_OP_ATTN_GATE_WHT_Q) {
+            threadgroup float sm_wht[256];
+            float wv = out_v;
+            #pragma unroll
+            for (uint st = 1u; st < 32u; st <<= 1u) {
+                float o = simd_shuffle_xor(wv, st);
+                wv = ((lane & st) == 0u) ? (wv + o) : (o - wv);
+            }
+            sm_wht[t] = wv;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (warp < (hd >> 5u)) {
+                uint base_w = warp & ~3u;
+                uint sub_w = warp & 3u;
+                float a0 = sm_wht[(base_w + 0u) * 32u + lane];
+                float a1 = sm_wht[(base_w + 1u) * 32u + lane];
+                float a2 = sm_wht[(base_w + 2u) * 32u + lane];
+                float a3 = sm_wht[(base_w + 3u) * 32u + lane];
+                out_v = ((sub_w == 0u) ? ((a0 + a1) + (a2 + a3))
+                      :  (sub_w == 1u) ? ((a0 - a1) + (a2 - a3))
+                      :  (sub_w == 2u) ? ((a0 + a1) - (a2 + a3))
+                                       : ((a0 - a1) - (a2 - a3))) * 0.08838834764831844f;
+                uint g = (tok_m * pc.n_head + h) * (hd >> 5u) + warp;
+                warp_quant_store_b6_b7(out_v, lane, g, g, b6u, b7f);
+            }
+            return;
+        }
         if (warp < (hd >> 5u)) {
             uint g = (tok_m * pc.n_head + h) * (hd >> 5u) + warp;
             warp_quant_store_b6_b7(out_v, lane, g, g, b6u, b7f);

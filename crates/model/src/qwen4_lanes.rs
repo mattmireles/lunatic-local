@@ -146,8 +146,8 @@ pub(super) struct RowBufs {
 /// Weights (indices into `keep`) of the steps that touch a conversation's state, in the order of the pass.
 enum LaneLayer {
     Ple(usize),
-    Gdn(u32, [usize; 4]),
-    Qsa { idx: u32, qk_norms: usize, idx_norms: usize },
+    Gdn(u32, [usize; 4], bool),
+    Qsa { idx: u32, qk_norms: usize, idx_norms: usize, wht128: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -201,6 +201,7 @@ struct Lane {
     prompt_len: usize,
     left: usize,
     drafting: bool,
+    in_think: bool,
     sample: Option<(SampleCfg, Rng)>,
     draft_rng: Option<Rng>,
     burst: ShadowBurstDrafter,
@@ -385,11 +386,11 @@ impl Lanes {
         for b in blocks {
             layers.extend(b.ple.as_ref().map(|p| LaneLayer::Ple(p.i_conv_w)));
             layers.push(match &b.mixer {
-                MixerW::Gdn { gdn_idx, i_conv_w, i_ssm_dt, i_ssm_a, i_ssm_norm, .. } => {
-                    LaneLayer::Gdn(*gdn_idx, [*i_conv_w, *i_ssm_dt, *i_ssm_a, *i_ssm_norm])
+                MixerW::Gdn { gdn_idx, i_conv_w, i_ssm_dt, i_ssm_a, i_ssm_norm, w_out, .. } => {
+                    LaneLayer::Gdn(*gdn_idx, [*i_conv_w, *i_ssm_dt, *i_ssm_a, *i_ssm_norm], w_out.wht128)
                 }
-                MixerW::Qsa { qsa_idx, i_qk_norms, i_idx_norms, .. } => {
-                    LaneLayer::Qsa { idx: *qsa_idx, qk_norms: *i_qk_norms, idx_norms: *i_idx_norms }
+                MixerW::Qsa { qsa_idx, i_qk_norms, i_idx_norms, w_out, .. } => {
+                    LaneLayer::Qsa { idx: *qsa_idx, qk_norms: *i_qk_norms, idx_norms: *i_idx_norms, wht128: w_out.wht128 }
                 }
             });
         }
@@ -534,7 +535,7 @@ impl Lanes {
                     LaneLayer::Qsa { idx, idx_norms, .. } => {
                         idx_commit_step(&mut steps, &mut pipes, gpu, s, m, &qsa, *idx, &keep[*idx_norms], false)?;
                     }
-                    LaneLayer::Gdn(i, w) => {
+                    LaneLayer::Gdn(i, w, _) => {
                         if fuse_rep_conv_qk {
                             gdn_replay_conv_qk_step(
                                 &mut steps,
@@ -560,7 +561,7 @@ impl Lanes {
             if !fuse_rep_conv_qk {
                 let mut first_w1 = true;
                 for layer in &self.layers {
-                    if let LaneLayer::Gdn(i, w) = layer {
+                    if let LaneLayer::Gdn(i, w, _) = layer {
                         gdn_replay_qk_step(&mut steps, &mut pipes, gpu, s, m, m, &gdn, *i, &keep[w[1]], &keep[w[2]], &rep_silu[*i as usize], &rep_gb[*i as usize], first_w1)?;
                         first_w1 = false;
                     }
@@ -568,7 +569,7 @@ impl Lanes {
             }
             let mut first_w2 = true;
             for layer in &self.layers {
-                if let LaneLayer::Gdn(i, _) = layer {
+                if let LaneLayer::Gdn(i, _, _) = layer {
                     gdn_replay_delta_step(&mut steps, &mut pipes, gpu, s, m, &gdn, *i, &rep_silu[*i as usize], &rep_gb[*i as usize], first_w2)?;
                     first_w2 = false;
                 }
@@ -585,10 +586,10 @@ impl Lanes {
                         ple_conv_step(&mut steps, &mut pipes, gpu, s, m, &gdn, &keep[*w], true)?;
                         step_tags.resize(steps.len(), "lane_ple_conv");
                     }
-                    (LaneLayer::Gdn(i, w), _) => {
+                    (LaneLayer::Gdn(i, w, wht128), _) => {
                         let fused_conv_qk = s.fuse_conv_qk(gpu, m);
                         let is_commit = kind == Kind::Commit;
-                        gdn_state_steps(&mut steps, &mut pipes, gpu, s, m, &gdn, *i, w.map(|i| &keep[i]), is_commit)?;
+                        gdn_state_steps(&mut steps, &mut pipes, gpu, s, m, &gdn, *i, w.map(|i| &keep[i]), is_commit, *wht128)?;
                         for (k, _) in steps[at..].iter().enumerate() {
                             step_tags.push(gdn_state_step_tag(fused_conv_qk, is_commit, k));
                         }
@@ -597,8 +598,8 @@ impl Lanes {
                         idx_commit_step(&mut steps, &mut pipes, gpu, s, m, &qsa, *idx, &keep[*idx_norms], true)?;
                         step_tags.resize(steps.len(), "lane_commit_idx");
                     }
-                    (LaneLayer::Qsa { idx, qk_norms, idx_norms }, Kind::Verify { short }) => {
-                        qsa_state_steps(&mut steps, &mut pipes, gpu, s, m, &qsa, *idx, &keep[*qk_norms], &keep[*idx_norms], !short, false)?;
+                    (LaneLayer::Qsa { idx, qk_norms, idx_norms, wht128 }, Kind::Verify { short }) => {
+                        qsa_state_steps(&mut steps, &mut pipes, gpu, s, m, &qsa, *idx, &keep[*qk_norms], &keep[*idx_norms], !short, false, *wht128)?;
                         for st in &steps[at..] {
                             let tag = if st.1.len() == 40 {
                                 let op = u32::from_le_bytes(st.1[0..4].try_into().unwrap());
@@ -885,6 +886,7 @@ impl Qwen4Gpu {
         } else {
             policy.set_acceptance(crate::qwen4_spec::Acceptance::LEGACY);
         }
+        let in_think = self.relax_think.is_some_and(|rc| rc.state_after(&toks, first));
         let state = Lane {
             bank,
             next: first,
@@ -893,6 +895,7 @@ impl Qwen4Gpu {
             prompt_len: toks.len(),
             left: req.max_new - 1,
             drafting: req.n_draft > 0 || req.prediction.is_some_and(|p| !p.is_empty()) || !req.shadow_views.is_empty(),
+            in_think,
             sample,
             draft_rng,
             burst: ShadowBurstDrafter::new(&toks, req.prediction, req.shadow_views),
@@ -1541,6 +1544,7 @@ impl Qwen4Gpu {
                             prompt_len: meta.len,
                             left: req.max_new - 1,
                             drafting: false,
+                            in_think: false,
                             sample: None,
                             draft_rng: None,
                             burst: ShadowBurstDrafter::new(&[], None, &[]),
@@ -1685,6 +1689,7 @@ impl Qwen4Gpu {
                     prompt_len: toks.len(),
                     left: req.max_new - 1,
                     drafting: false,
+                    in_think: false,
                     sample: None,
                     draft_rng: None,
                     burst: ShadowBurstDrafter::new(&[], None, &[]),
@@ -1715,6 +1720,7 @@ impl Qwen4Gpu {
         }
         let step_costs = self.step_costs;
         let spec_reject = self.spec_reject;
+        let relax_think = self.relax_think;
         let acc_greedy = self.verify_budget.acceptance(false);
         let acc_sampled = self.verify_budget.acceptance(true);
         let l = self.lanes.as_mut().unwrap();
@@ -1736,6 +1742,7 @@ impl Qwen4Gpu {
             } else {
                 policy.set_acceptance(crate::qwen4_spec::Acceptance::LEGACY);
             }
+            let in_think = relax_think.is_some_and(|rc| rc.state_after(&d.toks, d.first));
             let state = Lane {
                 bank: d.bank,
                 next: d.first,
@@ -1746,6 +1753,7 @@ impl Qwen4Gpu {
                 drafting: d.req.n_draft > 0
                     || d.req.prediction.is_some_and(|p| !p.is_empty())
                     || !d.req.shadow_views.is_empty(),
+                in_think,
                 sample,
                 draft_rng,
                 burst: ShadowBurstDrafter::new(&d.toks, d.req.prediction, d.req.shadow_views),
@@ -1813,11 +1821,16 @@ impl Qwen4Gpu {
         };
         let (mut trees, bursts, drafted) = self.draft_for_lanes(gpu, &running)?;
         let verify_all = std::env::var("LUNATIC_VERIFY_ROWS").is_ok_and(|v| v == "all");
-        let any_sampled = {
+        let cost_idx = {
             let l = self.lanes.as_ref().unwrap();
-            running.iter().any(|&i| l.lanes[i].as_ref().unwrap().sample.is_some())
+            lanes_pass_cost_idx(
+                self.relax_think,
+                running.iter().zip(&trees).map(|(&i, t)| {
+                    let lane = l.lanes[i].as_ref().unwrap();
+                    (lane.sample.is_some(), lane.in_think, t.tokens.as_slice())
+                }),
+            )
         };
-        let cost_idx = usize::from(any_sampled);
         let reach: Vec<&[f32]> = trees.iter().map(|t| &t.cum_probs[1..]).collect();
         let rows = share_rows_calibrated(&reach, &self.lanes.as_ref().unwrap().pass_costs[cost_idx], PASS_ROWS, verify_all);
         trees.iter_mut().zip(&rows).for_each(|(t, &n)| t.truncate(n));
@@ -1838,12 +1851,22 @@ impl Qwen4Gpu {
             .collect();
         let pass_width = first;
         let active_rows: usize = parts.iter().map(|p| p.tree.tokens.len()).sum();
+        let obs_cost_idx = {
+            let l = self.lanes.as_ref().unwrap();
+            lanes_pass_cost_idx(
+                self.relax_think,
+                parts.iter().map(|p| {
+                    let lane = l.lanes[p.lane].as_ref().unwrap();
+                    (lane.sample.is_some(), lane.in_think, p.tree.tokens.as_slice())
+                }),
+            )
+        };
         self.pass_for_lanes(gpu, &parts, false)?;
         if self.cfg.vocab_size >= 4096 && std::env::var_os("LUNATIC_SPEC_COSTS").is_none() {
             let l = self.lanes.as_mut().unwrap();
             let draft_ms = ((l.totals.draft_secs - draft_before) * 1e3) as f32;
             let pass_ms = ((l.totals.pass_secs - pass_before) * 1e3) as f32;
-            l.pass_costs[cost_idx].observe_round(pass_width, running.len(), active_rows, draft_ms, pass_ms);
+            l.pass_costs[obs_cost_idx].observe_round(pass_width, running.len(), active_rows, draft_ms, pass_ms);
         }
 
         // Follow the target through each lane's drafts.
@@ -1857,17 +1880,20 @@ impl Qwen4Gpu {
         // SAFETY: in bounds and page-aligned, and the GPU is done with it until the next submission, after the last use.
         let logits: &[f32] = unsafe { std::slice::from_raw_parts(logits.ptr as *const f32, PASS_ROWS * vocab) };
         let spec_reject = self.spec_reject;
-        let walk = |part: &Part, sample: &mut Option<(SampleCfg, Rng)>| {
+        let relax_think = self.relax_think;
+        let walk = |part: &Part, sample: &mut Option<(SampleCfg, Rng)>, in_think: bool| {
             let t = part.tree;
             let parents = (!t.is_linear).then_some(&t.parents[..]);
             let proposals = (!t.proposals.is_empty()).then_some((&t.proposals[..], &t.is_deterministic[..]));
             let sample_pair = sample.as_mut().map(|(cfg, rng)| (&*cfg, rng));
-            verify_draft_tree(
+            verify_draft_tree_relaxed(
                 &t.tokens,
                 parents,
                 proposals,
                 spec_reject,
                 sample_pair,
+                relax_think,
+                in_think,
                 |node| Ok(preds[part.first + node]),
                 |node, cfg| {
                     let row = part.first + node;
@@ -1880,15 +1906,28 @@ impl Qwen4Gpu {
             )
         };
         let l = self.lanes.as_mut().unwrap();
-        let mut samplers: Vec<_> = parts.iter().map(|p| l.lanes[p.lane].as_mut().unwrap().sample.take()).collect();
+        let mut samplers: Vec<_> = parts
+            .iter()
+            .map(|p| {
+                let lane = l.lanes[p.lane].as_mut().unwrap();
+                (lane.sample.take(), lane.in_think)
+            })
+            .collect();
         let walked: Vec<Result<(Vec<usize>, u32)>> = std::thread::scope(|scope| {
             let mut jobs = parts.iter().zip(&mut samplers);
             let own = jobs.next();
             // A draw costs a pass over the vocabulary; reading an argmax costs nothing.
             let others: Vec<_> = jobs
-                .map(|(p, s)| if s.is_some() { Err(scope.spawn(move || walk(p, s))) } else { Ok(walk(p, s)) })
+                .map(|(p, (s, th))| {
+                    let th = *th;
+                    if s.is_some() || relax_think.is_some_and(|rc| rc.needs_logits(th, &p.tree.tokens)) {
+                        Err(scope.spawn(move || walk(p, s, th)))
+                    } else {
+                        Ok(walk(p, s, th))
+                    }
+                })
                 .collect();
-            own.map(|(p, s)| walk(p, s))
+            own.map(|(p, (s, th))| walk(p, s, *th))
                 .into_iter()
                 .chain(others.into_iter().map(|w| w.unwrap_or_else(|t| t.join().expect("sampling"))))
                 .collect()
@@ -1908,7 +1947,7 @@ impl Qwen4Gpu {
             ended: bool,
         }
         let mut post_books: Vec<PostLaneBook> = Vec::with_capacity(parts.len());
-        for ((part, sampler), walked) in parts.iter().zip(samplers).zip(walked) {
+        for ((part, (sampler, _)), walked) in parts.iter().zip(samplers).zip(walked) {
             let (path, bonus) = walked?;
             let l = self.lanes.as_mut().unwrap();
             let lane = l.lanes[part.lane].as_mut().unwrap();
@@ -1918,6 +1957,9 @@ impl Qwen4Gpu {
             let mut n = 1;
             for tok in path.iter().map(|&node| part.tree.tokens[node]).chain([bonus]) {
                 lane.next = tok;
+                if let Some(rc) = relax_think {
+                    lane.in_think = rc.advance(lane.in_think, tok);
+                }
                 lane.left -= 1;
                 l.totals.tokens += 1;
                 seen.push(tok);
@@ -2506,13 +2548,16 @@ impl Qwen4Gpu {
                     let cap = kernels::qwen4_lm_head::LM_HEAD_RANKED_MAX_K;
                     let mut max_k = 1u32;
                     for p in parts {
-                        if let Some((ref sc, _)) = l.lanes[p.lane].as_ref().unwrap().sample {
+                        let lane = l.lanes[p.lane].as_ref().unwrap();
+                        if let Some((ref sc, _)) = lane.sample {
                             if sc.temp > 0.0 {
                                 max_k = if sc.top_k == 0 || sc.top_k > cap { 0 } else { max_k.max(sc.top_k) };
                                 if max_k == 0 {
                                     break;
                                 }
                             }
+                        } else if self.relax_think.is_some_and(|rc| rc.needs_logits(lane.in_think, &p.tree.tokens)) {
+                            max_k = max_k.max(RELAX_THINK_GREEDY_CFG.top_k.min(cap));
                         }
                     }
                     max_k
@@ -2637,6 +2682,15 @@ impl Qwen4Gpu {
         let verify_budget = &self.verify_budget;
         for lane in l.lanes.iter_mut().flatten() {
             sync_sampled_lane_policy(&mut lane.policy, lane.sample.is_some(), spec_reject, verify_budget);
+        }
+    }
+
+    /// Recompute already-running lanes' `in_think` state after [`Self::set_relax_think`] changes.
+    pub(super) fn sync_lane_relax_think(&mut self) {
+        let Some(l) = self.lanes.as_mut() else { return };
+        let relax_think = self.relax_think;
+        for lane in l.lanes.iter_mut().flatten() {
+            lane.in_think = relax_think.is_some_and(|rc| rc.state_after(&lane.toks, lane.next));
         }
     }
 
@@ -3181,6 +3235,19 @@ fn write_pending_path_frame(path: Option<u64>, frame: &mut [u32; 24]) {
     frame[15] = (pack >> 32) as u32;
 }
 
+/// Cost bucket index (`0 = greedy argmax`, `1 = ranked/full logits`) for a multi-lane verify pass.
+/// Matches `pass_for_lanes` so greedy `<think>`-relaxed passes that request top-64 logits plan and
+/// observe against the logits cost bucket without polluting the greedy argmax-only bucket.
+fn lanes_pass_cost_idx<'a>(
+    relax_think: Option<RelaxThinkCfg>,
+    lanes: impl IntoIterator<Item = (bool, bool, &'a [u32])>,
+) -> usize {
+    let any_logits = lanes.into_iter().any(|(sampled, in_think, tokens)| {
+        sampled || relax_think.is_some_and(|rc| rc.needs_logits(in_think, tokens))
+    });
+    usize::from(any_logits)
+}
+
 fn sync_sampled_lane_policy(
     policy: &mut DraftPolicy,
     is_sampled: bool,
@@ -3441,5 +3508,29 @@ mod tests {
         assert_eq!(layer_idx, 12);
         assert_eq!(tiles, 50);
         assert!((mean - 50.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn lanes_pass_cost_idx_routes_greedy_relax_logits_to_logits_bucket() {
+        use super::lanes_pass_cost_idx;
+        use crate::sample::RelaxThinkCfg;
+
+        const THINK_O: u32 = 248_068;
+        const THINK_C: u32 = 248_069;
+        let relax = RelaxThinkCfg { alpha: 0.25, pmax_tau: 0.75, think_open: THINK_O, think_close: THINK_C };
+
+        // Default (relax_think = None): strictly matches sampled vs greedy.
+        assert_eq!(lanes_pass_cost_idx(None, [(false, true, &[1u32, 2][..])]), 0);
+        assert_eq!(lanes_pass_cost_idx(None, [(true, false, &[1u32, 2][..])]), 1);
+
+        // Greedy inside <think> with drafts requests top-64 ranked logits -> bucket 1 (not greedy argmax bucket 0).
+        assert_eq!(lanes_pass_cost_idx(Some(relax), [(false, true, &[1u32, 2][..])]), 1);
+        // Greedy outside <think> with no interior <think> -> stays on argmax bucket 0.
+        assert_eq!(lanes_pass_cost_idx(Some(relax), [(false, false, &[1u32, 2, 3][..])]), 0);
+        // Greedy inside <think> with anchor-only tree (no drafts) -> stays on argmax bucket 0.
+        assert_eq!(lanes_pass_cost_idx(Some(relax), [(false, true, &[1u32][..])]), 0);
+        // Greedy mid-tree <think> with child -> bucket 1; if truncated so <think> is leaf -> bucket 0.
+        assert_eq!(lanes_pass_cost_idx(Some(relax), [(false, false, &[1u32, THINK_O, 2][..])]), 1);
+        assert_eq!(lanes_pass_cost_idx(Some(relax), [(false, false, &[1u32, THINK_O][..])]), 0);
     }
 }

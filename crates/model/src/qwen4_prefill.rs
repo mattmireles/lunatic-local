@@ -469,6 +469,19 @@ impl Qwen4Prefill {
         let i_k_in = alloc_f32(&mut bufs, gpu, n_cap * (nkv * hd).max(2 * n_ff_sh))?;
         let i_v_in = alloc_f32(&mut bufs, gpu, n_cap * (nkv * hd).max(n_ff_sh))?;
         let i_sh_mid_f16 = alloc_bytes(&mut bufs, gpu, ((n_cap + 64) * n_ff_sh * 2) as u64)?;
+        let any_pf_cur_wht = blocks.iter().any(|b| {
+            let mix_wht = match &b.mixer {
+                MixerW::Gdn { w_qkvz, .. } => w_qkvz.wht128,
+                MixerW::Qsa { w_q, w_k, w_v, .. } => w_q.wht128 || w_k.wht128 || w_v.wht128,
+            };
+            let sh_wht = b.w_sh_gate_up.as_ref().map_or(b.w_sh_gate.wht128 || b.w_sh_up.wht128, |w| w.wht128);
+            mix_wht || sh_wht
+        });
+        let i_pf_cur_wht_f16 = if any_pf_cur_wht {
+            alloc_bytes(&mut bufs, gpu, (n_cap * e * 2) as u64)?
+        } else {
+            i_pf_cur_f16
+        };
         let i_ba = alloc_f32(&mut bufs, gpu, n_cap * 2 * nv)?;
         let i_gb = alloc_f32(&mut bufs, gpu, n_cap * 2 * nv)?;
         let i_idx_k = alloc_f32(&mut bufs, gpu, n_cap * idx_hd)?;
@@ -700,7 +713,11 @@ impl Qwen4Prefill {
                     };
                     let pi_repack = push_pipe(
                         pipes,
-                        pipe_q4_pf_int8_repack_q8(gpu, kgrp, &keep[w.ci], &keep[w.pi], &bufs[i_wi8], &bufs[i_wsc], dummy)?,
+                        if w.canon == Canonical::Q4_0 {
+                            pipe_q4_pf_int8_repack_q4_0(gpu, kgrp, &keep[w.ci], &keep[w.pi], &bufs[i_wi8], &bufs[i_wsc], dummy)?
+                        } else {
+                            pipe_q4_pf_int8_repack_q8(gpu, kgrp, &keep[w.ci], &keep[w.pi], &bufs[i_wi8], &bufs[i_wsc], dummy)?
+                        },
                     );
                     let (eff_xi8, eff_xsc) = if reuse_x && hc_lo_out.is_some() {
                         xn_override.unwrap_or((i_xi8, i_xsc))
@@ -949,8 +966,25 @@ impl Qwen4Prefill {
             match &blk.mixer {
                 MixerW::Gdn { gdn_idx, w_qkvz, w_ba, i_conv_w, i_ssm_dt, i_ssm_a, i_ssm_norm, w_out } => {
                     // Output packed F16 qkvz (OUT_MODE=1: 48 MB instead of 96 MB!) & F16 qkv_silu (32 MB vs 64 MB!)
-                    let qkvz_i8 = add_mm(&mut trunk_steps, &mut pipes, w_qkvz, &bufs[i_pf_cur_f16], &bufs[i_big0], true, 1, 128, 256, 128, 256, 1, false, 1, 1, dummy, dummy, kgrp_norm, true)?;
-                    add_mm_ext(&mut trunk_steps, &mut pipes, w_ba, &bufs[i_pf_cur_f16], &bufs[i_ba], true, 0, 32, 64, 64, 128, 1, false, 1, 1, dummy, dummy, if qkvz_i8 { kgrp_norm } else { None }, qkvz_i8, None, None, false)?;
+                    let qkvz_x = if w_qkvz.wht128 {
+                        let p_wht = push_pipe(
+                            &mut pipes,
+                            pipe_q4_pf_op(gpu, PF_OP_WHT128_F16, &bufs[i_pf_cur_f16], &bufs[i_pf_cur_wht_f16], dummy, dummy, dummy, dummy)?,
+                        );
+                        trunk_steps.push(PfStep::Op {
+                            pi: p_wht,
+                            push: q4_op_push(PF_OP_WHT128_F16, e as u32, 0, 0, 0, 0, 0.0, 0.0),
+                            gx: ((e / 128) as u32).div_ceil(8),
+                            gy_is_n: true,
+                            bar: true,
+                        });
+                        i_pf_cur_wht_f16
+                    } else {
+                        i_pf_cur_f16
+                    };
+                    let qkvz_i8 = add_mm(&mut trunk_steps, &mut pipes, w_qkvz, &bufs[qkvz_x], &bufs[i_big0], true, 1, 128, 256, 128, 256, 1, false, 1, 1, dummy, dummy, kgrp_norm, true)?;
+                    let ba_reuse = qkvz_i8 && !w_qkvz.wht128;
+                    add_mm_ext(&mut trunk_steps, &mut pipes, w_ba, &bufs[i_pf_cur_f16], &bufs[i_ba], true, 0, 32, 64, 64, 128, 1, false, 1, 1, dummy, dummy, if ba_reuse { kgrp_norm } else { None }, ba_reuse, None, None, false)?;
 
                     let layer_conv_off = (*gdn_idx as usize * conv_dim * (cfg.conv_kernel as usize - 1)) as u32;
                     let push = q4_op_push(PF_OP_GDN_CONV_SILU, conv_dim as u32, layer_conv_off, qkvz_dim as u32, gdn_conv_elems as u32, 0, 0.0, 0.0);
@@ -980,7 +1014,8 @@ impl Qwen4Prefill {
                         bar: false,
                     });
 
-                    let fuse_gdn_ng_i8 = ops_nax
+                    let fuse_gdn_ng_i8 = !w_out.wht128
+                        && ops_nax
                         && int8_disjoint_from_gdn_out
                         && d_state == 128
                         && nv == 32
@@ -1039,6 +1074,19 @@ impl Qwen4Prefill {
                             gy_is_n: true,
                             bar: true,
                         });
+                        if w_out.wht128 {
+                            let p_wht = push_pipe(
+                                &mut pipes,
+                                pipe_q4_pf_op(gpu, PF_OP_WHT128_F16, &bufs[i_med0], &bufs[i_med0], dummy, dummy, dummy, dummy)?,
+                            );
+                            trunk_steps.push(PfStep::Op {
+                                pi: p_wht,
+                                push: q4_op_push(PF_OP_WHT128_F16, val_dim as u32, 0, 0, 0, 0, 0.0, 0.0),
+                                gx: ((val_dim / 128) as u32).div_ceil(8),
+                                gy_is_n: true,
+                                bar: true,
+                            });
+                        }
                     }
 
                     // When `fuse_gdn_ng_i8` is active, `repack_q8(w_out)` writes disjoint `i_wi8` and runs in parallel (`bar = false`)!
@@ -1049,12 +1097,29 @@ impl Qwen4Prefill {
                     // queries' in big1: the indexer's scores overwrite big0). The last layer needs its keys sooner.
                     let prep_nax = i_qsa_q.is_some() && cfg.rope_dims == 64 && !(is_last_block && tap_pos.is_none());
                     let qkv_mode = u32::from(prep_nax);
+                    if w_q.wht128 || w_k.wht128 || w_v.wht128 {
+                        let p_wht = push_pipe(
+                            &mut pipes,
+                            pipe_q4_pf_op(gpu, PF_OP_WHT128_F16, &bufs[i_pf_cur_f16], &bufs[i_pf_cur_wht_f16], dummy, dummy, dummy, dummy)?,
+                        );
+                        trunk_steps.push(PfStep::Op {
+                            pi: p_wht,
+                            push: q4_op_push(PF_OP_WHT128_F16, e as u32, 0, 0, 0, 0, 0.0, 0.0),
+                            gx: ((e / 128) as u32).div_ceil(8),
+                            gy_is_n: true,
+                            bar: true,
+                        });
+                    }
+                    let q_x = if w_q.wht128 { i_pf_cur_wht_f16 } else { i_pf_cur_f16 };
+                    let k_x = if w_k.wht128 { i_pf_cur_wht_f16 } else { i_pf_cur_f16 };
+                    let v_x = if w_v.wht128 { i_pf_cur_wht_f16 } else { i_pf_cur_f16 };
                     if is_last_block && tap_pos.is_none() {
                         // On the final trunk QSA layer, emit K/V/idx_k + KV/indexer append FIRST so middle
                         // prefill chunks can stop right at `last_layer_kv_done_idx`, skipping unread `w_q`,
                         // `QsaFa`, `w_out`, `HC_COMBINE_NORM`, `FFN_HC`, and 256-expert MoE bit-identically!
-                        let k_i8 = add_mm(&mut trunk_steps, &mut pipes, w_k, &bufs[i_pf_cur_f16], &bufs[i_k_in], true, 0, 64, 64, 64, 128, 1, false, 1, 1, dummy, dummy, kgrp_norm, true)?;
-                        add_mm_ext(&mut trunk_steps, &mut pipes, w_v, &bufs[i_pf_cur_f16], &bufs[i_v_in], true, 0, 64, 64, 64, 128, 1, false, 1, 1, dummy, dummy, if k_i8 { kgrp_norm } else { None }, k_i8, None, None, false)?;
+                        let k_i8 = add_mm(&mut trunk_steps, &mut pipes, w_k, &bufs[k_x], &bufs[i_k_in], true, 0, 64, 64, 64, 128, 1, false, 1, 1, dummy, dummy, kgrp_norm, true)?;
+                        let v_reuse = k_i8 && w_k.wht128 == w_v.wht128;
+                        add_mm_ext(&mut trunk_steps, &mut pipes, w_v, &bufs[v_x], &bufs[i_v_in], true, 0, 64, 64, 64, 128, 1, false, 1, 1, dummy, dummy, if v_reuse { kgrp_norm } else { None }, v_reuse, None, None, false)?;
                         add_mm(&mut trunk_steps, &mut pipes, w_idx_k, &bufs[i_pf_cur_f16], &bufs[i_idx_k], true, 0, 64, 64, 64, 128, 1, false, 1, 1, dummy, dummy, None, false)?;
                         let p_prep_kv = push_pipe(
                             &mut pipes,
@@ -1077,7 +1142,7 @@ impl Qwen4Prefill {
                         last_layer_kv_done_idx = Some(trunk_steps.len());
 
                         // Full-chunk tail (only runs on prompt-ending / verify chunks): compute Q + QSA_PREP(Q) -> FA2!
-                        add_mm(&mut trunk_steps, &mut pipes, w_q, &bufs[i_pf_cur_f16], &bufs[i_big0], true, 0, 128, 256, 128, 256, 1, false, 1, 1, dummy, dummy, kgrp_norm, true)?;
+                        add_mm(&mut trunk_steps, &mut pipes, w_q, &bufs[q_x], &bufs[i_big0], true, 0, 128, 256, 128, 256, 1, false, 1, 1, dummy, dummy, kgrp_norm, true)?;
                         trunk_steps.push(PfStep::Op {
                             pi: p_prep_kv,
                             push: bytemuck::bytes_of(&pc_prep).to_vec(),
@@ -1086,10 +1151,12 @@ impl Qwen4Prefill {
                             bar: true,
                         });
                     } else {
-                        // Q, K, V, idx_k all read pf_cur_f16; K and V reuse Q's INT8 quantized x_i8 when Q uses INT8!
-                        let q_i8 = add_mm(&mut trunk_steps, &mut pipes, w_q, &bufs[i_pf_cur_f16], &bufs[if prep_nax { i_big1 } else { i_big0 }], true, qkv_mode, 128, 256, 128, 256, 1, false, 1, 1, dummy, dummy, kgrp_norm, true)?;
-                        add_mm_ext(&mut trunk_steps, &mut pipes, w_k, &bufs[i_pf_cur_f16], &bufs[i_k_in], true, qkv_mode, 64, 64, 64, 128, 1, false, 1, 1, dummy, dummy, if q_i8 { kgrp_norm } else { None }, q_i8, None, None, false)?;
-                        add_mm_ext(&mut trunk_steps, &mut pipes, w_v, &bufs[i_pf_cur_f16], &bufs[i_v_in], true, qkv_mode, 64, 64, 64, 128, 1, false, 1, 1, dummy, dummy, if q_i8 { kgrp_norm } else { None }, q_i8, None, None, false)?;
+                        // Q, K, V, idx_k all read pf_cur_f16 (or pf_cur_wht_f16); K and V reuse Q's INT8 quantized x_i8 when formats match!
+                        let q_i8 = add_mm(&mut trunk_steps, &mut pipes, w_q, &bufs[q_x], &bufs[if prep_nax { i_big1 } else { i_big0 }], true, qkv_mode, 128, 256, 128, 256, 1, false, 1, 1, dummy, dummy, kgrp_norm, true)?;
+                        let k_reuse = q_i8 && w_q.wht128 == w_k.wht128;
+                        let v_reuse = q_i8 && w_q.wht128 == w_v.wht128;
+                        add_mm_ext(&mut trunk_steps, &mut pipes, w_k, &bufs[k_x], &bufs[i_k_in], true, qkv_mode, 64, 64, 64, 128, 1, false, 1, 1, dummy, dummy, if k_reuse { kgrp_norm } else { None }, k_reuse, None, None, false)?;
+                        add_mm_ext(&mut trunk_steps, &mut pipes, w_v, &bufs[v_x], &bufs[i_v_in], true, qkv_mode, 64, 64, 64, 128, 1, false, 1, 1, dummy, dummy, if v_reuse { kgrp_norm } else { None }, v_reuse, None, None, false)?;
                         add_mm(&mut trunk_steps, &mut pipes, w_idx_k, &bufs[i_pf_cur_f16], &bufs[i_idx_k], true, 0, 64, 64, 64, 128, 1, false, 1, 1, dummy, dummy, None, false)?;
 
                         // QSA_OP_PREP -> q_buf (big1) + gate_buf (big2) + append F16/Q8_0 K/V to kv_cache
@@ -1203,6 +1270,19 @@ impl Qwen4Prefill {
                         bar: true,
                     });
 
+                    if w_out.wht128 {
+                        let p_wht = push_pipe(
+                            &mut pipes,
+                            pipe_q4_pf_op(gpu, PF_OP_WHT128_F16, &bufs[i_med0], &bufs[i_med0], dummy, dummy, dummy, dummy)?,
+                        );
+                        trunk_steps.push(PfStep::Op {
+                            pi: p_wht,
+                            push: q4_op_push(PF_OP_WHT128_F16, (nh * hd) as u32, 0, 0, 0, 0, 0.0, 0.0),
+                            gx: (((nh * hd) / 128) as u32).div_ceil(8),
+                            gy_is_n: true,
+                            bar: true,
+                        });
+                    }
                     add_mm(&mut trunk_steps, &mut pipes, w_out, &bufs[i_med0], &bufs[i_attn_out], true, sub_mode, 128, 256, 128, 256, 1, false, 1, 1, dummy, dummy, kgrp_gate, true)?;
                 }
             }
@@ -1245,13 +1325,30 @@ impl Qwen4Prefill {
             append_hc(&mut trunk_steps, &mut pipes, &bufs[i_pf_res_hc], blk.i_hc_ffn_norm, &blk.w_hc_ffn_down, &blk.w_hc_ffn_up, true, i_ffn_inj, true, ffn_reuse_xn_i8, true)?;
 
             // Router + Shared-Expert Gate/Up in parallel (all read pf_cur_f16!)
+            let sh_in_wht = blk.w_sh_gate_up.as_ref().map_or(blk.w_sh_gate.wht128 || blk.w_sh_up.wht128, |w| w.wht128);
             add_mm(&mut trunk_steps, &mut pipes, &blk.w_router, &bufs[i_pf_cur_f16], &bufs[i_router], true, 0, 64, 64, 64, 128, 1, false, 1, 1, dummy, dummy, None, true)?;
+            if sh_in_wht {
+                let p_wht = push_pipe(
+                    &mut pipes,
+                    pipe_q4_pf_op(gpu, PF_OP_WHT128_F16, &bufs[i_pf_cur_f16], &bufs[i_pf_cur_wht_f16], dummy, dummy, dummy, dummy)?,
+                );
+                trunk_steps.push(PfStep::Op {
+                    pi: p_wht,
+                    push: q4_op_push(PF_OP_WHT128_F16, e as u32, 0, 0, 0, 0, 0.0, 0.0),
+                    gx: ((e / 128) as u32).div_ceil(8),
+                    gy_is_n: true,
+                    bar: false, // parallel with w_router!
+                });
+            }
             let (swiglu_a2, sh_gu_i8) = if let Some(ref w_gu) = blk.w_sh_gate_up {
-                let used = add_mm(&mut trunk_steps, &mut pipes, w_gu, &bufs[i_pf_cur_f16], &bufs[i_k_in], true, 1, 64, 64, 64, 128, 1, false, 1, 1, dummy, dummy, kgrp_norm, false)?;
-                (2u32, used)
+                let sx = if w_gu.wht128 { i_pf_cur_wht_f16 } else { i_pf_cur_f16 };
+                let used = add_mm(&mut trunk_steps, &mut pipes, w_gu, &bufs[sx], &bufs[i_k_in], true, 1, 64, 64, 64, 128, 1, false, 1, 1, dummy, dummy, kgrp_norm, sh_in_wht)?;
+                (2u32, used && !w_gu.wht128)
             } else {
-                add_mm(&mut trunk_steps, &mut pipes, &blk.w_sh_gate, &bufs[i_pf_cur_f16], &bufs[i_k_in], true, 0, 64, 64, 64, 128, 1, false, 1, 1, dummy, dummy, None, false)?;
-                add_mm(&mut trunk_steps, &mut pipes, &blk.w_sh_up, &bufs[i_pf_cur_f16], &bufs[i_v_in], true, 0, 64, 64, 64, 128, 1, false, 1, 1, dummy, dummy, None, false)?;
+                let gx = if blk.w_sh_gate.wht128 { i_pf_cur_wht_f16 } else { i_pf_cur_f16 };
+                let ux = if blk.w_sh_up.wht128 { i_pf_cur_wht_f16 } else { i_pf_cur_f16 };
+                add_mm(&mut trunk_steps, &mut pipes, &blk.w_sh_gate, &bufs[gx], &bufs[i_k_in], true, 0, 64, 64, 64, 128, 1, false, 1, 1, dummy, dummy, None, sh_in_wht)?;
+                add_mm(&mut trunk_steps, &mut pipes, &blk.w_sh_up, &bufs[ux], &bufs[i_v_in], true, 0, 64, 64, 64, 128, 1, false, 1, 1, dummy, dummy, None, false)?;
                 (0u32, false)
             };
 
@@ -1291,6 +1388,19 @@ impl Qwen4Prefill {
                 inv_off,
                 bar: true,
             });
+            if blk.w_sh_down.wht128 {
+                let p_wht = push_pipe(
+                    &mut pipes,
+                    pipe_q4_pf_op(gpu, PF_OP_WHT128_F16, &bufs[i_sh_mid_f16], &bufs[i_sh_mid_f16], dummy, dummy, dummy, dummy)?,
+                );
+                trunk_steps.push(PfStep::Op {
+                    pi: p_wht,
+                    push: q4_op_push(PF_OP_WHT128_F16, n_ff_sh as u32, 0, 0, 0, 0, 0.0, 0.0),
+                    gx: ((n_ff_sh / 128) as u32).div_ceil(8),
+                    gy_is_n: true,
+                    bar: false, // parallel with PF_OP_MOE_SORT_TILES!
+                });
+            }
             let can_fuse_gu = cfg!(target_os = "macos")
                 && blk.w_gate_exps.canon == blk.w_up_exps.canon
                 && blk.w_gate_exps.canon != Canonical::Nvfp4
@@ -1314,7 +1424,7 @@ impl Qwen4Prefill {
                 && moe_prefill_nax_supported(gpu, gu_fmt_check, blk.w_gate_exps.rows, blk.w_gate_exps.k)
                 && matches!(gu_fmt_check, Q4_MOE_IQ4XS | Q4_MOE_Q4K | Q4_MOE_Q5K | Q4_MOE_Q6K);
             if !reuse_sh_xi8 {
-                add_mm(&mut trunk_steps, &mut pipes, &blk.w_sh_down, &bufs[i_sh_mid_f16], &bufs[i_sh_out], true, sub_mode, 64, 64, 64, 256, 1, false, 1, 1, dummy, dummy, kgrp_gate, false)?;
+                add_mm(&mut trunk_steps, &mut pipes, &blk.w_sh_down, &bufs[i_sh_mid_f16], &bufs[i_sh_out], true, sub_mode, 64, 64, 64, 256, 1, false, 1, 1, dummy, dummy, kgrp_gate, blk.w_sh_down.wht128)?;
             }
 
             // Grouped MoE CoopMat: zero-spill BM=128 BK=32 BN=16|32|64 gate -> up*SiLU(gate) -> down*rw!

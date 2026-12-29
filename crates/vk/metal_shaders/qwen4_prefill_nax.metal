@@ -33,7 +33,7 @@ constexpr constant uint FRAG = 16u;    // tokens per matmul
 constexpr constant uint TOKS = 2u * FRAG;
 
 // Bytes of codes and parameters per 256 weights.
-constexpr constant uint CB = (FMT == 0u || FMT == 1u) ? 128u : ((FMT == 2u) ? 160u : ((FMT == 4u) ? 192u : ((FMT == 5u) ? 256u : ((FMT == 22u) ? 1024u : 512u))));
+constexpr constant uint CB = (FMT == 0u || FMT == 1u || FMT == 15u) ? 128u : ((FMT == 2u) ? 160u : ((FMT == 4u) ? 192u : ((FMT == 5u) ? 256u : ((FMT == 22u) ? 1024u : 512u))));
 constexpr constant uint PB = (FMT == 0u) ? 8u : ((FMT == 4u) ? 18u : 16u);
 constexpr constant bool SCALED = FMT < 20u;
 constexpr constant uint HALVES = FMT == 4u ? 2u : 1u; // scales per 32 weights
@@ -131,6 +131,10 @@ inline void chunk(device const uchar* codes, uint ib, uint c, threadgroup const 
     device const char4* q = reinterpret_cast<device const char4*>(codes + ib * 32u + c * 4u);
     lo = half4(float4(q[0]) * s);
     hi = half4(float4(q[4]) * s);
+#elif SPEC_1 == 15
+    const uchar4 raw = *reinterpret_cast<device const uchar4*>(codes + ib * 16u + c * 4u);
+    lo = half4(float4(char4(raw & 0x0Fu) - char4(8)) * s);
+    hi = half4(float4(char4(raw >> 4u)   - char4(8)) * s);
 #elif SPEC_1 == 22
     device const float4* q = reinterpret_cast<device const float4*>(codes + ib * 128u + c * 16u);
     lo = half4(q[0]);

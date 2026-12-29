@@ -32,6 +32,7 @@ constexpr constant uint PF_OP_HC_COMBINE_NORM_F16 = 12u;
 constexpr constant uint PF_OP_IDX_Q_PREP_F16     = 13u;
 constexpr constant uint PF_OP_RMS_NORM_F16       = 14u;
 constexpr constant uint PF_OP_MOE_GATHER_X_F16   = 15u;
+constexpr constant uint PF_OP_WHT128_F16         = 16u;
 
 struct Pc {
     uint op;
@@ -911,6 +912,31 @@ kernel void main0(
             v = reinterpret_cast<device const uint4*>(b0u)[tok * pc.a2 + c4];
         }
         reinterpret_cast<device uint4*>(b2u)[sidx * pc.a2 + c4] = v;
+        return;
+    }
+#endif
+
+#if SPEC_0 == 16u || SPEC_0 == 255u
+    // 16: Normalized 128-point WHT on FP16 [N, K] -> FP16 [N, K] (safe in-place when b0 == b1!).
+    // 1 warp (32 lanes x 4 halfs) per 128-element block; 8 warps/WG = 1024 elements/WG.
+    // Grid: ((K / 128 + 7) / 8, N, 1), WG=256. Push: a0=K, a1=N.
+    if (op == PF_OP_WHT128_F16) {
+        uint blk128 = wg_id.x * 8u + warp;
+        uint n_blk128 = pc.a0 >> 7u;
+        uint tok = wg_id.y;
+        if (blk128 >= n_blk128 || (pc.a1 != 0u && tok >= pc.a1)) return;
+        uint base4 = tok * (pc.a0 >> 2u) + blk128 * 32u + lane;
+        float4 v = float4(reinterpret_cast<device const half4*>(b0u)[base4]);
+        v = float4(v.x + v.y, v.x - v.y, v.z + v.w, v.z - v.w);
+        v = float4(v.x + v.z, v.y + v.w, v.x - v.z, v.y - v.w);
+        #pragma unroll
+        for (uint st = 1u; st < 32u; st <<= 1u) {
+            float4 o = simd_shuffle_xor(v, st);
+            v = ((lane & st) == 0u) ? (v + o) : (o - v);
+        }
+        v *= 0.08838834764831844f;
+        float4 cv = clamp(v, float4(-65504.0f), float4(65504.0f));
+        reinterpret_cast<device half4*>(b1u)[base4] = half4(cv);
         return;
     }
 #endif
