@@ -25,6 +25,12 @@ fn cos_and_mad(a: &[f32], b: &[f32]) -> (f64, f32) {
     (cos, mad)
 }
 
+#[cfg(all(target_os = "macos", feature = "vulkan"))]
+fn open_sidecar(g: &Gguf, _path: &Path) -> Result<Sidecar> {
+    model::weight_image::open(g, &vk::Gpu::new()?, 16_384, 0)
+}
+
+#[cfg(not(all(target_os = "macos", feature = "vulkan")))]
 fn open_sidecar(g: &Gguf, path: &Path) -> Result<Sidecar> {
     let sc_path = path.with_extension("qsc");
     let align: u64 = if cfg!(target_os = "macos") { 16384 } else { 4096 };

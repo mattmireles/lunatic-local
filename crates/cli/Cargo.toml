@@ -34,6 +34,11 @@ name = "perf_qwen4"
 path = "src/bin/perf_qwen4.rs"
 
 [[bin]]
+name = "qwen4_divergence"
+path = "src/bin/qwen4_divergence.rs"
+required-features = ["vulkan"]
+
+[[bin]]
 name = "perf_flint"
 path = "src/bin/perf_flint.rs"
 

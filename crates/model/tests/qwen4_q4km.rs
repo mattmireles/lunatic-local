@@ -10,6 +10,7 @@
 //!   2. Batched `Qwen4Prefill` (`eval_logits`: `qwen4_mm` + `qwen4_moe_mm` CoopMat / `simdgroup_matrix`)
 //!   3. Batched `M=2` MTP speculative decode (`step_batch` + `generate_stream_mtp`)
 
+mod common;
 use anyhow::Result;
 use gguf::Gguf;
 use half::f16;
@@ -208,13 +209,30 @@ fn build_single_file_qwen4_q4km(dir: &Path) -> Result<std::path::PathBuf> {
 }
 
 fn build_q4km_with_output(dir: &Path, tied_q6kp: bool) -> Result<std::path::PathBuf> {
-    let n_embd = 256usize;
+    build_q4km(dir, tied_q6kp, false)
+}
+
+fn build_q4km(dir: &Path, tied_q6kp: bool, bf16_ple: bool) -> Result<std::path::PathBuf> {
+    build_q4km_wide(dir, tied_q6kp, bf16_ple, 256, 4)
+}
+
+/// `n_embd` and the attention's query heads, over 2 KV heads. The M5 attention kernels take only 8 to a KV head, for which
+/// the prefill's buffers need the real 2048 dimensions.
+fn build_q4km_wide(dir: &Path, tied_q6kp: bool, bf16_ple: bool, n_embd: usize, nh: usize) -> Result<std::path::PathBuf> {
+    // Keeps activations at the narrow model's size.
+    let gain = (256.0 / n_embd as f32).sqrt();
+    // Loud enough in the wide model that the logits show what the attention does.
+    let attn_gain = if nh == 4 { 0.05 } else { 8.0 };
+    // The experts' outputs would reach 200,000 in the wide model, past F16, which the prefill stores them in. The real
+    // model's stay below 100.
+    let down_gain = if nh == 4 { 0.06 } else { 2e-5 };
     let hc = 4usize;
     let hc_dim = hc * n_embd; // 1024
     let lr = 256usize;
     let vocab = if tied_q6kp { 16_384usize } else { 256 };
-    let n_trunk = 3usize;
-    let block_count = 4usize; // 3 trunk + 1 MTP
+    // Two attention layers in the wide model: the prefill prepares the last trunk layer's in another way than the others'.
+    let n_trunk = if nh == 4 { 3usize } else { 4 };
+    let block_count = n_trunk + 1; // and an MTP block
     let nk = 2usize;
     let nv = 4usize;
     let ds = 128usize;
@@ -222,7 +240,6 @@ fn build_q4km_with_output(dir: &Path, tied_q6kp: bool) -> Result<std::path::Path
     let val_dim = nv * ds; // 512
     let conv_dim = 2 * key_dim + val_dim; // 1024
     let qkvz_dim = conv_dim + val_dim; // 1536
-    let nh = 4usize;
     let nkv = 2usize;
     let hd = 256usize;
     let idx_h = 4usize;
@@ -278,8 +295,8 @@ fn build_q4km_with_output(dir: &Path, tied_q6kp: bool) -> Result<std::path::Path
     kv!(put_kv_u32(&mut kv, "qwen4exp.attention.indexer.head_count", idx_h as u32));
     kv!(put_kv_u32(&mut kv, "qwen4exp.attention.indexer.key_length", idx_hd as u32));
     kv!(put_kv_u32(&mut kv, "qwen4exp.attention.indexer.top_k", 16));
-    kv!(put_kv_bool_arr(&mut kv, "qwen4exp.attention.recurrent_layers", &[true, true, false, false]));
-    kv!(put_kv_u32_arr(&mut kv, "qwen4exp.attention.compress_ratios", &[0, 0, 4, 4]));
+    kv!(put_kv_bool_arr(&mut kv, "qwen4exp.attention.recurrent_layers", &[true, true, false, false, false][..block_count]));
+    kv!(put_kv_u32_arr(&mut kv, "qwen4exp.attention.compress_ratios", &[0, 0, 4, 4, 4][..block_count]));
     kv!(put_kv_u32_arr(&mut kv, "qwen4exp.ple.layers", &[1]));
     kv!(put_kv_u32(&mut kv, "qwen4exp.ple.ngram_size", 3));
     kv!(put_kv_u32(&mut kv, "qwen4exp.ple.heads_per_ngram", 4));
@@ -316,9 +333,9 @@ fn build_q4km_with_output(dir: &Path, tied_q6kp: bool) -> Result<std::path::Path
         tensors.push(TensorDef { name, dims, ty: 14, bytes: pack_q6_k(ne, *seed, scale) });
     }
     macro_rules! add_f32 { ($n:expr_2021, $d:expr_2021, $s:expr_2021, $b:expr_2021) => { push_f32(&mut tensors, &mut seed, $n, $d, $s, $b) }; }
-    macro_rules! add_bf16 { ($n:expr_2021, $d:expr_2021, $s:expr_2021) => { push_bf16(&mut tensors, &mut seed, $n, $d, $s) }; }
-    macro_rules! add_q4k { ($n:expr_2021, $d:expr_2021, $s:expr_2021) => { push_q4k(&mut tensors, &mut seed, $n, $d, $s) }; }
-    macro_rules! add_q6k { ($n:expr_2021, $d:expr_2021, $s:expr_2021) => { push_q6k(&mut tensors, &mut seed, $n, $d, $s) }; }
+    macro_rules! add_bf16 { ($n:expr_2021, $d:expr_2021, $s:expr_2021) => { push_bf16(&mut tensors, &mut seed, $n, $d, $s * gain) }; }
+    macro_rules! add_q4k { ($n:expr_2021, $d:expr_2021, $s:expr_2021) => { push_q4k(&mut tensors, &mut seed, $n, $d, $s * gain) }; }
+    macro_rules! add_q6k { ($n:expr_2021, $d:expr_2021, $s:expr_2021) => { push_q6k(&mut tensors, &mut seed, $n, $d, $s * gain) }; }
 
     // Match ggml-org/Qwen4-35B-A3B-Q4_K_M.gguf tensor types 1:1
     add_q4k!("token_embd.weight".into(), vec![n_embd as u64, vocab as u64], 0.35);
@@ -346,8 +363,13 @@ fn build_q4km_with_output(dir: &Path, tied_q6kp: bool) -> Result<std::path::Path
     for il in 0..block_count {
         let p = |s: &str| format!("blk.{il}.{s}");
         if il == 1 {
-            add_q4k!(p("ple_key.weight"), vec![ple_emb_dim as u64, hc_dim as u64], 0.08);
-            add_q4k!(p("ple_value.weight"), vec![ple_emb_dim as u64, n_embd as u64], 0.08);
+            if bf16_ple {
+                add_bf16!(p("ple_key.weight"), vec![ple_emb_dim as u64, hc_dim as u64], 1.0);
+                add_bf16!(p("ple_value.weight"), vec![ple_emb_dim as u64, n_embd as u64], 1.0);
+            } else {
+                add_q4k!(p("ple_key.weight"), vec![ple_emb_dim as u64, hc_dim as u64], 0.08);
+                add_q4k!(p("ple_value.weight"), vec![ple_emb_dim as u64, n_embd as u64], 0.08);
+            }
             add_f32!(p("ple_norm_key.weight"), vec![hc_dim as u64], 0.1, 1.0);
             add_f32!(p("ple_norm_query.weight"), vec![hc_dim as u64], 0.1, 1.0);
             add_f32!(p("ple_norm_conv.weight"), vec![hc_dim as u64], 0.1, 1.0);
@@ -388,7 +410,7 @@ fn build_q4km_with_output(dir: &Path, tied_q6kp: bool) -> Result<std::path::Path
             add_bf16!(p("indexer.k_proj.weight"), vec![n_embd as u64, idx_hd as u64], 0.05);
             add_f32!(p("indexer.q_norm.weight"), vec![idx_hd as u64], 0.1, 1.0);
             add_f32!(p("indexer.k_norm.weight"), vec![idx_hd as u64], 0.1, 1.0);
-            add_q4k!(p("attn_output.weight"), vec![(nh * hd) as u64, n_embd as u64], 0.05);
+            add_q4k!(p("attn_output.weight"), vec![(nh * hd) as u64, n_embd as u64], attn_gain);
         }
 
         add_f32!(p("hc_ffn_norm.weight"), vec![hc_dim as u64], 0.1, 1.0);
@@ -399,11 +421,11 @@ fn build_q4km_with_output(dir: &Path, tied_q6kp: bool) -> Result<std::path::Path
         add_q4k!(p("ffn_gate_exps.weight"), vec![n_embd as u64, n_ff as u64, n_exp as u64], 0.06);
         add_q4k!(p("ffn_up_exps.weight"), vec![n_embd as u64, n_ff as u64, n_exp as u64], 0.06);
         if il % 2 == 0 {
-            add_q6k!(p("ffn_down_exps.weight"), vec![n_ff as u64, n_embd as u64, n_exp as u64], 0.06);
-            add_q6k!(p("ffn_down_shexp.weight"), vec![n_ff_sh as u64, n_embd as u64], 0.06);
+            add_q6k!(p("ffn_down_exps.weight"), vec![n_ff as u64, n_embd as u64, n_exp as u64], down_gain);
+            add_q6k!(p("ffn_down_shexp.weight"), vec![n_ff_sh as u64, n_embd as u64], down_gain);
         } else {
-            add_q4k!(p("ffn_down_exps.weight"), vec![n_ff as u64, n_embd as u64, n_exp as u64], 0.06);
-            add_q4k!(p("ffn_down_shexp.weight"), vec![n_ff_sh as u64, n_embd as u64], 0.06);
+            add_q4k!(p("ffn_down_exps.weight"), vec![n_ff as u64, n_embd as u64, n_exp as u64], down_gain);
+            add_q4k!(p("ffn_down_shexp.weight"), vec![n_ff_sh as u64, n_embd as u64], down_gain);
         }
         add_f32!(p("ffn_gate_inp_shexp.weight"), vec![n_embd as u64], 0.1, 0.0);
         add_q4k!(p("ffn_gate_shexp.weight"), vec![n_embd as u64, n_ff_sh as u64], 0.06);
@@ -947,6 +969,100 @@ fn qwen4_q4km_q6k_experts_and_quantized_ple_3way_parity() -> Result<()> {
     assert_eq!(warm_toks, cold_toks, "warm PrefixSlot restore diverged from cold prefill");
 
     let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// The other toys have 2 query heads a KV head, which the M5 attention kernels don't take, so only this test runs those in
+/// the engine: prompts against M=1 and batches of questions against each alone, dense and (past 18 tokens) through lists.
+#[test]
+fn qwen4_prefill_with_real_attention_heads_matches_single_steps() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let gpu = match Gpu::new() {
+        Ok(g) if g.subgroup.2 >= 32 => g,
+        _ => return Ok(()),
+    };
+    let tmp = tempfile::tempdir()?;
+    let g = Gguf::open(&build_q4km_wide(tmp.path(), false, false, 2048, 16)?)?;
+    let qsc = tmp.path().join("toy.qsc");
+    sidecar::build(&g, &qsc, 16384)?;
+    let sc = Sidecar::open(&qsc)?;
+    let cfg = Qwen4Config::from_gguf(&g)?;
+    let mut eng = Qwen4Gpu::new(&g, &cfg, &sc, &gpu, 256, 8, None, false)?;
+    // With these tokens the kernels of other GPUs keep to M=1 at every length from 9 to 200 too. Others leave some lengths
+    // at a near-tie of experts, where a rounding decides.
+    let toks: Vec<u32> = (0..200).map(|i| ((i * 11 + 5) % 120) as u32).collect();
+    eng.reset_state(&gpu)?;
+    let mut want = Vec::new();
+    for (i, &t) in toks.iter().enumerate() {
+        want.push(eng.step_logits(&gpu, t, i as u32)?.1);
+    }
+    for n in [9usize, 16, 18, 33, 47, 64, 101, 200] {
+        eng.reset_state(&gpu)?;
+        let (got, _) = eng.eval_logits(&gpu, &toks[..n])?;
+        let cos = cosine(&want[n - 1], &got);
+        eprintln!("16 heads, prompt of {n}: logit cosine vs M=1 {cos:.6}");
+        assert!(cos > 0.9995, "prompt of {n}: prefill logits diverge from M=1 (cosine {cos})");
+    }
+    for pre in [17usize, 62] {
+        let questions: Vec<Vec<u32>> = [9u32, 17, 12, 30].iter().map(|&n| (0..n).map(|j| (j * 17 + n) % 120).collect()).collect();
+        let refs: Vec<&[u32]> = questions.iter().map(|q| q.as_slice()).collect();
+        let (batch, _) = eng.eval_logits_batch(&gpu, &toks[..pre], &refs)?;
+        for (q, got) in questions.iter().zip(&batch) {
+            let (alone, hit) = eng.eval_logits(&gpu, &[&toks[..pre], q].concat())?;
+            assert_eq!(hit, pre);
+            let apart = alone.iter().zip(got).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(apart < 1e-3, "question of {} tokens after {pre}: {apart} from its own run", q.len());
+        }
+    }
+    Ok(())
+}
+
+/// Prefill against M=1 with the shaders macOS 15 compiles, whose MoE tiles take other sizes and read other inputs.
+#[cfg(target_os = "macos")]
+#[test]
+fn qwen4_prefill_matches_single_steps_as_on_macos_15() {
+    common::rerun_as_macos_15("qwen4_q4km_q6k_experts_and_quantized_ple_3way_parity");
+}
+
+/// Teacher-forced verify at M=2/4/8 against M=1, with quantized and with BF16 PLE projections (as in the UD GGUFs).
+/// The M5 verify tiles once ran every BF16 projection on quantized activations, which nothing writes for a BF16 PLE.
+#[test]
+fn qwen4_verify_widths_match_single_step_logits() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let gpu = match Gpu::new() {
+        Ok(g) if g.subgroup.2 >= 32 => g,
+        _ => return Ok(()),
+    };
+    for bf16_ple in [false, true] {
+        let tmp = tempfile::tempdir()?;
+        let g = Gguf::open(&build_q4km(tmp.path(), false, bf16_ple)?)?;
+        let qsc = tmp.path().join("toy.qsc");
+        sidecar::build(&g, &qsc, 16384)?;
+        let sc = Sidecar::open(&qsc)?;
+        let cfg = Qwen4Config::from_gguf(&g)?;
+        let mut eng = Qwen4Gpu::new(&g, &cfg, &sc, &gpu, 256, 8, None, true)?;
+        let toks: Vec<u32> = (0..48).map(|i| ((i * 7 + 3) % 120) as u32).collect();
+        eng.reset_state(&gpu)?;
+        let mut want = Vec::new();
+        for (i, &t) in toks.iter().enumerate() {
+            want.push(eng.step_logits(&gpu, t, i as u32)?.1);
+        }
+        for m in [2usize, 4, 8] {
+            eng.reset_state(&gpu)?;
+            let mut cos = Vec::new();
+            for (c, chunk) in toks.chunks_exact(m).enumerate() {
+                let mut lg = Vec::new();
+                eng.step_verify_slice(&gpu, chunk, (c * m) as u32, Some(&mut lg))?;
+                eng.commit_state(&gpu, m)?;
+                for (j, got) in lg.chunks_exact(cfg.vocab_size as usize).enumerate() {
+                    cos.push(cosine(&want[c * m + j], got));
+                }
+            }
+            let worst = cos.iter().fold(1.0, |a: f64, &b| a.min(b));
+            eprintln!("bf16_ple={bf16_ple} M={m}: worst logit cosine vs M=1 {worst:.6}");
+            assert!(worst > 0.985, "bf16_ple={bf16_ple} M={m}: verify logits diverge from M=1 (cosine {worst})");
+        }
+    }
     Ok(())
 }
 
@@ -1539,6 +1655,11 @@ fn qwen4_3shard_split_and_exotic_quants_end_to_end_parity() -> Result<()> {
 }
 
 fn build_toy_dflash2_gguf(dir: &Path) -> Result<std::path::PathBuf> {
+    build_toy_dflash2(dir, 1.0)
+}
+
+/// `out_norm` scales the drafter's output: at 1 the toy is all but certain of one token, near 0 it knows nothing.
+fn build_toy_dflash2(dir: &Path, out_norm: f32) -> Result<std::path::PathBuf> {
     use quant::Canonical::*;
     let h = 256usize;
     let inter = 512usize;
@@ -1616,7 +1737,7 @@ fn build_toy_dflash2_gguf(dir: &Path) -> Result<std::path::PathBuf> {
 
     push_q4k!("fc.weight".into(), vec![(n_taps * h) as u64, h as u64]);
     push_f32!("enc.output_norm.weight".into(), vec![h as u64], 0.1, 1.0);
-    push_f32!("output_norm.weight".into(), vec![h as u64], 0.1, 1.0);
+    push_f32!("output_norm.weight".into(), vec![h as u64], 0.1 * out_norm, out_norm);
     push_q4k!("selector_hidden.weight".into(), vec![h as u64, rank as u64]);
     push_q8!("selector_predecessor.weight".into(), vec![rank as u64, vocab as u64]);
     push_q8!("selector_successor.weight".into(), vec![rank as u64, vocab as u64]);
@@ -2866,50 +2987,31 @@ fn swift_qwen4_gsq_rco_standalone_engram_strata_mtp_burst_and_sparse_qsa_parity(
 
     // 7. Direct bit-exact draft-token & KV parity between batched M=2 `cmd_mtp_acc_and_draft` and sequential
     //    2x M=1 `[kv_only(d0) + draft(bonus)]` under high-acceptance `T = 2.5` MTP-only rejection sampling!
+    //    Whether a seed accepts a draft at all is luck, so several run and each must agree.
     let scfg_hi = SampleCfg { temp: 2.5, top_p: 1.0, top_k: 0, min_p: 0.0 };
     drop(eng);
-    let mut eng_bat = Qwen4Gpu::new(&g, &cfg, &sc, &gpu, 512, 8, None, true)?;
-    let mut hi_batched = Vec::new();
-    let st_hi_b = eng_bat.generate_stream_spec(
-        &gpu,
-        Some(&sc),
-        &sparse_prompt[..16],
-        32,
-        1,
-        Some((&scfg_hi, 777)),
-        None,
-        &[],
-        &mut |t| {
-            hi_batched.push(t);
-            true
-        },
-    )?;
-    drop(eng_bat);
-    assert!(
-        st_hi_b.accepted >= 1,
-        "expected >= 1 accepted k=1 MTP rounds at T=2.5 to exercise cmd_mtp_acc_and_draft, got {}",
-        st_hi_b.accepted
-    );
-    unsafe { std::env::set_var("LUNATIC_NO_BATCH_MTP_ACC", "1") };
-    let mut eng_seq = Qwen4Gpu::new(&g, &cfg, &sc, &gpu, 512, 8, None, true)?;
-    unsafe { std::env::remove_var("LUNATIC_NO_BATCH_MTP_ACC") };
-    let mut hi_seq = Vec::new();
-    let st_hi_s = eng_seq.generate_stream_spec(
-        &gpu,
-        Some(&sc),
-        &sparse_prompt[..16],
-        32,
-        1,
-        Some((&scfg_hi, 777)),
-        None,
-        &[],
-        &mut |t| {
-            hi_seq.push(t);
-            true
-        },
-    )?;
-    assert_eq!(st_hi_b.accepted, st_hi_s.accepted, "batched M=2 cmd_mtp_acc_and_draft acceptance count diverged");
-    assert_eq!(hi_batched, hi_seq, "batched M=2 cmd_mtp_acc_and_draft draft/KV stream diverged from sequential 2x M=1");
+    let mut run_hi = |sequential: bool| -> Result<Vec<(usize, Vec<u32>)>> {
+        if sequential { unsafe { std::env::set_var("LUNATIC_NO_BATCH_MTP_ACC", "1") }; }
+        let eng = Qwen4Gpu::new(&g, &cfg, &sc, &gpu, 512, 8, None, true);
+        unsafe { std::env::remove_var("LUNATIC_NO_BATCH_MTP_ACC") };
+        let mut eng = eng?;
+        (777..785)
+            .map(|seed| {
+                eng.reset_state(&gpu)?;
+                let mut out = Vec::new();
+                let st = eng.generate_stream_spec(&gpu, Some(&sc), &sparse_prompt[..16], 32, 1, Some((&scfg_hi, seed)), None, &[], &mut |t| {
+                    out.push(t);
+                    true
+                })?;
+                Ok((st.accepted as usize, out))
+            })
+            .collect()
+    };
+    let (batched, sequential) = (run_hi(false)?, run_hi(true)?);
+    let accepted: Vec<usize> = batched.iter().map(|r| r.0).collect();
+    eprintln!("Swift-Qwen4 T=2.5 accepted drafts by seed: {accepted:?}");
+    assert!(accepted.iter().sum::<usize>() >= 1, "expected >= 1 accepted k=1 MTP rounds at T=2.5 to exercise cmd_mtp_acc_and_draft");
+    assert_eq!(batched, sequential, "batched M=2 cmd_mtp_acc_and_draft (accepted, tokens) diverged from sequential 2x M=1");
 
     let _ = std::fs::remove_dir_all(&tmp);
     Ok(())
@@ -3694,6 +3796,18 @@ fn toy_branch_engine(tmp_name: &str) -> Result<Option<(Gpu, std::path::PathBuf, 
     let g = Gguf::open(&build_single_file_qwen4_q4km(&tmp)?)?;
     sidecar::build(&g, &tmp.join("toy.qsc"), 16384)?;
     Ok(Some((gpu, tmp, g)))
+}
+
+#[test]
+fn kv_estimate_follows_what_the_engine_allocates() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((gpu, tmp, g)) = toy_branch_engine("lunatic_qwen4_kv")? else { return Ok(()) };
+    let (sc, cfg) = (Sidecar::open(&tmp.join("toy.qsc"))?, Qwen4Config::from_gguf(&g)?);
+    common::assert_kv_estimate("qwen4", &g, &gpu, |ctx| {
+        Qwen4Gpu::new(&g, &cfg, &sc, &gpu, ctx, 2, None, true).unwrap();
+    });
+    std::fs::remove_dir_all(tmp)?;
+    Ok(())
 }
 
 #[test]
@@ -4558,7 +4672,7 @@ fn qwen4_phase1_short_qsa_fused_q6k_argmax_and_pipelined_df2_commit_parity() -> 
     std::fs::create_dir_all(&tmp)?;
 
     // `tied_q6kp = true` builds a `16,384`-vocab `Q6_K` `output.weight` (`>= 2048` rows, exercising
-    // `OUT_MODE = 3` fused per-WG greedy argmax + `cmd_lm_full_batch` sampled fallback + `Q6_K` `KQ_TWO`!).
+    // `OUT_MODE = 3` fused per-WG greedy argmax + full-logits verify graphs + `Q6_K` `KQ_TWO`!).
     let gguf_path = build_q4km_with_output(&tmp, true)?;
     let _df2_path = build_toy_dflash2_gguf(&tmp)?;
     let qsc_path = tmp.join("Qwen4-Phase1-Q4_K_M.qsc");
@@ -4607,7 +4721,39 @@ fn qwen4_phase1_short_qsa_fused_q6k_argmax_and_pipelined_df2_commit_parity() -> 
     })?;
     assert_eq!(df2_auto, plain_toks, "DFlash2 calibrated auto verify-rows diverged from plain M=1");
 
-    // 4. Sampled `T > 0` (`cmd_lm_full_batch` full-logit materialization alongside `OUT_MODE = 3` verify graphs):
+    // 4. At T > 0 the verify graph ends in the full logits instead of the per-tile argmax. Same tokens, before and
+    //    after the short-attention boundary, and the logits a plain step gives.
+    for (pos, n) in [(0u32, 8usize), (0, 4), (0, 3), (0, 2), (16, 8), (16, 4), (16, 2)] {
+        let text: Vec<u32> = (0..pos + n as u32).map(|i| (i * 17 + 5) % 120).collect();
+        let vocab = cfg.vocab_size as usize;
+        let mut plain = Vec::new();
+        eng.reset_state(&gpu)?;
+        for (i, &t) in text.iter().enumerate() {
+            plain.push(eng.step_logits(&gpu, t, i as u32)?);
+        }
+        let mut verify = |logits: Option<&mut Vec<f32>>| -> Result<Vec<u32>> {
+            eng.reset_state(&gpu)?;
+            for (i, &t) in text[..pos as usize].iter().enumerate() {
+                eng.step(&gpu, t, i as u32)?;
+            }
+            Ok(eng.step_verify_slice(&gpu, &text[pos as usize..], pos, logits)?.0)
+        };
+        let mut logits = Vec::new();
+        let sampled = verify(Some(&mut logits))?;
+        assert_eq!(sampled, verify(None)?, "pos {pos}, {n} rows");
+        assert_eq!(logits.len(), n * vocab);
+        for (i, row) in logits.chunks_exact(vocab).enumerate() {
+            let (arg, reference, _) = &plain[pos as usize + i];
+            assert_eq!(model::sample::argmax(row), sampled[i], "pos {pos}, {n} rows, row {i}");
+            // The wide kernels round differently from the plain step's, which may swap two near-equal tokens.
+            let behind = reference[*arg as usize] - reference[sampled[i] as usize];
+            assert!(behind < 0.1, "pos {pos}, {n} rows, row {i}: {behind} behind the plain step's choice");
+            let cos = cosine(row, reference);
+            assert!(cos > 0.9999, "pos {pos}, {n} rows, row {i}: cos {cos}");
+        }
+    }
+
+    // 5. Sampled replies repeat.
     let scfg = SampleCfg { temp: 0.65, top_p: 0.9, top_k: 32, min_p: 0.0 };
     eng.reset_state(&gpu)?;
     let mut s1 = Vec::new();
@@ -4622,7 +4768,7 @@ fn qwen4_phase1_short_qsa_fused_q6k_argmax_and_pipelined_df2_commit_parity() -> 
         true
     })?;
     assert_eq!(s1.len(), 14);
-    assert_eq!(s1, s2, "sampled T>0 DFlash2 with cmd_lm_full_batch must be deterministic");
+    assert_eq!(s1, s2, "sampled T>0 DFlash2 must be deterministic");
 
     let _ = std::fs::remove_dir_all(&tmp);
     Ok(())
@@ -4693,10 +4839,10 @@ fn qwen4_phase3_hybrid_tree_verify_noncontig_commit_and_async_ple_parity() -> Re
         let tokens = vec![31u32, 41, 53, 59, 26, 58, 93, 97];
         let parents = vec![0u8, 0, 0, 1, 3, 2, 2, 5];
         let depths = vec![0u8, 1, 1, 2, 3, 2, 2, 3];
-        let mut anc_masks = vec![0u8; 8];
+        let mut anc_masks = vec![0u16; 8];
         anc_masks[0] = 1;
         for m in 1..8 {
-            anc_masks[m] = anc_masks[parents[m] as usize] | (1u8 << m);
+            anc_masks[m] = anc_masks[parents[m] as usize] | (1u16 << m);
         }
         let tree = Df2DraftTree {
             tokens: tokens.clone(),
@@ -4704,12 +4850,14 @@ fn qwen4_phase3_hybrid_tree_verify_noncontig_commit_and_async_ple_parity() -> Re
             depths,
             anc_masks,
             cum_probs: vec![1.0, 0.7, 0.6, 0.5, 0.4, 0.45, 0.3, 0.35],
+            raw_probs: vec![1.0, 0.7, 0.6, 0.5, 0.4, 0.45, 0.3, 0.35],
             is_linear: false,
             raw_pred_acc: 3.3,
+            ..Default::default()
         };
 
         let pos0 = prefix_len as u32;
-        let (tree_preds, _) = eng_tree.step_verify_tree(&gpu, &tree, pos0)?;
+        let (tree_preds, _) = eng_tree.step_verify_tree(&gpu, &tree, pos0, None)?;
         assert_eq!(tree_preds.len(), 8);
 
         // Advance `eng_lin8` via an `M = 8` linear verify of `[31, 53, 58, 97, 97, 97, 97, 97]` + `commit_state(4)`
@@ -5073,5 +5221,1401 @@ fn qwen4_flash_next_split_tensors_and_moe_shape_parity() -> Result<()> {
     }
     let _ = std::fs::remove_dir_all(&tmp);
     assert!(bad.is_empty(), "{bad:#?}");
+    Ok(())
+}
+
+/// `toy_branch_engine` with the toy DFlash2 drafter (a 256-token window) beside it, four history banks and 64-token chunks.
+fn toy_drafting_engine(tmp_name: &str) -> Result<Option<(Gpu, std::path::PathBuf, Qwen4Gpu)>> {
+    toy_engine_with_drafter(tmp_name, 1.0)
+}
+
+fn toy_engine_with_drafter(tmp_name: &str, out_norm: f32) -> Result<Option<(Gpu, std::path::PathBuf, Qwen4Gpu)>> {
+    let Some((gpu, tmp, g)) = toy_branch_engine(tmp_name)? else { return Ok(None) };
+    if !gpu.coopmat.supported {
+        return Ok(None);
+    }
+    let draft = build_toy_dflash2(&tmp, out_norm)?;
+    let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
+    let cfg = Qwen4Config::from_gguf(&g)?;
+    let mut eng = Qwen4Gpu::new_with_slots(&g, &cfg, &sc, &gpu, 1024, 8, None, true, Some(&draft), 4)?;
+    assert_eq!(eng.dflash2.as_ref().expect("toy drafter").cfg.sliding_window, 256);
+    eng.set_prefill_chunk_cap(Some(64));
+    Ok(Some((gpu, tmp, eng)))
+}
+
+fn toy_tokens(n: u32, mul: u32, add: u32) -> Vec<u32> {
+    (0..n).map(|i| (i * mul + i / 11 + add) % 120).collect()
+}
+
+/// Tokens reused, then the drafter's whole context window (its key/value rings) once `prompt` is prefilled.
+fn window_after(eng: &mut Qwen4Gpu, gpu: &Gpu, prompt: &[u32]) -> Result<(usize, Vec<u16>)> {
+    let hit = eng.restore_prefix_or_reset(gpu, prompt, false)?;
+    eng.prefill_fast(gpu, &prompt[hit..], false)?;
+    let df2 = eng.dflash2.as_ref().unwrap();
+    let rings = gpu.alloc(df2.kv_snapshot_bytes())?;
+    let mut items = Vec::new();
+    df2.append_save_kv_items(&rings, &mut items);
+    gpu.run_items(&items, 1)?;
+    let mut out = vec![0u16; rings.size as usize / 2];
+    gpu.read_buf(&rings, bytemuck::cast_slice_mut(&mut out))?;
+    assert!(out.iter().any(|&bits| bits != 0));
+    Ok((hit, out))
+}
+
+/// With a drafter, a prompt longer than its window still resumes at the last shared chunk end, and the window it
+/// drafts from is a cold prefill's. The drafter only reads the window at the prompt's end, so earlier anchors never saw it.
+#[test]
+fn qwen4_anchors_before_the_draft_window_are_reused() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((gpu, tmp, mut eng)) = toy_drafting_engine("lunatic_q4_df2_anchor")? else { return Ok(()) };
+    let shared = toy_tokens(600, 7, 1);
+    let first = [shared.clone(), toy_tokens(40, 11, 2)].concat();
+    let second = [shared.clone(), toy_tokens(40, 23, 5)].concat();
+
+    let (hit, cold) = window_after(&mut eng, &gpu, &second)?;
+    assert_eq!(hit, 0);
+    eng.reset_state(&gpu)?;
+    // Another conversation in between leaves its own rows in the live window.
+    for prompt in [first, toy_tokens(700, 29, 6)] {
+        assert_eq!(eng.restore_prefix_or_reset(&gpu, &prompt, false)?, 0);
+        eng.generate_stream(&gpu, &prompt, 1, None, &mut |_| true)?;
+    }
+    let (hit, warm) = window_after(&mut eng, &gpu, &second)?;
+    assert_eq!(hit, 576, "last 64-token chunk end inside the 600 shared tokens");
+    assert!(!eng.last_prefix_report().degraded_spec, "the window [384, 640) is whole");
+    assert!(warm == cold, "the draft window after a resume differs from a cold prefill's");
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// A new conversation behind the same system prompt resumes at the end of it.
+#[test]
+fn qwen4_pinned_system_prompt_is_reused_with_a_drafter() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((gpu, tmp, mut eng)) = toy_drafting_engine("lunatic_q4_df2_base")? else { return Ok(()) };
+    let base = toy_tokens(590, 13, 3);
+    eng.set_prompt_hints(prefix_cache::PromptHints { base_end: Some(base.len()), ..Default::default() });
+    let first = [base.clone(), toy_tokens(30, 11, 2)].concat();
+    let second = [base.clone(), toy_tokens(50, 23, 5)].concat();
+
+    let (hit, cold) = window_after(&mut eng, &gpu, &second)?;
+    assert_eq!(hit, 0);
+    eng.reset_state(&gpu)?;
+    // Another conversation in between leaves its own rows in the live window.
+    for prompt in [first, toy_tokens(700, 29, 6)] {
+        assert_eq!(eng.restore_prefix_or_reset(&gpu, &prompt, false)?, 0);
+        eng.generate_stream(&gpu, &prompt, 1, None, &mut |_| true)?;
+    }
+    let (hit, warm) = window_after(&mut eng, &gpu, &second)?;
+    assert_eq!(hit, base.len());
+    assert!(!eng.last_prefix_report().degraded_spec);
+    assert!(warm == cold, "the draft window after a resume differs from a cold prefill's");
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// A much shorter prompt needs window rows no anchor holds. It resumes all the same and says that drafting is
+/// degraded, unless an anchor with a whole window is nearly as deep. The text is plain greedy decoding's.
+#[test]
+fn qwen4_shortened_prompt_resumes_with_part_of_the_draft_window() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((gpu, tmp, mut eng)) = toy_drafting_engine("lunatic_q4_df2_short")? else { return Ok(()) };
+    let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
+    let long = toy_tokens(900, 7, 1);
+    // (shared tokens, resume point, drafting degraded). The first prompt fed the drafter [644, 900) only.
+    for (shared, want_hit, want_degraded) in [(600usize, 576usize, true), (500, 256, false)] {
+        // This ending leads every step by at least 1.4 logits, so batched verify's rounding cannot flip a token.
+        let prompt = [long[..shared].to_vec(), toy_tokens(30, 53, 2)].concat();
+        eng.reset_state(&gpu)?;
+        let mut plain = Vec::new();
+        eng.generate_stream(&gpu, &prompt, 24, None, &mut |t| {
+            plain.push(t);
+            true
+        })?;
+        eng.reset_state(&gpu)?;
+        eng.restore_prefix_or_reset(&gpu, &long, false)?;
+        eng.generate_stream(&gpu, &long, 1, None, &mut |_| true)?;
+        let hit = eng.restore_prefix_or_reset(&gpu, &prompt, false)?;
+        assert_eq!(hit, want_hit, "{shared} shared tokens");
+        assert_eq!(eng.last_prefix_report().degraded_spec, want_degraded, "{shared} shared tokens");
+        let mut drafted = Vec::new();
+        let st = eng.generate_stream_spec(&gpu, Some(&sc), &prompt[hit..], 24, 7, None, None, &[], &mut |t| {
+            drafted.push(t);
+            true
+        })?;
+        assert!(st.drafted > 0, "nothing was drafted");
+        assert_eq!(drafted, plain, "{shared} shared tokens");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// A breakpoint just before the prompt end would run the prompt's short tail as two passes and save next to nothing.
+#[test]
+fn qwen4_breakpoints_near_the_prompt_end_do_not_split_the_tail() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((gpu, tmp, g)) = toy_branch_engine("lunatic_q4_near_break")? else { return Ok(()) };
+    let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
+    let cfg = Qwen4Config::from_gguf(&g)?;
+    let mut eng = Qwen4Gpu::new_with_slots(&g, &cfg, &sc, &gpu, 1024, 2, None, false, None, 4)?;
+    eng.set_prefill_chunk_cap(Some(64));
+    let prompt = toy_tokens(600, 7, 1);
+    eng.set_prompt_hints(prefix_cache::PromptHints { breakpoints: vec![300, 560], ..Default::default() });
+    eng.restore_prefix_or_reset(&gpu, &prompt, false)?;
+    eng.generate_stream(&gpu, &prompt, 1, None, &mut |_| true)?;
+    // Chunks restart at 300, so the last chunk end before 580 is 556.
+    for (shared, want) in [(580usize, 556usize), (310, 300)] {
+        let other = [prompt[..shared].to_vec(), toy_tokens(20, 23, 5)].concat();
+        assert_eq!(eng.reusable_prefix_len(&other), want, "{shared} shared tokens");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// Runs `f` with `QWEN4_ANCHORS_PER_SLOT=n`. Callers hold `GPU_TEST_LOCK`, as every test that builds an engine does.
+fn with_anchors_per_bank<T>(n: usize, f: impl FnOnce() -> T) -> T {
+    unsafe { std::env::set_var("QWEN4_ANCHORS_PER_SLOT", n.to_string()) };
+    let out = f();
+    unsafe { std::env::remove_var("QWEN4_ANCHORS_PER_SLOT") };
+    out
+}
+
+/// One chat turn: restore, generate four tokens, return the tokens reused.
+fn toy_turn(eng: &mut Qwen4Gpu, gpu: &Gpu, prompt: &[u32]) -> Result<usize> {
+    let hit = eng.restore_prefix_or_reset(gpu, prompt, false)?;
+    eng.generate_stream(gpu, &prompt[hit..], 4, None, &mut |_| true)?;
+    Ok(hit)
+}
+
+/// Chats waiting for their next turn keep the prompt end it resumes from, even when every anchor is in use and the
+/// clients serialize replies anew, so that no turn-end anchor ever matches.
+#[test]
+fn qwen4_waiting_chats_keep_their_latest_prompt_end() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((gpu, tmp, g)) = toy_branch_engine("lunatic_q4_waiting")? else { return Ok(()) };
+    let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
+    let cfg = Qwen4Config::from_gguf(&g)?;
+    // Six banks and two anchors for each: a prompt end and a turn end, with none to spare for chunk ends.
+    let mut eng = with_anchors_per_bank(2, || -> Result<_> {
+        let mut eng = Qwen4Gpu::new_with_slots(&g, &cfg, &sc, &gpu, 512, 2, None, false, None, 1)?;
+        eng.enable_auto_history_banks(&gpu, 6)?;
+        Ok(eng)
+    })?;
+    eng.set_prefill_chunk_cap(Some(64));
+    let mut chats: Vec<Vec<u32>> = (0..6u32).map(|c| toy_tokens(150, 7 + 2 * c, c)).collect();
+    for round in 0..4u32 {
+        for (c, chat) in chats.iter_mut().enumerate() {
+            let hit = toy_turn(&mut eng, &gpu, chat)?;
+            // This round's prompt is the last one's plus 20 tokens the model did not write.
+            let last_prompt = if round == 0 { 0 } else { chat.len() - 20 };
+            assert_eq!(hit, last_prompt, "chat {c}, round {round}");
+            chat.extend(toy_tokens(20, 31, 40 + c as u32 + round));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// A long tool loop keeps the anchor where it began. The reasoning a client resends inside the loop is dropped at the
+/// next user message, and the prompt then leaves the cached one right there.
+#[test]
+fn qwen4_tool_loop_keeps_the_anchor_where_it_began() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((gpu, tmp, g)) = toy_branch_engine("lunatic_q4_tool_loop")? else { return Ok(()) };
+    let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
+    let cfg = Qwen4Config::from_gguf(&g)?;
+    // Two banks and four anchors in all.
+    let mut eng = with_anchors_per_bank(2, || {
+        Qwen4Gpu::new_with_slots(&g, &cfg, &sc, &gpu, 1024, 2, None, false, None, 2)
+    })?;
+    eng.set_prefill_chunk_cap(Some(256));
+    let other = toy_tokens(200, 19, 8);
+    toy_turn(&mut eng, &gpu, &other)?;
+    // 244 tokens past the last chunk end; each step adds 18.
+    let start = toy_tokens(500, 7, 1);
+    let mut chat = start.clone();
+    for step in 0..25u32 {
+        let hit = toy_turn(&mut eng, &gpu, &chat)?;
+        assert!(step == 0 || hit == chat.len() - 18, "step {step} resumed at {hit} of {}", chat.len());
+        chat.extend(toy_tokens(18, 23, step));
+    }
+    let dropped = [start.clone(), toy_tokens(60, 41, 3)].concat();
+    assert_eq!(eng.reusable_prefix_len(&dropped), start.len());
+    // The other chat waited all along.
+    assert_eq!(eng.reusable_prefix_len(&[other.clone(), vec![5; 20]].concat()), other.len());
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// Chats that share a long opening and then ask different things: the second one shows where they part, and from the
+/// third on they resume right there, also after other work has filled every anchor.
+#[test]
+fn qwen4_third_chat_resumes_where_earlier_ones_parted() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((gpu, tmp, g)) = toy_branch_engine("lunatic_q4_parted")? else { return Ok(()) };
+    let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
+    let cfg = Qwen4Config::from_gguf(&g)?;
+    let mut oracle = Qwen4Gpu::new_with_slots(&g, &cfg, &sc, &gpu, 8192, 2, None, false, None, 1)?;
+    // Four banks and eight anchors in all.
+    let mut eng = with_anchors_per_bank(2, || {
+        Qwen4Gpu::new_with_slots(&g, &cfg, &sc, &gpu, 8192, 2, None, false, None, 4)
+    })?;
+    eng.set_prefill_chunk_cap(Some(2048));
+    oracle.set_prefill_chunk_cap(Some(2048));
+    let opening = toy_tokens(3500, 7, 1);
+    let ask = |n: u32, mul: u32, add: u32| [opening.clone(), toy_tokens(n, mul, add)].concat();
+    let run = |eng: &mut Qwen4Gpu, prompt: &[u32]| -> Result<(usize, Vec<u32>)> {
+        let hit = eng.restore_prefix_or_reset(&gpu, prompt, false)?;
+        let mut out = Vec::new();
+        eng.generate_stream(&gpu, &prompt[hit..], 12, None, &mut |t| {
+            out.push(t);
+            true
+        })?;
+        Ok((hit, out))
+    };
+    assert_eq!(run(&mut eng, &ask(100, 11, 2))?.0, 0);
+    assert_eq!(run(&mut eng, &ask(200, 23, 5))?.0, 2048, "only the chunk end is saved so far");
+    // Two unrelated prompts of three chunks each want more anchors than are left.
+    for c in 0..2 {
+        assert_eq!(run(&mut eng, &toy_tokens(6500, 29 + 2 * c, 6))?.0, 0);
+    }
+    for (chat, (n, mul, add)) in [(300, 41, 3), (150, 53, 2)].into_iter().enumerate() {
+        let prompt = ask(n, mul, add);
+        let (hit, text) = run(&mut eng, &prompt)?;
+        assert_eq!(hit, opening.len(), "chat {}", chat + 3);
+        oracle.reset_state(&gpu)?;
+        assert_eq!(text, run(&mut oracle, &prompt)?.1, "chat {} differs from a cold run", chat + 3);
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// A long prompt also saves its state 32 tokens before the end, for a prompt that differs only in its last words. That
+/// anchor takes a free slot or none.
+#[test]
+fn qwen4_long_prompts_save_a_spare_anchor_before_their_end() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((gpu, tmp, g)) = toy_branch_engine("lunatic_q4_spare")? else { return Ok(()) };
+    let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
+    let cfg = Qwen4Config::from_gguf(&g)?;
+    let long = toy_tokens(9000, 7, 1);
+    let changed_end = |p: &[u32]| [p[..p.len() - 11].to_vec(), vec![5; 20]].concat();
+    for (per_bank, want) in [(4usize, 8968usize), (2, 8192)] {
+        // Two banks. The prompt has four chunk ends, its own end and the spare to save.
+        let mut eng = with_anchors_per_bank(per_bank, || {
+            Qwen4Gpu::new_with_slots(&g, &cfg, &sc, &gpu, 16384, 2, None, false, None, 2)
+        })?;
+        eng.set_prefill_chunk_cap(Some(2048));
+        toy_turn(&mut eng, &gpu, &long)?;
+        assert_eq!(eng.reusable_prefix_len(&changed_end(&long)), want, "{per_bank} anchors per bank");
+        if per_bank == 4 {
+            // Below 8,192 uncached tokens the extra pass is not worth it.
+            let short = toy_tokens(8000, 13, 4);
+            toy_turn(&mut eng, &gpu, &short)?;
+            assert_eq!(eng.reusable_prefix_len(&changed_end(&short)), 6144);
+            // A second long prompt when every slot is occupied still saves its spare anchor
+            // by evicting stale rank-0 chunk ends, and keeps it through a follow-up turn.
+            let long2 = toy_tokens(9000, 17, 3);
+            toy_turn(&mut eng, &gpu, &long2)?;
+            let followup2 = [long2.clone(), toy_tokens(40, 29, 2)].concat();
+            toy_turn(&mut eng, &gpu, &followup2)?;
+            assert_eq!(
+                eng.reusable_prefix_len(&changed_end(&long2)),
+                8968,
+                "second long prompt should keep its spare anchor through a follow-up"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// Growing history banks stay under the memory cap by emptying the least recently used ones. If a prompt does not
+/// fit even alone, it is answered but not saved.
+#[test]
+fn qwen4_growing_banks_evict_instead_of_passing_the_memory_cap() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((gpu, tmp, g)) = toy_branch_engine("lunatic_q4_bank_cap")? else { return Ok(()) };
+    let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
+    let cfg = Qwen4Config::from_gguf(&g)?;
+    let mut eng = Qwen4Gpu::new_with_slots(&g, &cfg, &sc, &gpu, 32768, 2, None, false, None, 4)?;
+    let allocated = || gpu.allocated.load(std::sync::atomic::Ordering::Relaxed);
+    let empty = allocated();
+    // A 5,000-token prompt grows its bank to 16,384 rows, half of full context. Leave room for two of those.
+    let grown = eng.full_bank_bytes() / 4 / 2;
+    let cap = empty + 2 * grown;
+    eng.set_bank_cap_bytes(Some(cap));
+    let chats: Vec<Vec<u32>> = (0..4u32).map(|c| toy_tokens(5000, 7 + 2 * c, c)).collect();
+    for (c, chat) in chats.iter().enumerate() {
+        assert_eq!(toy_turn(&mut eng, &gpu, chat)?, 0);
+        assert!(allocated() <= cap, "chat {c}: {} bytes over the cap", allocated() - cap);
+    }
+    let next = |c: usize| [chats[c].clone(), vec![5; 20]].concat();
+    let kept: Vec<usize> = (0..4).map(|c| eng.reusable_prefix_len(&next(c))).collect();
+    assert_eq!(kept, [0, 0, 5000, 5000], "the two latest chats stay");
+
+    eng.reset_state(&gpu)?;
+    eng.set_bank_cap_bytes(Some(empty));
+    let mut out = Vec::new();
+    eng.generate_stream(&gpu, &chats[0], 4, None, &mut |t| {
+        out.push(t);
+        true
+    })?;
+    assert_eq!(out.len(), 4);
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// However many long prompts came before, each one in a bank keeps its last chunk end: another question on the same
+/// document resumes there. Chunk ends further back share what slots are left.
+#[test]
+fn qwen4_banks_keep_their_last_chunk_end() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((gpu, tmp, g)) = toy_branch_engine("lunatic_q4_last_chunk")? else { return Ok(()) };
+    let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
+    let cfg = Qwen4Config::from_gguf(&g)?;
+    let mut eng = with_anchors_per_bank(4, || {
+        Qwen4Gpu::new_with_slots(&g, &cfg, &sc, &gpu, 8192, 2, None, false, None, 4)
+    })?;
+    eng.set_prefill_chunk_cap(Some(512));
+    // Twelve chunk ends each, for sixteen anchors in all.
+    let prompts: Vec<Vec<u32>> = (0..7).map(|c| toy_tokens(6500, 7 + 2 * c, c)).collect();
+    for p in &prompts {
+        toy_turn(&mut eng, &gpu, p)?;
+    }
+    let kept: Vec<usize> =
+        prompts.iter().map(|p| eng.reusable_prefix_len(&[p[..6400].to_vec(), vec![5; 90]].concat())).collect();
+    assert_eq!(kept, [0, 0, 0, 6144, 6144, 6144, 6144], "the four banks hold the last four prompts");
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// At T > 0 every emitted token is one draw from the target with one random number. So where every verify width computes
+/// what M=1 does, drafting may not change one bit of a seeded reply, wherever it stops, nor of the state it leaves.
+#[test]
+#[cfg(target_os = "macos")] // `QWEN4_EXACT_VERIFY` and safe math are Metal's
+fn qwen4_sampled_tree_drafts_repeat_plain_sampling_and_its_state() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    use model::sample::SampleCfg;
+    let exact = EnvRestore::set(&[("QWEN4_EXACT_VERIFY", Some("1")), ("LUNATIC_MTL_MATH", Some("safe"))]);
+    let Some((gpu, tmp, mut eng)) = toy_engine_with_drafter("lunatic_qwen4_sampled_tree", 1e-3)? else { return Ok(()) };
+    drop(exact);
+    // Exact seeded-reply identity with plain sampling is the `--spec-reject off` (`LUNATIC_SPEC_REJECT=0`) mode.
+    eng.set_spec_reject(false);
+    let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
+    let prompt = toy_tokens(24, 13, 5);
+    let mut accepted = 0;
+    for always in [true, false] {
+        let on = always.then_some("1");
+        let _env = EnvRestore::set(&[("LUNATIC_DFLASH_ALWAYS", on), ("LUNATIC_VERIFY_ROWS", always.then_some("all"))]);
+        for seed in 1..=60u64 {
+            // Few candidates, so that drafts are often right, and a different end on every seed.
+            let cfg = SampleCfg { temp: 0.7, top_k: 3, top_p: 0.95, min_p: 0.05 };
+            let max_new = 6 + (seed % 17) as usize;
+            let quit_at = if seed % 3 == 0 { max_new / 2 } else { usize::MAX };
+            // The reply, then the logits after two more tokens, which show the state the reply left.
+            let mut reply = |hint: Option<&[u32]>| -> Result<(Vec<u32>, Vec<f32>, usize)> {
+                eng.reset_state(&gpu)?;
+                let mut out = Vec::new();
+                let mut sink = |t: u32| {
+                    out.push(t);
+                    out.len() != quit_at
+                };
+                let mut hits = 0;
+                match hint {
+                    None => drop(eng.generate_stream(&gpu, &prompt, max_new, Some((&cfg, seed)), &mut sink)?),
+                    Some(h) => {
+                        let sample = Some((&cfg, seed));
+                        let views = [h.to_vec()];
+                        hits = eng.generate_stream_spec(&gpu, Some(&sc), &prompt, max_new, 7, sample, None, &views, &mut sink)?.accepted;
+                    }
+                }
+                let pos = (prompt.len() + out.len() - 1) as u32;
+                eng.step(&gpu, *out.last().unwrap(), pos)?;
+                let (_, logits, _) = eng.step_logits(&gpu, 17, pos + 1)?;
+                Ok((out, logits, hits))
+            };
+            let (plain, plain_logits, _) = reply(None)?;
+            // Text that is right in places gives the trees a branch beside the drafter's.
+            let mut hint = [&prompt[20..], &plain[..]].concat();
+            hint.iter_mut().skip(9).step_by(5).for_each(|t| *t = (*t + 1) % 120);
+            let (spec, spec_logits, hits) = reply(Some(&hint))?;
+            accepted += hits;
+            assert_eq!(spec, plain, "seed {seed}, all rows {always}: drafting changed the reply");
+            assert!(spec_logits == plain_logits, "seed {seed}, all rows {always}: drafting left another state behind");
+        }
+    }
+    assert!(accepted > 200, "too few accepted drafts to mean anything: {accepted}");
+    std::fs::remove_dir_all(tmp)?;
+    Ok(())
+}
+
+/// Default `spec_reject == true` exact multi-child tree rejection sampling on Metal:
+/// - enabled by default,
+/// - deterministic for a fixed seed,
+/// - accepts stochastic DFlash-2 drafts at `T > 0`,
+/// - leaves the exact same GPU state / next-token logits as plain decoding fed the emitted sequence.
+#[test]
+#[cfg(target_os = "macos")]
+fn qwen4_spec_reject_default_on_is_deterministic_and_preserves_state() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    use model::sample::SampleCfg;
+    let exact = EnvRestore::set(&[
+        ("QWEN4_EXACT_VERIFY", Some("1")),
+        ("LUNATIC_MTL_MATH", Some("safe")),
+        ("LUNATIC_SPEC_REJECT", None),
+    ]);
+    let Some((gpu, tmp, mut eng)) = toy_engine_with_drafter("lunatic_qwen4_spec_reject_on", 1e-3)? else { return Ok(()) };
+    drop(exact);
+    assert!(eng.spec_reject(), "spec_reject must be ON by default");
+    let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
+    let prompt = toy_tokens(24, 13, 5);
+    // `top_k = 64` over the 128-token toy vocab ensures non-trivial overlap between the untrained toy drafter's
+    // top-16 proposals and the toy target's support so pure stochastic rejection genuinely accepts drafts.
+    let cfg = SampleCfg { temp: 1.0, top_k: 64, top_p: 1.0, min_p: 0.0 };
+    let _env = EnvRestore::set(&[("LUNATIC_DFLASH_ALWAYS", Some("1")), ("LUNATIC_VERIFY_ROWS", Some("all"))]);
+
+    let mut total_acc = 0usize;
+    for seed in 1..=16u64 {
+        let max_new = 10 + (seed % 9) as usize;
+        eng.reset_state(&gpu)?;
+        let mut out_a = Vec::new();
+        let st_a = eng.generate_stream_spec(&gpu, Some(&sc), &prompt, max_new, 7, Some((&cfg, seed)), None, &[], &mut |t| {
+            out_a.push(t);
+            true
+        })?;
+        let pos = (prompt.len() + out_a.len() - 1) as u32;
+        eng.step(&gpu, *out_a.last().unwrap(), pos)?;
+        let (_, spec_logits, _) = eng.step_logits(&gpu, 17, pos + 1)?;
+        total_acc += st_a.accepted;
+
+        // Repeatability for the same seed.
+        eng.reset_state(&gpu)?;
+        let mut out_b = Vec::new();
+        eng.generate_stream_spec(&gpu, Some(&sc), &prompt, max_new, 7, Some((&cfg, seed)), None, &[], &mut |t| {
+            out_b.push(t);
+            true
+        })?;
+        assert_eq!(out_a, out_b, "seed {seed}: spec_reject=true must repeat deterministically");
+
+        // Exact GPU state parity against prefilling `prompt` and stepping the exact emitted tokens plainly.
+        eng.reset_state(&gpu)?;
+        eng.prefill_fast(&gpu, &prompt, false)?;
+        for (i, &t) in out_a.iter().enumerate() {
+            eng.step(&gpu, t, (prompt.len() + i) as u32)?;
+        }
+        let (_, plain_logits, _) = eng.step_logits(&gpu, 17, (prompt.len() + out_a.len()) as u32)?;
+        assert!(spec_logits == plain_logits, "seed {seed}: spec_reject=true left a different GPU state");
+    }
+    eprintln!("qwen4_spec_reject_default_on: accepted {total_acc} stochastic drafts across 16 seeds on Metal");
+    assert!(total_acc > 10, "expected stochastic drafts to be accepted (got {total_acc})");
+    std::fs::remove_dir_all(tmp)?;
+    Ok(())
+}
+
+/// Generation that runs into the context end commits the last round before its single-token tail. HTTP requests never get
+/// there: their budget ends with the context.
+#[test]
+#[cfg(target_os = "macos")] // `QWEN4_EXACT_VERIFY` and safe math are Metal's
+fn qwen4_drafted_reply_at_the_context_end_equals_plain() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    use model::sample::SampleCfg;
+    let exact = EnvRestore::set(&[("QWEN4_EXACT_VERIFY", Some("1")), ("LUNATIC_MTL_MATH", Some("safe"))]);
+    let Some((gpu, tmp, mut eng)) = toy_drafting_engine("lunatic_qwen4_ctx_end")? else { return Ok(()) };
+    drop(exact);
+    // Exact seeded-reply identity with plain sampling is the `--spec-reject off` (`LUNATIC_SPEC_REJECT=0`) mode.
+    eng.set_spec_reject(false);
+    let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
+    let cfg = SampleCfg { temp: 0.7, top_k: 3, top_p: 0.95, min_p: 0.0 };
+    let mut bad = Vec::new();
+    for sample in [None, Some((&cfg, 7))] {
+        for short in 4..24u32 {
+            let prompt = toy_tokens(1024 - short, 13, 5);
+            let (mut plain, mut spec) = (Vec::new(), Vec::new());
+            eng.reset_state(&gpu)?;
+            eng.generate_stream(&gpu, &prompt, 64, sample, &mut |t| { plain.push(t); true })?;
+            eng.reset_state(&gpu)?;
+            let hint = [&prompt[prompt.len() - 4..], &plain[..]].concat();
+            eng.generate_stream_spec(&gpu, Some(&sc), &prompt, 64, 7, sample, Some(&hint), &[], &mut |t| { spec.push(t); true })?;
+            if plain != spec {
+                bad.push((short, sample.is_some(), plain, spec));
+            }
+        }
+    }
+    std::fs::remove_dir_all(tmp)?;
+    assert!(bad.is_empty(), "{} of 40 replies differ, e.g. {:?}", bad.len(), bad[0]);
+    Ok(())
+}
+
+/// Small deterministic generator for the cache fuzz test.
+struct Lcg(u64);
+impl Lcg {
+    fn next(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((self.0 >> 33) as usize) % n
+    }
+}
+
+/// The three next-token distributions after `prompt`, the tokens reused, and the drafter's window if it is whole.
+fn fuzz_turn(eng: &mut Qwen4Gpu, gpu: &Gpu, prompt: &[u32]) -> Result<(usize, Vec<Vec<f32>>, Vec<u32>, Option<Vec<f32>>)> {
+    let hit = eng.restore_prefix_or_reset(gpu, prompt, false)?;
+    let whole = !eng.last_prefix_report().degraded_spec;
+    let (mut dists, mut toks) = (Vec::new(), Vec::new());
+    let mut observe = |_: u32, d: &[f32]| -> Result<()> {
+        dists.push(d.to_vec());
+        Ok(())
+    };
+    // Plain steps leave the drafter's ring as the prefill left it.
+    eng.generate_stream_observed(gpu, &prompt[hit..], 3, None, Some(&mut observe), &mut |t| {
+        toks.push(t);
+        true
+    })?;
+    let ring = if let (true, Some(df2)) = (whole, eng.dflash2.as_ref()) {
+        let rings = gpu.alloc(df2.kv_snapshot_bytes())?;
+        let mut items = Vec::new();
+        df2.append_save_kv_items(&rings, &mut items);
+        gpu.run_items(&items, 1)?;
+        let mut out = vec![0u16; rings.size as usize / 2];
+        gpu.read_buf(&rings, bytemuck::cast_slice_mut(&mut out))?;
+        gpu.allocated.fetch_sub(rings.size, std::sync::atomic::Ordering::Relaxed);
+        Some(out.iter().map(|&b| f16::from_bits(b).to_f32()).collect())
+    } else {
+        None
+    };
+    Ok((hit, dists, toks, ring))
+}
+
+/// Random chats, branches, retries, decisions, cancelled prefills and a changing memory cap: whatever the cache holds,
+/// a request gets a cold run's distributions bit for bit and, unless the report says drafting is degraded, a cold run's
+/// draft window. Every compared prompt, hint and branch point is a multiple of the 64-token chunk, so that a resumed
+/// prefill runs the same chunks as a cold one: the toy model's routing flips on other splits.
+#[test]
+fn qwen4_prefix_cache_fuzz_matches_cold_runs() -> Result<()> {
+    const C: usize = 64;
+    const CTX: usize = 8192;
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((gpu, tmp, g)) = toy_branch_engine("lunatic_q4_cache_fuzz")? else { return Ok(()) };
+    if !gpu.coopmat.supported {
+        return Ok(());
+    }
+    let draft = build_toy_dflash2_gguf(&tmp)?;
+    let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
+    let cfg = Qwen4Config::from_gguf(&g)?;
+    let env = |k: &str, d: u64| std::env::var(k).ok().and_then(|s| s.parse().ok()).unwrap_or(d);
+    let (first_seed, seeds, steps) = (env("FUZZ_FIRST", 0), env("FUZZ_SEEDS", 3), env("FUZZ_STEPS", 80));
+    let mut oracle = Qwen4Gpu::new_with_slots(&g, &cfg, &sc, &gpu, CTX as u32, 8, None, true, Some(&draft), 1)?;
+    oracle.set_prefill_chunk_cap(Some(C));
+    let alloc_now = || gpu.allocated.load(std::sync::atomic::Ordering::Relaxed);
+    let (mut all_hits, mut all_whole, mut all_degraded, mut all_split) = (0, 0, 0, 0);
+    for seed in first_seed..first_seed + seeds {
+        let mut r = Lcg(seed * 7919 + 17);
+        let before_engine = alloc_now();
+        let (per_bank, slots) = (2 + r.next(3), 1 + r.next(4));
+        let mut eng = with_anchors_per_bank(per_bank, || {
+            // Every third seed drafts with MTP: a file that is no drafter turns off the search for one.
+            let draft = if seed % 3 == 2 { &g.path } else { &draft };
+            Qwen4Gpu::new_with_slots(&g, &cfg, &sc, &gpu, CTX as u32, 8, None, true, Some(draft), slots)
+        })?;
+        let mtp = eng.dflash2.is_none();
+        eng.set_prefill_chunk_cap(Some(C));
+        let empty = alloc_now();
+        let bank_full = eng.full_bank_bytes() / slots as u64;
+        eng.set_bank_cap_bytes(Some(empty + bank_full / 2));
+        let mut chats: Vec<Vec<u32>> = Vec::new();
+        for step in 0..steps {
+            let tail = |r: &mut Lcg, chunks: usize| {
+                let (m, a) = (r.next(119) + 1, r.next(120));
+                (0..chunks * C).map(|i| ((i * m + i / 7 + a) % 120) as u32).collect::<Vec<u32>>()
+            };
+            let op = r.next(12);
+            if op == 0 {
+                let caps = [None, Some(empty + bank_full), Some(empty + bank_full / 2), Some(empty)];
+                eng.set_bank_cap_bytes(caps[r.next(4)]);
+                continue;
+            }
+            let ci = if chats.is_empty() || (op == 1 && chats.len() < 10) {
+                let n = [2, 6, 20, 66, 70][r.next(5)] + r.next(4); // 64 chunks fill a fresh bank
+                chats.push(tail(&mut r, n));
+                chats.len() - 1
+            } else if op <= 4 {
+                let from = r.next(chats.len());
+                let cut = C * (1 + r.next(chats[from].len() / C));
+                let n = 1 + r.next(8);
+                let b = [chats[from][..cut].to_vec(), tail(&mut r, n)].concat();
+                if chats.len() < 10 {
+                    chats.push(b);
+                    chats.len() - 1
+                } else {
+                    let k = r.next(10);
+                    chats[k] = b;
+                    k
+                }
+            } else {
+                r.next(chats.len())
+            };
+            if chats[ci].len() + 1200 > CTX {
+                chats[ci].truncate(30 * C);
+            }
+            let prompt = chats[ci].clone();
+            let chunks = prompt.len() / C;
+            let mut hints = prefix_cache::PromptHints::default();
+            if r.next(3) == 0 {
+                hints.base_end = Some(C * r.next(chunks));
+            }
+            if r.next(3) == 0 {
+                hints.breakpoints = vec![C * r.next(chunks)];
+            }
+            eng.set_prompt_hints(hints);
+            let what = format!("seed {seed} step {step} op {op} len {}", prompt.len());
+            match op {
+                // Decisions on part of a chat: no chat loses anything, and the logits are cold ones.
+                5 => {
+                    let reuse = |eng: &Qwen4Gpu| -> Vec<usize> {
+                        chats.iter().map(|c| eng.reusable_prefix_len(&[&c[..], &[5; 20]].concat())).collect()
+                    };
+                    // An unrelated decision first, in half the cases, drops what only the live cache still held for earlier
+                    // decisions: such one-off anchors last until the next cold request.
+                    let settled = slots > 1 && r.next(2) == 0;
+                    if settled {
+                        eng.prime_prefix_ephemeral(&gpu, &tail(&mut r, 1))?;
+                    }
+                    let before = reuse(&eng);
+                    let cut = C * (1 + r.next(chunks));
+                    let sfx: Vec<Vec<u32>> = (0..3).map(|k| tail(&mut r, 1)[..3 + 9 * k].to_vec()).collect();
+                    let refs: Vec<&[u32]> = sfx.iter().map(|s| &s[..]).collect();
+                    eng.prime_prefix_ephemeral(&gpu, &prompt[..cut])?;
+                    let (got, _) = eng.eval_logits_batch(&gpu, &prompt[..cut], &refs)?;
+                    oracle.reset_state(&gpu)?;
+                    oracle.prime_prefix_ephemeral(&gpu, &prompt[..cut])?;
+                    let (want, _) = oracle.eval_logits_batch(&gpu, &prompt[..cut], &refs)?;
+                    assert!(got == want, "{what}: decision logits differ from a cold run's");
+                    if settled {
+                        for (c, (b, a)) in before.iter().zip(reuse(&eng)).enumerate() {
+                            assert!(a >= *b, "{what}: a decision shortened chat {c} from {b} to {a}");
+                        }
+                    }
+                }
+                // A client that leaves during prefill or decode.
+                6 => {
+                    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    eng.set_cancel_flag(Some(flag.clone()));
+                    let (f, us) = (flag.clone(), r.next(30_000) as u64);
+                    let t = std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_micros(us));
+                        f.store(true, std::sync::atomic::Ordering::Release);
+                    });
+                    let hit = eng.restore_prefix_or_reset(&gpu, &prompt, mtp)?;
+                    let _ = eng.generate_stream_spec(&gpu, Some(&sc), &prompt[hit..], 8, 7, None, None, &[], &mut |_| {
+                        !flag.load(std::sync::atomic::Ordering::Acquire)
+                    });
+                    t.join().unwrap();
+                    eng.set_cancel_flag(None);
+                }
+                // A drafted turn, and perhaps the next one after it, which resumes at the turn end. Not compared.
+                7 | 8 => {
+                    let mut text = prompt.clone();
+                    for _ in 0..op - 6 {
+                        let hit = eng.restore_prefix_or_reset(&gpu, &text, mtp)?;
+                        let mut out = Vec::new();
+                        let n = 1 + r.next(40);
+                        eng.generate_stream_spec(&gpu, Some(&sc), &text[hit..], n, 7, None, None, &[], &mut |t| {
+                            out.push(t);
+                            true
+                        })?;
+                        text.extend(out);
+                        text.extend(&tail(&mut r, 1)[..21]);
+                    }
+                }
+                _ => {
+                    let promised = eng.reusable_prefix_len(&prompt);
+                    let (hit, got, _, ring) = fuzz_turn(&mut eng, &gpu, &prompt)?;
+                    assert_eq!(hit, promised, "{what}");
+                    all_split += usize::from(eng.last_prefix_report().best_lcp_tokens >= hit + 1024);
+                    oracle.reset_state(&gpu)?;
+                    let (_, want, _, cold_ring) = fuzz_turn(&mut oracle, &gpu, &prompt)?;
+                    assert!(got == want, "{what}: resumed at {hit}, logits differ from a cold run's");
+                    all_hits += usize::from(hit > 0);
+                    if let Some(ring) = ring {
+                        all_whole += 1;
+                        assert!(Some(ring) == cold_ring, "{what}: resumed at {hit}, draft window differs from a cold run's");
+                    } else if !mtp {
+                        all_degraded += 1;
+                    }
+                }
+            }
+            // The next turn of this chat; the client leaves the reply out.
+            if op > 4 && r.next(2) == 0 {
+                let n = 1 + r.next(6);
+                let t = tail(&mut r, n);
+                chats[ci].extend(t);
+            }
+        }
+        drop(eng);
+        gpu.allocated.store(before_engine, std::sync::atomic::Ordering::Relaxed);
+    }
+    eprintln!("{all_hits} hits compared, {all_split} after a split, {all_whole} whole draft windows, {all_degraded} degraded");
+    assert!(all_hits > 10 && all_whole > 10, "hardly anything was resumed");
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// A prompt too large to save even alone leaves the other chats' banks as they were.
+#[test]
+fn qwen4_prompt_too_large_to_save_evicts_nobody() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((gpu, tmp, g)) = toy_branch_engine("lunatic_q4_too_large")? else { return Ok(()) };
+    let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
+    let cfg = Qwen4Config::from_gguf(&g)?;
+    let mut eng = Qwen4Gpu::new_with_slots(&g, &cfg, &sc, &gpu, 32768, 2, None, false, None, 4)?;
+    let empty = gpu.allocated.load(std::sync::atomic::Ordering::Relaxed);
+    // Room for one bank grown to half of full context. A 14,000-token prompt needs three quarters.
+    eng.set_bank_cap_bytes(Some(empty + eng.full_bank_bytes() / 4 / 2));
+    let chat = toy_tokens(5000, 7, 1);
+    toy_turn(&mut eng, &gpu, &chat)?;
+    let next = [chat.clone(), vec![5; 20]].concat();
+    assert_eq!(eng.reusable_prefix_len(&next), chat.len());
+    let large = toy_tokens(14000, 11, 2);
+    assert_eq!(toy_turn(&mut eng, &gpu, &large)?, 0);
+    assert_eq!(eng.reusable_prefix_len(&[large, vec![5; 20]].concat()), 0, "it does not fit");
+    assert_eq!(eng.reusable_prefix_len(&next), chat.len(), "the chat was dropped for a prompt that was not saved");
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// A growing bank gives up its old storage first, so another chat keeps its bank if both fit in the end. What it held
+/// comes back from the live cache: later turns see bit for bit what a bank that never had to grow gives them.
+#[test]
+fn qwen4_bank_growth_that_fits_evicts_nobody() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((gpu, tmp, g)) = toy_branch_engine("lunatic_q4_grow_fits")? else { return Ok(()) };
+    let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
+    let cfg = Qwen4Config::from_gguf(&g)?;
+    let run = |full_banks: Option<&str>| -> Result<Vec<Vec<f32>>> {
+        let _env = EnvRestore::set(&[("QWEN4_FULL_BANKS", full_banks)]);
+        let mut eng = Qwen4Gpu::new_with_slots(&g, &cfg, &sc, &gpu, 32768, 2, None, false, None, 2)?;
+        let full = eng.full_bank_bytes() / 2;
+        let without_banks = gpu.allocated.load(std::sync::atomic::Ordering::Relaxed) - eng.history_bank_bytes();
+        // 5,000 tokens take half a full bank, 17,000 seven eighths: both chats fit with a sixteenth to spare.
+        eng.set_bank_cap_bytes(full_banks.is_none().then_some(without_banks + full * 23 / 16));
+        let changed = |chat: &[u32]| [chat, &[5; 20]].concat();
+        let waiting = toy_tokens(5000, 7, 1);
+        let mut growing = toy_tokens(5000, 11, 2);
+        toy_turn(&mut eng, &gpu, &waiting)?;
+        toy_turn(&mut eng, &gpu, &growing)?;
+        let before = growing.clone();
+        growing.extend(toy_tokens(12000, 23, 5));
+        assert_eq!(toy_turn(&mut eng, &gpu, &growing)?, before.len());
+        if full_banks.is_none() {
+            let held = eng.history_bank_bytes();
+            assert!(held > full * 5 / 4 && held < full * 23 / 16, "the bank did not grow as planned");
+        }
+        // Each of these takes over the live cache and saves nothing, so the next one's rows come from its bank.
+        let mut seen = Vec::new();
+        for chat in [&waiting, &before, &waiting, &growing] {
+            let (logits, hit) = eng.eval_logits(&gpu, &changed(chat))?;
+            assert_eq!(hit, chat.len());
+            seen.push(logits);
+        }
+        Ok(seen)
+    };
+    let (grown, never_grown) = (run(None)?, run(Some("1"))?);
+    for (turn, (a, b)) in grown.iter().zip(&never_grown).enumerate() {
+        assert!(a == b, "turn {turn}: a grown bank gives other logits than one that never had to grow");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// Anchors leave memory for the banks: with little to share, a prompt longer than a fresh bank is still saved.
+#[test]
+fn qwen4_anchors_leave_room_for_banks_to_grow() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((gpu, tmp, g)) = toy_branch_engine("lunatic_q4_anchor_room")? else { return Ok(()) };
+    if !cfg!(target_os = "macos") || gpu.total_heap_bytes() <= 24 << 30 {
+        return Ok(()); // no cap on the banks there
+    }
+    let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
+    let cfg = Qwen4Config::from_gguf(&g)?;
+    let allocated = || gpu.allocated.load(std::sync::atomic::Ordering::Relaxed);
+    let engine = || Qwen4Gpu::new_with_slots(&g, &cfg, &sc, &gpu, 2048, 2, None, false, None, 1);
+    let mut roomy = engine()?;
+    let loaded = allocated();
+    roomy.enable_auto_history_banks(&gpu, 6)?;
+    let all = allocated() - loaded;
+    let bank = roomy.full_bank_bytes() / 6;
+
+    // Enough for every bank and anchor, but then for no bank to grow.
+    let mut eng = engine()?;
+    eng.set_bank_cap_bytes(Some(allocated() + all + bank / 4));
+    eng.enable_auto_history_banks(&gpu, 6)?;
+    let chat = toy_tokens(1500, 7, 1);
+    toy_turn(&mut eng, &gpu, &chat)?;
+    assert_eq!(eng.reusable_prefix_len(&[chat.clone(), vec![5; 20]].concat()), chat.len());
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// The copy into a grown bank fails after its old storage is gone. The bank ends up empty and small, its anchors match
+/// nothing, its memory is not counted any more, and everything else goes on: the reply, the other bank, the next save.
+#[cfg(target_os = "macos")]
+#[test]
+fn qwen4_failed_bank_growth_leaves_an_empty_bank() -> Result<()> {
+    // The device reads its working set once, at creation, hence the separate process.
+    if std::env::var_os("LUNATIC_GPU_WS_MB").is_none() {
+        let out = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "qwen4_failed_bank_growth_leaves_an_empty_bank", "--nocapture"])
+            .env("LUNATIC_GPU_WS_MB", "300")
+            .output()?;
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{text}");
+        assert!(text.contains("could not be written") || text.contains("skipping"), "no copy failed: {text}");
+        return Ok(());
+    }
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((gpu, tmp, g)) = toy_branch_engine("lunatic_q4_grow_fails")? else {
+        eprintln!("skipping: no GPU");
+        return Ok(());
+    };
+    if !gpu.has_metal4() {
+        eprintln!("skipping: only Metal 4 refuses to run with weights outside the working set");
+        return Ok(());
+    }
+    let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
+    let cfg = Qwen4Config::from_gguf(&g)?;
+    let engine = || Qwen4Gpu::new_with_slots(&g, &cfg, &sc, &gpu, 32768, 2, None, false, None, 2);
+    let allocated = || gpu.allocated.load(std::sync::atomic::Ordering::Relaxed);
+    let reuse = |eng: &Qwen4Gpu, chat: &[u32]| eng.reusable_prefix_len(&[chat, &[5; 20]].concat());
+    let run = |eng: &mut Qwen4Gpu, prompt: &[u32]| -> Result<(usize, Vec<u32>)> {
+        let hit = eng.restore_prefix_or_reset(&gpu, prompt, false)?;
+        let mut out = Vec::new();
+        eng.generate_stream(&gpu, &prompt[hit..], 4, None, &mut |t| {
+            out.push(t);
+            true
+        })?;
+        Ok((hit, out))
+    };
+    let other = toy_tokens(5000, 13, 3);
+    let short = toy_tokens(5000, 7, 1);
+    let long = [short.clone(), toy_tokens(12000, 11, 2)].concat();
+    // The reply without any shortage.
+    let start = allocated();
+    let want = {
+        let mut eng = engine()?;
+        run(&mut eng, &short)?;
+        run(&mut eng, &long)?.1
+    };
+    gpu.allocated.store(start, std::sync::atomic::Ordering::Relaxed);
+
+    let mut eng = engine()?;
+    run(&mut eng, &other)?;
+    run(&mut eng, &short)?;
+    // Weights stay in the working set up to 64 MiB below its end. Leave 10 MiB of that: the grown bank takes 13.5 more.
+    let ballast = gpu.alloc((300 - 64 - 10 << 20) - allocated())?;
+    let (before, bank) = (allocated(), eng.history_bank_bytes() / 2);
+    let (hit, got) = run(&mut eng, &long)?;
+    assert_eq!((hit, got), (short.len(), want));
+    assert_eq!((reuse(&eng, &long), reuse(&eng, &short), reuse(&eng, &other)), (0, 0, other.len()));
+    assert!(eng.history_bank_bytes() < bank + bank / 100, "the failed bank still holds memory");
+    assert!(allocated() < before - bank * 99 / 100, "the failed bank is still counted");
+    // The bank takes the next prompt that fits.
+    let next = toy_tokens(3000, 17, 4);
+    run(&mut eng, &next)?;
+    assert_eq!((reuse(&eng, &next), reuse(&eng, &other)), (next.len(), other.len()));
+    drop(ballast);
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// A bank whose MTP rows the live cache lacks keeps them when it grows: the turn after resumes with them, as from a bank
+/// that never had to grow. (The toy model accepts no draft, so this does not check the rows themselves.)
+#[test]
+fn qwen4_growing_bank_keeps_mtp_rows_missing_from_the_live_cache() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((gpu, tmp, g)) = toy_branch_engine("lunatic_q4_grow_mtp")? else { return Ok(()) };
+    let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
+    let cfg = Qwen4Config::from_gguf(&g)?;
+    let run = |full: Option<&str>| -> Result<(Vec<u32>, usize, usize, u64)> {
+        let _env = EnvRestore::set(&[("QWEN4_FULL_BANKS", full)]);
+        let mut eng = Qwen4Gpu::new_with_slots(&g, &cfg, &sc, &gpu, 16384, 2, None, true, None, 2)?;
+        // A fresh bank holds 4,096 rows. Turn 1 fills it to just below that, with MTP.
+        let mut text = toy_tokens(4070, 7, 1);
+        eng.restore_prefix_or_reset(&gpu, &text, true)?;
+        let mut out = Vec::new();
+        eng.generate_stream_mtp(&gpu, &text, 12, 1, &mut |t| {
+            out.push(t);
+            true
+        })?;
+        text.extend(&out[..out.len() - 1]);
+        // The same text again, undrafted: it resumes at the prompt end, so the live MTP rows stop there, and its reply
+        // outgrows the bank.
+        let hit = eng.restore_prefix_or_reset(&gpu, &text, false)?;
+        assert_eq!(hit, 4070);
+        let mut out = Vec::new();
+        eng.generate_stream(&gpu, &text[hit..], 40, None, &mut |t| {
+            out.push(t);
+            true
+        })?;
+        let next = [&text[..], &toy_tokens(20, 31, 4)].concat();
+        let hit = eng.restore_prefix_or_reset(&gpu, &next, true)?;
+        assert_eq!(hit, text.len(), "the turn end keeps its MTP state");
+        let mut out = Vec::new();
+        let st = eng.generate_stream_mtp(&gpu, &next[hit..], 40, 1, &mut |t| {
+            out.push(t);
+            true
+        })?;
+        Ok((out, st.accepted, st.drafted, eng.history_bank_bytes()))
+    };
+    let (grown, never_grown) = (run(None)?, run(Some("1"))?);
+    eprintln!("accepted {} of {} drafts", grown.1, grown.2);
+    assert!(grown.3 < never_grown.3);
+    assert_eq!((grown.0, grown.1, grown.2), (never_grown.0, never_grown.1, never_grown.2));
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+#[path = "common/qwen4_toy.rs"]
+mod lanes_toy;
+
+/// While a second lane prefills in chunks with another lane running, `between` runs lane decode rounds
+/// (which use `PleTable::start_prefetch` / `gather_into`) or yields early. Chunk `c+1`'s PLE prefetch
+/// must neither be in-flight during `between` (where lane rounds clobber/stall on it) nor left dangling
+/// after an early yield, and the admitted lane must still produce exact tokens.
+#[cfg(target_os = "macos")]
+#[test]
+fn qwen4_between_does_not_clobber_ple_prefetch() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let gpu = match Gpu::new() {
+        Ok(g) if kernels::qwen4::verify_nax_ok(&g) => g,
+        _ => return Ok(()),
+    };
+    let t = lanes_toy::toy();
+
+    let _env = EnvRestore::set(&[("LUNATIC_PLE_PREAD", Some("1"))]);
+    let mut eng = Qwen4Gpu::new_with_lanes(&t.target, &t.cfg, &t.sc, &gpu, 256, 8, None, false, None, 2, 2)?;
+    assert_eq!(eng.max_lanes(), 2);
+
+    let prompt0: Vec<u32> = (0..20).map(|i| 3 + ((i * 3 + 2) % 60) as u32).collect();
+    // Distinct tokens in chunk 1 (indices 16..32) so PLE rows are guaranteed cold misses on first prefill.
+    let prompt1: Vec<u32> = (0..40).map(|i| 70 + ((i * 7 + 5) % 400) as u32).collect();
+    let prompt2: Vec<u32> = (0..40).map(|i| 90 + ((i * 11 + 3) % 400) as u32).collect();
+
+    // Baseline first token of prompt1 alone.
+    eng.reset_state(&gpu)?;
+    let mut want_first = None;
+    eng.generate_stream(&gpu, &prompt1, 1, None, &mut |tok| {
+        want_first = Some(tok);
+        false
+    })?;
+    let want_first = want_first.expect("baseline first token");
+
+    // Fresh engine so PLE cache is cold for prompt1/prompt2.
+    let mut eng = Qwen4Gpu::new_with_lanes(&t.target, &t.cfg, &t.sc, &gpu, 256, 8, None, false, None, 2, 2)?;
+    let req0 = model::qwen4_gpu::lanes::LaneRequest {
+        prompt: &prompt0,
+        max_new: 16,
+        n_draft: 0,
+        sample: None,
+        prediction: None,
+        shadow_views: &[],
+    };
+    let a0 = eng.lane_admit(&gpu, Some(&t.sc), &req0, &mut |_| Ok(true))?;
+    let lane0 = match a0.outcome {
+        model::qwen4_gpu::lanes::Admission::Lane(l) => l,
+        other => anyhow::bail!("expected lane0 admission, got {other:?}"),
+    };
+
+    // Force multi-chunk prefill (16 + 16 + 8) while lane0 is running so `between` fires twice.
+    eng.set_prefill_chunk_cap(Some(16));
+    let req1 = model::qwen4_gpu::lanes::LaneRequest {
+        prompt: &prompt1,
+        max_new: 8,
+        n_draft: 0,
+        sample: None,
+        prediction: None,
+        shadow_views: &[],
+    };
+    let mut between_calls = 0usize;
+    let mut saw_in_flight_in_between = false;
+    let a1 = eng.lane_admit(&gpu, Some(&t.sc), &req1, &mut |q4| {
+        between_calls += 1;
+        if q4.ple_prefetch_in_flight() {
+            saw_in_flight_in_between = true;
+        }
+        // Run a real lane decode round inside `between` (which calls `ple.start_prefetch` + `gather_into`).
+        let _ = q4.lanes_round(&gpu, Some(&t.sc), &mut |_, _| true)?;
+        Ok(true)
+    })?;
+    assert!(between_calls >= 2, "expected multi-chunk between callbacks, got {between_calls}");
+    assert!(
+        !saw_in_flight_in_between,
+        "chunk c+1 PLE prefetch must not be in flight when `between` runs lane decode rounds"
+    );
+    assert_eq!(a1.first, Some(want_first), "lane1 first token must match cold baseline");
+
+    // End lane1, then test early yield (`between` returns `Ok(false)`) with fresh cold tokens.
+    if let model::qwen4_gpu::lanes::Admission::Lane(l1) = a1.outcome {
+        eng.lane_end(&gpu, l1)?;
+    }
+    let req2 = model::qwen4_gpu::lanes::LaneRequest {
+        prompt: &prompt2,
+        max_new: 8,
+        n_draft: 0,
+        sample: None,
+        prediction: None,
+        shadow_views: &[],
+    };
+    let res = eng.lane_admit(&gpu, Some(&t.sc), &req2, &mut |q4| {
+        assert!(
+            !q4.ple_prefetch_in_flight(),
+            "chunk c+1 PLE prefetch must not be in flight on early yield"
+        );
+        Ok(false)
+    });
+    assert!(res.is_err(), "early yield should cancel prefill");
+    assert!(!eng.ple_prefetch_in_flight(), "dangling PLE prefetch left in flight after early yield");
+    eng.lane_end(&gpu, lane0)?;
+    Ok(())
+}
+
+/// Deferred `PromptEnd` checkpointing in `generate_stream_spec`:
+/// - Token 0 is emitted before bank copy, and `PendingLive` `PromptEnd` is bound to the bank at `GenEnd`,
+///   preserving `last_prompt_len` for branch-(b) follow-ups and exact-hit prompt retries.
+/// - `max_new == 1` and early-stop-on-token-0 turns still flush and bind `PromptEnd` cleanly.
+#[cfg(target_os = "macos")]
+#[test]
+fn qwen4_deferred_prompt_end_preserves_anchors_and_followup_branch() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let gpu = match Gpu::new() {
+        Ok(g) if kernels::qwen4::verify_nax_ok(&g) => g,
+        _ => return Ok(()),
+    };
+    let t = lanes_toy::toy();
+    let mut eng = Qwen4Gpu::new_with_slots(
+        &t.target,
+        &t.cfg,
+        &t.sc,
+        &gpu,
+        256,
+        8,
+        None,
+        false,
+        Some(t.drafter.as_path()),
+        2,
+    )?;
+
+    let p1: Vec<u32> = (0..32).map(|i| 5 + ((i * 7 + 3) % 400) as u32).collect();
+    let other: Vec<u32> = (0..32).map(|i| 10 + ((i * 11 + 1) % 400) as u32).collect();
+
+    // Baseline cold outputs for p1.
+    eng.reset_state(&gpu)?;
+    let mut cold_out = Vec::new();
+    eng.generate_stream(&gpu, &p1, 6, None, &mut |tok| {
+        cold_out.push(tok);
+        true
+    })?;
+
+    // Turn 1 via `generate_stream_spec` (deferred PromptEnd -> single bank sync at GenEnd).
+    eng.reset_state(&gpu)?;
+    let mut out_other = Vec::new();
+    let hit0 = eng.restore_prefix_or_reset(&gpu, &other, false)?;
+    assert_eq!(hit0, 0);
+    eng.generate_stream_spec(&gpu, Some(&t.sc), &other, 4, 7, None, None, &[], &mut |tok| {
+        out_other.push(tok);
+        true
+    })?;
+
+    let hit1 = eng.restore_prefix_or_reset(&gpu, &p1, false)?;
+    assert_eq!(hit1, 0);
+    let mut out1 = Vec::new();
+    eng.generate_stream_spec(&gpu, Some(&t.sc), &p1, 6, 7, None, None, &[], &mut |tok| {
+        out1.push(tok);
+        true
+    })?;
+    assert_eq!(out1, cold_out, "speculative turn 1 output must match cold greedy baseline");
+
+    // Both PromptEnd (32) and GenEnd (32 + 5 = 37) must be bound to the bank and reusable!
+    let mut p1_followup = p1.clone();
+    p1_followup.extend_from_slice(&[99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114]);
+    assert_eq!(
+        eng.reusable_prefix_len(&p1_followup),
+        p1.len(),
+        "deferred PromptEnd must be bound to bank after GenEnd"
+    );
+    let mut p1_gen_ext = p1.clone();
+    p1_gen_ext.extend_from_slice(&out1[..out1.len() - 1]);
+    p1_gen_ext.extend_from_slice(&[77, 78, 79, 80]);
+    assert_eq!(
+        eng.reusable_prefix_len(&p1_gen_ext),
+        p1.len() + out1.len() - 1,
+        "GenEnd must be bound to bank after turn 1"
+    );
+
+    // Turn 2: re-serialized follow-up on p1 must update p1's bank via branch (b) WITHOUT evicting `other`!
+    let hit2 = eng.restore_prefix_or_reset(&gpu, &p1_followup, false)?;
+    assert_eq!(hit2, p1.len());
+    let mut out2 = Vec::new();
+    eng.generate_stream_spec(&gpu, Some(&t.sc), &p1_followup[hit2..], 4, 7, None, None, &[], &mut |tok| {
+        out2.push(tok);
+        true
+    })?;
+    assert_eq!(
+        eng.reusable_prefix_len(&[&other[..], &[50, 51, 52, 53]].concat()),
+        other.len(),
+        "branch-(b) follow-up on p1 must preserve `last_prompt_len` and not evict `other`'s bank"
+    );
+    assert_eq!(
+        eng.reusable_prefix_len(&[&p1_followup[..], &[60, 61, 62, 63]].concat()),
+        p1_followup.len(),
+        "turn 2 PromptEnd must be bound"
+    );
+
+    // Exact-hit retry on `p1_followup` must hit all `p1_followup.len()` tokens and produce identical token 0!
+    let hit_exact = eng.restore_prefix_or_reset(&gpu, &p1_followup, false)?;
+    assert_eq!(hit_exact, p1_followup.len(), "exact prompt retry must reuse deferred PromptEnd");
+    let mut retry_out = Vec::new();
+    eng.generate_stream_spec(&gpu, Some(&t.sc), &p1_followup[hit_exact..], 1, 7, None, None, &[], &mut |tok| {
+        retry_out.push(tok);
+        true
+    })?;
+    assert_eq!(retry_out[0], out2[0], "exact-hit token 0 must match original turn 2 token 0");
+
+    // `max_new == 1` and immediate stop on token 0 must still flush PromptEnd into a bank!
+    let p_stop: Vec<u32> = (0..28).map(|i| 200 + ((i * 5 + 1) % 250) as u32).collect();
+    let hit_s = eng.restore_prefix_or_reset(&gpu, &p_stop, false)?;
+    assert_eq!(hit_s, 0);
+    eng.generate_stream_spec(&gpu, Some(&t.sc), &p_stop, 8, 7, None, None, &[], &mut |_| false)?;
+    assert_eq!(
+        eng.reusable_prefix_len(&[&p_stop[..], &[11, 12, 13, 14]].concat()),
+        p_stop.len(),
+        "stop-on-token-0 turn must still flush PromptEnd into a bank"
+    );
+    Ok(())
+}
+
+/// When all anchor slots are occupied, `generate_stream_spec`'s deferred `PendingLive` `PromptEnd`
+/// on a follow-up turn must pass its planned bank to `choose_anchor_slot` so it supersedes the bank's
+/// previous `PromptEnd` rather than evicting its near-end `SPARE` anchor.
+#[cfg(target_os = "macos")]
+#[test]
+fn qwen4_deferred_prompt_end_keeps_spare_anchor_through_spec_followup() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((gpu, tmp, g)) = toy_branch_engine("lunatic_q4_spare_spec")? else { return Ok(()) };
+    let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
+    let cfg = Qwen4Config::from_gguf(&g)?;
+    // 2 banks x 3 = 6 anchors, `chunk_cap = 4096` (`9000 / 4096 + 3 = 5 <= 6` so `keeps_spare` is true):
+    // After `other` + `long` + `followup1`, every non-SPARE slot has rank >= 1 except the bank's own
+    // PromptEnd (which drops from rank 2 to rank 0 only when `save_pending_prompt_anchor` passes its
+    // planned bank to `choose_anchor_slot`). `followup2` must supersede PromptEnd, keeping SPARE(8968).
+    let mut eng = with_anchors_per_bank(3, || {
+        Qwen4Gpu::new_with_slots(&g, &cfg, &sc, &gpu, 16384, 2, None, false, None, 2)
+    })?;
+    eng.set_prefill_chunk_cap(Some(4096));
+
+    let other = toy_tokens(128, 11, 5);
+    let long2 = toy_tokens(9000, 17, 3);
+    let changed_end = [long2[..long2.len() - 11].to_vec(), vec![5; 20]].concat();
+    let followup1 = [long2.clone(), toy_tokens(40, 29, 2)].concat();
+    let followup2 = [followup1.clone(), toy_tokens(40, 31, 4)].concat();
+
+    // Pass a tiny prediction slice so `generate_stream_spec` runs its speculative/deferred-PromptEnd
+    // loop (instead of falling back to plain `generate_stream`).
+    let pred = [1u32, 2, 3];
+    for p in [&other, &long2] {
+        let hit = eng.restore_prefix_or_reset(&gpu, p, false)?;
+        eng.generate_stream_spec(&gpu, Some(&sc), &p[hit..], 4, 0, None, Some(&pred), &[], &mut |_| true)?;
+    }
+    assert_eq!(eng.reusable_prefix_len(&changed_end), 8968, "long2 should save SPARE anchor at 8968");
+
+    for f in [&followup1, &followup2] {
+        let hit = eng.restore_prefix_or_reset(&gpu, f, false)?;
+        eng.generate_stream_spec(&gpu, Some(&sc), &f[hit..], 4, 0, None, Some(&pred), &[], &mut |_| true)?;
+        assert_eq!(
+            eng.reusable_prefix_len(&changed_end),
+            8968,
+            "deferred PromptEnd on follow-up must supersede bank PromptEnd, keeping SPARE anchor at 8968"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// Small-tail `verify_nax` dispatch in `first_token_inner` (`n in 2..=batch_m`, including `n = 16`):
+/// greedy and sampled (`T > 0`) outputs after a warm prefix match cold M=1 step-by-step decoding,
+/// exact-hit retries return identical token 0, and subsequent DFlash-2 speculative rounds stay healthy.
+#[cfg(target_os = "macos")]
+#[test]
+fn qwen4_small_tail_verify_nax_matches_reference_and_exact_retry() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let gpu = match Gpu::new() {
+        Ok(g) if kernels::qwen4::verify_nax_ok(&g) => g,
+        _ => return Ok(()),
+    };
+    let t = lanes_toy::toy();
+    let mut eng = Qwen4Gpu::new_with_slots(
+        &t.target,
+        &t.cfg,
+        &t.sc,
+        &gpu,
+        512,
+        16,
+        None,
+        false,
+        Some(t.drafter.as_path()),
+        4,
+    )?;
+
+    let base: Vec<u32> = (0..40).map(|i| 5 + ((i * 7 + 3) % 400) as u32).collect();
+    let hit0 = eng.restore_prefix_or_reset(&gpu, &base, false)?;
+    assert_eq!(hit0, 0);
+    eng.generate_stream_spec(&gpu, Some(&t.sc), &base, 2, 7, None, None, &[], &mut |_| true)?;
+
+    let cfg = model::sample::SampleCfg { temp: 0.6, top_k: 32, top_p: 0.95, min_p: 0.0 };
+    for tail_len in [2usize, 3, 7, 15, 16] {
+        let mut full = base.clone();
+        full.extend((0..tail_len).map(|i| 100 + ((i * 13 + tail_len * 3) % 300) as u32));
+
+        // Reference greedy token 0 + follow-up logits via clean cold M=1 steps.
+        let mut ref_eng = Qwen4Gpu::new_with_slots(
+            &t.target,
+            &t.cfg,
+            &t.sc,
+            &gpu,
+            512,
+            1,
+            None,
+            false,
+            None,
+            1,
+        )?;
+        let mut ref_logits = Vec::new();
+        for (i, &tok) in full.iter().enumerate() {
+            let (_, lg, _) = ref_eng.step_logits(&gpu, tok, i as u32)?;
+            if i + 1 == full.len() {
+                ref_logits = lg;
+            }
+        }
+        let ref_top1 = ref_logits
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap()
+            .0 as u32;
+
+        // Warm-prefix greedy run hitting `can_small_verify` (`n = tail_len`).
+        let hit = eng.restore_prefix_or_reset(&gpu, &full, false)?;
+        assert_eq!(hit, base.len(), "tail_len={tail_len}: expected base prefix hit");
+        let mut got_greedy = Vec::new();
+        eng.generate_stream_spec(&gpu, Some(&t.sc), &full[hit..], 12, 7, None, None, &[], &mut |tok| {
+            got_greedy.push(tok);
+            true
+        })?;
+        assert_eq!(got_greedy.len(), 12);
+        let got_score = ref_logits[got_greedy[0] as usize];
+        let best_score = ref_logits[ref_top1 as usize];
+        assert!(
+            best_score - got_score < 0.05,
+            "tail_len={tail_len}: greedy token 0 {} (score {got_score:.4}) far from M=1 top-1 {ref_top1} ({best_score:.4})",
+            got_greedy[0]
+        );
+
+        // Exact-hit retry must reuse PromptEnd and emit identical greedy token 0!
+        let hit_exact = eng.restore_prefix_or_reset(&gpu, &full, false)?;
+        assert_eq!(hit_exact, full.len(), "tail_len={tail_len}: exact retry must hit full prompt");
+        let mut retry_out = Vec::new();
+        eng.generate_stream_spec(&gpu, Some(&t.sc), &full[hit_exact..], 1, 7, None, None, &[], &mut |tok| {
+            retry_out.push(tok);
+            true
+        })?;
+        assert_eq!(retry_out[0], got_greedy[0], "tail_len={tail_len}: exact-hit token 0 mismatch");
+
+        // Warm-prefix sampled (`T > 0`) run hitting `can_small_verify` with full logits.
+        let mut full_s = base.clone();
+        full_s.extend((0..tail_len).map(|i| 200 + ((i * 11 + tail_len * 5) % 250) as u32));
+        let hit_s = eng.restore_prefix_or_reset(&gpu, &full_s, false)?;
+        assert_eq!(hit_s, base.len());
+        let mut got_sampled = Vec::new();
+        eng.generate_stream_spec(&gpu, Some(&t.sc), &full_s[hit_s..], 10, 7, Some((&cfg, 42)), None, &[], &mut |tok| {
+            got_sampled.push(tok);
+            true
+        })?;
+        assert_eq!(got_sampled.len(), 10);
+
+        // Exact-hit sampled retry with same seed must produce identical token 0!
+        let hit_se = eng.restore_prefix_or_reset(&gpu, &full_s, false)?;
+        assert_eq!(hit_se, full_s.len());
+        let mut retry_s = Vec::new();
+        eng.generate_stream_spec(&gpu, Some(&t.sc), &full_s[hit_se..], 1, 7, Some((&cfg, 42)), None, &[], &mut |tok| {
+            retry_s.push(tok);
+            true
+        })?;
+        assert_eq!(retry_s[0], got_sampled[0], "tail_len={tail_len}: sampled exact-hit token 0 mismatch");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn qwen4_deferred_prompt_end_does_not_drop_gen_end() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let gpu = match Gpu::new() {
+        Ok(g) if g.subgroup.2 >= 32 => g,
+        _ => return Ok(()),
+    };
+    let t = lanes_toy::toy();
+    let toy_tokens = |n: u32, mul: u32, add: u32| -> Vec<u32> {
+        (0..n).map(|i| 3 + ((i * mul + add) % (lanes_toy::VOCAB as u32 - 3))).collect()
+    };
+
+    unsafe { std::env::set_var("QWEN4_ANCHORS_PER_SLOT", "3") };
+    let eng_res = Qwen4Gpu::new_with_slots(&t.target, &t.cfg, &t.sc, &gpu, 16384, 2, None, false, None, 2);
+    unsafe { std::env::remove_var("QWEN4_ANCHORS_PER_SLOT") };
+    let mut eng = eng_res?;
+    eng.set_prefill_chunk_cap(Some(4096));
+
+    let other = toy_tokens(128, 11, 5);
+    let long2 = toy_tokens(9000, 17, 3);
+    let changed_end = [long2[..long2.len() - 11].to_vec(), vec![5; 20]].concat();
+    let followup1 = [long2.clone(), toy_tokens(40, 29, 2)].concat();
+
+    let pred = [4u32, 5, 6];
+    for p in [&other, &long2] {
+        let hit = eng.restore_prefix_or_reset(&gpu, p, false)?;
+        eng.generate_stream_spec(&gpu, Some(&t.sc), &p[hit..], 4, 0, None, Some(&pred), &[], &mut |_| true)?;
+    }
+    assert_eq!(eng.reusable_prefix_len(&changed_end), 8968, "long2 must save SPARE anchor at 8968");
+
+    // Follow-up turn extending `long2` by 40 tokens, generating a 60-token reply (59 tokens in GenEnd >= 40).
+    let hit1 = eng.restore_prefix_or_reset(&gpu, &followup1, false)?;
+    assert_eq!(hit1, long2.len(), "followup1 must resume from long2 PromptEnd");
+    let mut reply1 = Vec::new();
+    eng.generate_stream_spec(
+        &gpu,
+        Some(&t.sc),
+        &followup1[hit1..],
+        60,
+        0,
+        None,
+        Some(&pred),
+        &[],
+        &mut |tok| {
+            reply1.push(tok);
+            true
+        },
+    )?;
+    assert_eq!(reply1.len(), 60, "expected 60 generated tokens");
+    assert_eq!(eng.reusable_prefix_len(&changed_end), 8968, "SPARE anchor at 8968 must survive follow-up turn");
+
+    let mut turn3 = followup1.clone();
+    turn3.extend_from_slice(&reply1[..reply1.len() - 1]);
+    turn3.extend_from_slice(&toy_tokens(20, 37, 7));
+    let expected_gen_end = followup1.len() + reply1.len() - 1;
+    let got_reuse = eng.reusable_prefix_len(&turn3);
+    assert_eq!(
+        got_reuse, expected_gen_end,
+        "Turn 3 must reuse followup1's GenEnd ({expected_gen_end}), got {got_reuse}"
+    );
     Ok(())
 }

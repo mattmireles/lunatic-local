@@ -300,8 +300,15 @@ fn main() {
         validate_vulkan_glsl_defines("pee_attn_d128", &src, &[]);
         validate_vulkan_glsl_defines("pee_attn_d128_wmma", &src, &[("RDNA3_WMMA", Some("1"))]);
     }
-    // Native Metal ASR shaders built separately from OWNED.
+    // Native Metal shaders built separately from OWNED, without a Vulkan counterpart in this list.
     for mshader in [
+        "qwen4_verify_nax",
+        "qwen4_lm_head_nax",
+        "qwen4_gdn_nax",
+        "qwen4_qsa_nax",
+        "qwen4_prefill_nax",
+        "qwen4_prefill_int8_nax",
+        "qwen4_pf_ops_nax",
         "cohere_asr_ops",
         "nemotron_asr_ops",
         "whisper_ops",

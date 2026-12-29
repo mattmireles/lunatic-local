@@ -235,7 +235,7 @@ impl SrvCtx {
                 eng.model_name.clone(),
                 eng.max_model_len,
                 eng.trained_ctx_len(),
-                eng.num_slots().max(1),
+                eng.num_slots().max(eng.lanes()).max(1),
                 eng.model_dialect(),
                 eng.supports_vision(),
                 eng.is_decision_only(),
@@ -2319,6 +2319,8 @@ fn enqueue_prepared(
         tx,
         agent: REQUEST_AGENT.try_with(|a| a.clone()).unwrap_or_else(|_| "-".into()),
         slice: None,
+        alone: false,
+        short_yielded: false,
         park: None,
         num_loops,
     });
@@ -2351,7 +2353,7 @@ fn enqueue_prepared(
             }));
             if outcome.is_err() {
                 ctx_w.worker_panicked.store(true, Ordering::Release);
-                ctx_w.queue.lock().unwrap_or_else(|p| p.into_inner()).clear();
+                crate::drop_queue(&ctx_w.queue);
                 eprintln!("lunatic: generation worker panicked; marking server unhealthy so /health fails");
             }
         });

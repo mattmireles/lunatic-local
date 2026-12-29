@@ -27,6 +27,7 @@ typedef struct {
     uint32_t has_bfloat;         // 1 on Apple8+ (M2+)
     uint32_t max_threads_per_tg; // 1024 on Apple Silicon
     uint32_t max_tg_mem_bytes;   // 32768 on Apple Silicon
+    uint32_t msl_version;        // shading language shaders compile with, as __METAL_VERSION__ (400, 310); 0 = OS default
     uint64_t recommended_ws;     // recommendedMaxWorkingSetSize
     uint64_t total_ram;          // hw.memsize
     uint64_t max_buf_len;        // maxBufferLength
@@ -152,6 +153,46 @@ int lmtl_submit_recorded_triple(
     LmtlRecorded* rec_a,
     LmtlRecorded* rec_b,
     LmtlRecorded* rec_c,
+    double* out_secs,
+    char* err_out,
+    size_t err_cap
+);
+// Steps `[first, first + count)` of a recording; `barrier`: the first waits for the runs before it.
+typedef struct {
+    LmtlRecorded* rec;
+    uint32_t first;
+    uint32_t count;
+    uint32_t barrier;
+} LmtlRun;
+uint32_t lmtl_recorded_steps(LmtlRecorded* rec);
+// Encode the runs in order into one command buffer. With `out_ticket` it returns at once, for `lmtl_wait_cmd`.
+int lmtl_submit_runs(
+    LmtlDevice* dev,
+    const LmtlRun* runs,
+    size_t n_runs,
+    double* out_secs,
+    uint64_t* out_ticket,
+    char* err_out,
+    size_t err_cap
+);
+// Submit `pre_runs`, queue a shared-event wait (`*out_gate_val`), and submit `post_runs` back-to-back on the
+// GPU queue without draining between them. Caller MUST call `lmtl_submit_runs_gated_finish` even on error
+// so `post_runs` never stalls and concurrent submitters resume cleanly.
+int lmtl_submit_runs_gated_start(
+    LmtlDevice* dev,
+    const LmtlRun* pre_runs,
+    size_t n_pre,
+    const LmtlRun* post_runs,
+    size_t n_post,
+    uint64_t* out_gate_val,
+    uint64_t* out_ticket,
+    char* err_out,
+    size_t err_cap
+);
+int lmtl_submit_runs_gated_finish(
+    LmtlDevice* dev,
+    uint64_t gate_val,
+    uint64_t ticket,
     double* out_secs,
     char* err_out,
     size_t err_cap

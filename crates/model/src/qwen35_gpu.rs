@@ -612,7 +612,7 @@ impl DenseW {
                 let use_mma = cfg!(target_os = "macos")
                     && self.rows >= 1024
                     && self.k >= 1024
-                    && (m == 8 || (m == 4 && gpu.has_nax()));
+                    && m == 8;
                 if use_mma {
                     let p = pipe_q8_m_mma(gpu, m, &keep[self.ci], &keep[self.pi], &keep[q8], &keep[sa], &keep[out])?;
                     let pc = PcQ8 { n_rows: self.rows, n_blocks: self.k / 32, mode: 0 };
@@ -641,7 +641,7 @@ impl DenseW {
                     && q8 != i_dummy
                     && sa != i_dummy
                 {
-                    let bm_mm = if gpu.has_nax() && self.rows >= 2048 { 64u32 } else { 32u32 };
+                    let bm_mm = kernels::qwen4::mm8_tile_rows(gpu, self.rows);
                     let p = pipe_q4_mm_q8(
                         gpu,
                         canonical_mm_fmt(self.canon),
@@ -3183,12 +3183,8 @@ impl Qwen35Gpu {
         );
         let draft = Gguf::open(path)?;
         let cfg = crate::dflash_gpu::DFlashConfig::from_gguf(&draft)?;
-        let cache = path.with_extension("qsc");
         let req_align: u64 = if cfg!(target_os = "macos") { 16384 } else { 4096 };
-        if Sidecar::open(&cache).map_or(true, |s| s.needs_rebuild(&draft) || s.header().align < req_align) {
-            sidecar::build(&draft, &cache, req_align)?;
-        }
-        let dsc = Sidecar::open(&cache)?;
+        let dsc = crate::weight_image::open(&draft, gpu, req_align, sc.working_set())?;
         let pf = self.prefill.as_mut().context("DFlash requires batched prefill")?;
         let cap = pf.chunk_cap();
         let taps = pf.init_taps(gpu, &cfg.target_layers)?;

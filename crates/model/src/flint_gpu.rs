@@ -599,13 +599,7 @@ impl FlintGpu {
                 bail!("Flint dense override needs its own GGUF and sidecar path");
             }
             let align = if cfg!(target_os = "macos") { 16384 } else { 4096 };
-            let alt_sc = match Sidecar::open(&cache) {
-                Ok(s) if !s.needs_rebuild(&alt) && s.header().align >= align => s,
-                _ => {
-                    sidecar::build(&alt, &cache, align)?;
-                    Sidecar::open(&cache)?
-                }
-            };
+            let alt_sc = crate::weight_image::open(&alt, gpu, align, sc.working_set())?;
             Some((alt, alt_sc))
         } else {
             None

@@ -191,7 +191,20 @@ fn parse_moe_exp_tensor(name: &str) -> Option<(u32, &'static str)> {
     }
 }
 
-pub fn build(g: &Gguf, out: &Path, align: u64) -> Result<SidecarHeader> {
+/// Where every byte of a v1 image goes, decided before any weight is read.
+pub(crate) struct TwoStreamLayout {
+    pub header: SidecarHeader,
+    pub total: u64,
+    /// `F8_E4M3` tensors are converted rather than copied; this holds their folded `.scale`.
+    pub f8_scales: HashMap<String, f32>,
+}
+
+/// Bytes a v1 image of `g` takes, on disk or in memory.
+pub fn image_bytes(g: &Gguf, align: u64) -> Result<u64> {
+    Ok(two_stream_layout(g, align)?.total)
+}
+
+pub(crate) fn two_stream_layout(g: &Gguf, align: u64) -> Result<TwoStreamLayout> {
     // 1. entries, in model order, with group boundaries marked
     let mut entries: Vec<Entry> = Vec::with_capacity(g.tensors.len());
     let mut last_key: Option<String> = None;
@@ -293,7 +306,24 @@ pub fn build(g: &Gguf, out: &Path, align: u64) -> Result<SidecarHeader> {
         + (meta.mtime_nsec() as u128).clamp(0, 999_999_999);
     hdr.src_inode = meta.ino();
     hdr.hparams_fp = g.meta.hparams_fingerprint();
-    hdr.tensors = entries.clone();
+    hdr.tensors = entries;
+    Ok(TwoStreamLayout { header: hdr, total, f8_scales })
+}
+
+/// Convert one `F8_E4M3` entry into its `(codes, params)` streams.
+pub(crate) fn f8e4m3_entry_streams(g: &Gguf, e: &Entry, scale: f32) -> Result<(Vec<u8>, Vec<u8>)> {
+    let cols = e.dims.first().copied().unwrap_or(0) as usize;
+    let rows = (e.dims.iter().product::<u64>() as usize) / cols.max(1);
+    let (cbuf, pbuf) = convert_f8e4m3_streams(g, &e.name, e.canonical, cols, rows, scale)
+        .map_err(|err| anyhow!("{}: {err}", e.name))?;
+    if cbuf.len() != e.codes_len as usize || pbuf.len() != e.params_len as usize {
+        bail!("{}: F8_E4M3 conversion size mismatch", e.name);
+    }
+    Ok((cbuf, pbuf))
+}
+
+pub fn build(g: &Gguf, out: &Path, align: u64) -> Result<SidecarHeader> {
+    let TwoStreamLayout { header: mut hdr, total, f8_scales } = two_stream_layout(g, align)?;
 
     // 4. write: reserve the whole file, header at 0, regions at their offsets
     let tmp = out.with_extension("qsc.tmp");
@@ -304,14 +334,7 @@ pub fn build(g: &Gguf, out: &Path, align: u64) -> Result<SidecarHeader> {
         f.write_all_at(&hb, 0)?;
         for e in &hdr.tensors {
             let (cbuf, pbuf) = if let Some(&scale) = f8_scales.get(&e.name) {
-                let cols = e.dims.first().copied().unwrap_or(0) as usize;
-                let rows = (e.dims.iter().product::<u64>() as usize) / cols.max(1);
-                let (cbuf, pbuf) = convert_f8e4m3_streams(g, &e.name, e.canonical, cols, rows, scale)
-                    .map_err(|err| anyhow!("{}: {err}", e.name))?;
-                if cbuf.len() != e.codes_len as usize || pbuf.len() != e.params_len as usize {
-                    bail!("{}: F8_E4M3 conversion size mismatch", e.name);
-                }
-                (cbuf, pbuf)
+                f8e4m3_entry_streams(g, e, scale)?
             } else {
                 let src = g.tensor_bytes(&e.name)?;
                 split_tensor_streams(src, e.canonical, e.codes_len as usize, e.params_len as usize)

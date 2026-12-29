@@ -439,12 +439,96 @@ fn run_cuda(
     Ok(())
 }
 
+/// `--lanes N [--gen TOKENS] [--runs R] [--temp T]`: decode N different prompts together and one after the other, by
+/// turns. Prints both rates and where the rounds of the former spend their time.
+#[cfg(all(feature = "vulkan", target_os = "macos"))]
+#[allow(clippy::too_many_arguments)]
+fn time_lanes(
+    q4: &mut model::qwen4_gpu::Qwen4Gpu, gpu: &vk::Gpu, sc: &sidecar::Sidecar, tok: &tokenizer::Tokenizer, lanes: usize, n_gen: usize, runs: usize, temp: f32,
+) -> Result<()> {
+    use model::qwen4_gpu::lanes::{Admission, LaneRequest};
+    const TASKS: [&str; 4] = [
+        "Write a Python class for an LRU cache with O(1) get and put, type hints and a small test.",
+        "Explain step by step how a B-tree splits a full node on insertion, then show it in C.",
+        "Write a Rust function that parses an ISO 8601 date without any crates, and explain its error cases.",
+        "Compare optimistic and pessimistic locking in SQL databases and give an example query for each.",
+    ];
+    let bytes = || gpu.allocated.load(std::sync::atomic::Ordering::Relaxed) as f64 / (1u64 << 20) as f64;
+    q4.enable_auto_history_banks(gpu, 6)?;
+    anyhow::ensure!(q4.max_lanes() >= 2, "this Mac or model has no lanes");
+    let before = bytes();
+    let t0 = std::time::Instant::now();
+    q4.lanes_prepare(gpu)?;
+    println!("{} lanes: {:.0} MiB of state, set up in {:.0} ms", q4.max_lanes(), bytes() - before, t0.elapsed().as_secs_f64() * 1e3);
+    let prompts = (0..lanes.min(q4.max_lanes()))
+        .map(|i| tok.encode(&format!("<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n<think>\n", TASKS[i % TASKS.len()])))
+        .collect::<Result<Vec<_>, _>>()?;
+    let cfg = model::sample::SampleCfg { temp, top_k: 40, top_p: 1.0, min_p: 0.0 };
+    let eos = |t: u32| t == 248046 || t == 248044;
+    for run in 0..runs {
+        let sample = (temp > 0.0).then_some((&cfg, 7 + run as u64));
+        // Decoding only, from the last first token on.
+        q4.reset_state(gpu)?;
+        let mut texts = vec![Vec::new(); prompts.len()];
+        for (i, prompt) in prompts.iter().enumerate() {
+            let req = LaneRequest { prompt, max_new: n_gen, n_draft: 7, sample, prediction: None, shadow_views: &[] };
+            let a = q4.lane_admit(gpu, Some(sc), &req, &mut |_| Ok(true))?;
+            anyhow::ensure!(a.outcome == Admission::Lane(i), "lane {i}: {:?}", a.outcome);
+            texts[i].extend(a.first);
+        }
+        let (t0, was) = (std::time::Instant::now(), q4.lane_totals());
+        while q4.running_lanes() == prompts.len() {
+            q4.lanes_round(gpu, Some(sc), &mut |lane, t| {
+                texts[lane].push(t);
+                !eos(t)
+            })?;
+        }
+        let secs = t0.elapsed().as_secs_f64();
+        let now = q4.lane_totals();
+        for i in 0..prompts.len() {
+            q4.lane_end(gpu, i)?;
+        }
+        let n = (now.rounds - was.rounds) as f64;
+        let (tokens, rows) = ((now.tokens - was.tokens) as f64, (now.rows - was.rows) as f64);
+        let ms = |a: f64, b: f64| 1e3 * (a - b) / n;
+        let (round, draft, pass) = (ms(now.round_secs, was.round_secs), ms(now.draft_secs, was.draft_secs), ms(now.pass_secs, was.pass_secs));
+        println!(
+            "[lanes] {:.1} tok/s | {n} rounds of {round:.2} ms: draft {draft:.2} (GPU {:.2}), pass {pass:.2} (GPU {:.2}), other {:.2} | {:.2} rows, {:.2} tokens a round",
+            tokens / secs, ms(now.draft_gpu_secs, was.draft_gpu_secs), ms(now.pass_gpu_secs, was.pass_gpu_secs), round - draft - pass, rows / n, tokens / n
+        );
+        if run == 0 {
+            for t in &texts {
+                println!("  {:?}", tok.decode(t).unwrap_or_default().chars().take(160).collect::<String>());
+            }
+        }
+
+        let (mut secs, mut tokens) = (0.0, 0);
+        for (prompt, text) in prompts.iter().zip(&texts) {
+            q4.reset_state(gpu)?;
+            let mut first = None;
+            q4.generate_stream_spec(gpu, Some(sc), prompt, text.len(), 7, sample, None, &[], &mut |t| {
+                first.get_or_insert_with(std::time::Instant::now);
+                tokens += 1;
+                !eos(t)
+            })?;
+            secs += first.map_or(0.0, |t: std::time::Instant| t.elapsed().as_secs_f64());
+            tokens -= 1;
+        }
+        println!("[alone] {:.1} tok/s", tokens as f64 / secs);
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag_str = |name: &str| -> Option<String> {
         args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
     };
     let flag_u64 = |name: &str, default: u64| -> u64 {
+        flag_str(name).and_then(|v| v.parse().ok()).unwrap_or(default)
+    };
+    #[cfg(target_os = "macos")]
+    let flag_f32 = |name: &str, default: f32| -> f32 {
         flag_str(name).and_then(|v| v.parse().ok()).unwrap_or(default)
     };
     let has = |name: &str| args.iter().any(|a| a == name);
@@ -544,7 +628,6 @@ fn main() -> Result<()> {
             unsafe { std::env::set_var("LUNATIC_MOE_CACHE_BIAS", cb) };
         }
         let _ = (pp_size, tp_size, devices_spec);
-        let t0 = Instant::now();
         let g = gguf::Gguf::open(&model_path)?;
         let gpu = vk::Gpu::new()?;
         let slots = std::env::var("LUNATIC_SLOTS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
@@ -564,23 +647,20 @@ fn main() -> Result<()> {
             model::moe_stream::open_or_build_moe_sidecar(&g, 16_384, gpu.device_local_heap_bytes())?
         } else {
             let align = if cfg!(target_os = "macos") { 16_384 } else { 4096 };
-            let sc_path = model_path.with_extension("qsc");
-            let stale = match sidecar::Sidecar::open(&sc_path) {
-                Ok(s) => s.needs_rebuild(&g) || s.header().align < align,
-                Err(_) => true,
-            };
-            if stale {
-                println!("building sidecar {} ...", sc_path.display());
-                let h = sidecar::build(&g, &sc_path, align)?;
-                println!("sidecar built: {} tensors in {:.1}s", h.tensors.len(), t0.elapsed().as_secs_f64());
-            }
-            sidecar::Sidecar::open(&sc_path)?
+            model::weight_image::open(&g, &gpu, align, (ctx as u64) * 16_384)?
         };
         let cfg = model::qwen4::Qwen4Config::from_gguf(&g)?;
         let tok = tokenizer::Tokenizer::from_gguf(&g)?;
         let load_mtp = n_draft > 0 || draft_path.is_some();
         let batch_m = if load_mtp { (n_draft + 1).max(8) } else { 1 };
         let t_load = Instant::now();
+        #[cfg(target_os = "macos")]
+        let lanes = flag_u64("--lanes", 0) as usize;
+        #[cfg(target_os = "macos")]
+        let mut q4 = model::qwen4_gpu::Qwen4Gpu::new_with_lanes(
+            &g, &cfg, &sc, &gpu, ctx, batch_m, ple_path.as_deref(), load_mtp, draft_path.as_deref(), slots, lanes,
+        )?;
+        #[cfg(not(target_os = "macos"))]
         let mut q4 = model::qwen4_gpu::Qwen4Gpu::new_planned(
             &g,
             &cfg,
@@ -602,13 +682,31 @@ fn main() -> Result<()> {
             q4.dflash2.as_ref().map(|d| d.cfg.n_layer).unwrap_or(0),
             q4.num_steps(),
             q4.ctx,
-            if q4.kv_q8 { "q8_0" } else { "f16" },
+            q4.kv_fmt.label(),
             if q4.gdn_f16 { "f16" } else { "f32" },
             q4.replay_ssm,
             q4.batch_m,
             gpu_gib,
             t_load.elapsed().as_secs_f64()
         );
+
+        #[cfg(target_os = "macos")]
+        if lanes > 0 {
+            if do_profile {
+                q4.enable_auto_history_banks(&gpu, 6)?;
+                const TASKS: [&str; 4] = [
+                    "Write a Python class for an LRU cache with O(1) get and put, type hints and a small test.",
+                    "Explain step by step how a B-tree splits a full node on insertion, then show it in C.",
+                    "Write a Rust function that parses an ISO 8601 date without any crates, and explain its error cases.",
+                    "Compare optimistic and pessimistic locking in SQL databases and give an example query for each.",
+                ];
+                let prompts = (0..lanes.min(q4.max_lanes()))
+                    .map(|i| tok.encode(&format!("<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n<think>\n", TASKS[i % TASKS.len()])))
+                    .collect::<Result<Vec<_>, _>>()?;
+                return q4.profile_lanes_pass(&gpu, Some(&sc), &prompts, 12, flag_f32("--temp", 1.0));
+            }
+            return time_lanes(&mut q4, &gpu, &sc, &tok, lanes, n_gen, flag_u64("--runs", 3) as usize, flag_f32("--temp", 0.0));
+        }
 
         if long_test > 0 {
             let filler_src = std::fs::read_to_string("README.md")
@@ -679,14 +777,31 @@ fn main() -> Result<()> {
                 let ext = ids.clone();
                 ids.extend_from_slice(&ext);
             }
-            ids.truncate(n);
             if do_profile_pp {
+                // `--pos 0,16384,32768` profiles several positions in one load, `--only gdn,moe` only those
+                // categories, and `--fill` prefills real tokens up to the last position first: without it the
+                // history is empty there, and sparse attention picks unrealistic blocks.
+                let list = |name: &str| flag_str(name).unwrap_or_default();
+                let positions = list("--pos").split(',').filter(|s| !s.is_empty()).map(|s| s.parse::<usize>())
+                    .collect::<std::result::Result<Vec<_>, _>>().map_err(|e| anyhow::anyhow!("--pos: {e}"))?;
+                let positions = if positions.is_empty() { vec![0] } else { positions };
+                let only = list("--only");
+                let only: Vec<&str> = only.split(',').filter(|s| !s.is_empty()).collect();
+                let last = positions.iter().max().unwrap() + n;
+                anyhow::ensure!(last < ctx as usize, "--pos + --pp must stay below --ctx {ctx}");
+                let fill = if has("--fill") { last } else { n };
+                let ids: Vec<u32> = ids.iter().copied().cycle().take(fill).collect();
                 q4.reset_state(&gpu)?;
+                let t_fill = Instant::now();
                 let _ = q4.prefill_fast(&gpu, &ids, false)?;
+                println!("prefilled {fill} tokens in {:.2} s", t_fill.elapsed().as_secs_f64());
                 q4.reset_state(&gpu)?;
-                q4.profile_prefill_at(&gpu, prof_pos as usize, n)?;
+                for &pos in &positions {
+                    q4.profile_prefill_only(&gpu, pos, n, &only)?;
+                }
                 return Ok(());
             }
+            ids.truncate(n);
             q4.reset_state(&gpu)?;
             let _ = q4.prefill_fast(&gpu, &ids, false)?;
             let mut wall_s = 0.0;

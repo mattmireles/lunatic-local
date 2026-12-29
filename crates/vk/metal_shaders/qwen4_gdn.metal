@@ -10,8 +10,12 @@ using namespace metal;
 #ifndef SPEC_0
 #define SPEC_0 1u
 #endif
+#ifndef SPEC_1
+#define SPEC_1 0u
+#endif
 
-constexpr constant uint BATCH_M = SPEC_0;
+constexpr constant uint BATCH_M    = SPEC_0;
+constexpr constant bool STATE_ONLY = (SPEC_1 != 0u);
 
 struct Pc {
     uint block;       // GDN block index 0..n_gdn
@@ -55,17 +59,63 @@ kernel void main0(
     uint rmode         = fr[6];
     bool ro_verify     = (rmode & 0x20000000u) != 0u;
     bool replay_commit = (rmode & 0x40000000u) != 0u;
-    bool state_only    = (rmode & 0x10000000u) != 0u;
-    bool tree_ro       = ro_verify && ((rmode & 0x08000000u) != 0u);
-    uint tree_parents  = tree_ro ? fr[8] : 0u;
+    bool state_only    = STATE_ONLY || ((rmode & 0x10000000u) != 0u);
     uint m_lim         = ((rmode & 0xFFu) > 0u) ? min(BATCH_M, rmode & 0xFFu) : BATCH_M;
-    uint tid           = sg_id * 32u + lane;
-    threadgroup half4 sh_st[(BATCH_M > 1u) ? (8u * 128u) : 1u];
+    uint j_start       = chunk * 32u + sg_id * 8u;
+    uint v_head_off    = 2u * key_dim + h * s;
+    uint src_slot      = fr[1];
+    uint n_slots       = max(fr[2], 1u);
 
-    uint j_start    = chunk * 32u + sg_id * 8u;
-    uint v_head_off = 2u * key_dim + h * s;
-    uint src_slot   = fr[1];
-    uint n_slots    = max(fr[2], 1u);
+#if SPEC_1 != 0
+    // Lean state-only commit specialization (ReplaySSM): 0 bytes sh_st, 0 q_m/o_m registers,
+    // L1-cached k/v/d/b reads -> ~20 regs/thread and full occupancy even at BATCH_M = 16!
+    if (ro_verify) { return; }
+    threadgroup float4 sh_k[BATCH_M][32];
+    threadgroup float  sh_d[BATCH_M];
+    threadgroup float  sh_b[BATCH_M];
+    for (uint m = sg_id; m < m_lim; m += 4u) {
+        sh_k[m][lane] = qkv4[m * cd4 + kb + lane];
+        if (lane == 0u) {
+            sh_d[m] = exp(gb[(2u * m) * pc.n_v_heads + h]);
+            sh_b[m] = gb[(2u * m + 1u) * pc.n_v_heads + h];
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    for (uint r = 0u; r < 8u; ++r) {
+        uint j = j_start + r;
+        uint r_off4 = head_base4 + j * s4 + lane;
+        uint src_idx = src_slot * snap_stride4 + r_off4;
+        float4 st = st_f16 ? float4(st_h4[src_idx]) : st4[src_idx];
+        for (uint m = 0u; m < m_lim; ++m) {
+            float4 km = sh_k[m][lane];
+            st *= sh_d[m];
+            float dk = simd_sum(dot(st, km));
+            float vm = qkv[m * pc.conv_dim + v_head_off + j];
+            float dl = (vm - dk) * sh_b[m];
+            st = fma(km, dl, st);
+            if (!replay_commit) {
+                uint dst_slot = (BATCH_M == 1u) ? src_slot : ((src_slot + m + 1u) % n_slots);
+                uint dst_idx = dst_slot * snap_stride4 + r_off4;
+                if (st_f16) st_h4[dst_idx] = half4(clamp(st, -65504.0f, 65504.0f));
+                else        st4[dst_idx]   = st;
+            }
+            if (st_f16) {
+                st = float4(half4(clamp(st, -65504.0f, 65504.0f)));
+            }
+        }
+        if (replay_commit) {
+            if (st_f16) st_h4[src_idx] = half4(clamp(st, -65504.0f, 65504.0f));
+            else        st4[src_idx]   = st;
+        }
+    }
+    return;
+#else
+    bool tree_ro       = ro_verify && ((rmode & 0x08000000u) != 0u);
+    uint tree_parents0 = tree_ro ? fr[8] : 0u;
+    uint tree_parents1 = (tree_ro && BATCH_M > 8u) ? fr[13] : 0u;
+    uint tid           = sg_id * 32u + lane;
+    threadgroup half4 sh_st[(BATCH_M > 1u) ? (BATCH_M * 128u) : 1u];
 
     float4 q_m[BATCH_M];
     float4 k_m[BATCH_M];
@@ -99,45 +149,45 @@ kernel void main0(
         float4 st = st_f16 ? float4(st_h4[src_idx]) : st4[src_idx];
 
         if (BATCH_M > 1u && tree_ro) {
-            for (uint m = 0u; m < BATCH_M; ++m) {
-                if (m < m_lim) {
-                    float4 cur = (m == 0u)
-                        ? st
-                        : float4(sh_st[((tree_parents >> (m * 4u)) & 7u) * 128u + tid]);
-                    cur *= d_m[m];
-                    float dk = simd_sum(dot(cur, k_m[m]));
-                    float dl = (simd_shuffle(v_m[m], ushort(r)) - dk) * b_m[m];
-                    cur = fma(k_m[m], dl, cur);
-                    if (!state_only) {
-                        float dq = simd_sum(dot(cur, q_m[m])) * scale;
-                        if (lane == r) o_m[m] = dq;
-                    }
-                    sh_st[m * 128u + tid] = half4(clamp(cur, -65504.0f, 65504.0f));
+            for (uint m = 0u; m < m_lim; ++m) {
+                uint par = (BATCH_M <= 8u)
+                    ? ((tree_parents0 >> (m * 4u)) & 7u)
+                    : (((m < 8u ? tree_parents0 : tree_parents1) >> ((m & 7u) * 4u)) & 15u);
+                float4 cur = (m == 0u)
+                    ? st
+                    : float4(sh_st[par * 128u + tid]);
+                cur *= d_m[m];
+                float dk = simd_sum(dot(cur, k_m[m]));
+                float dl = (simd_shuffle(v_m[m], ushort(r)) - dk) * b_m[m];
+                cur = fma(k_m[m], dl, cur);
+                if (!state_only) {
+                    float dq = simd_sum(dot(cur, q_m[m])) * scale;
+                    if (lane == r) o_m[m] = dq;
                 }
+                sh_st[m * 128u + tid] = half4(clamp(cur, -65504.0f, 65504.0f));
             }
             continue;
         }
 
         #pragma unroll
         for (uint m = 0u; m < BATCH_M; ++m) {
-            if (m < m_lim) {
-                st *= d_m[m];
-                float dk = simd_sum(dot(st, k_m[m]));
-                float dl = (simd_shuffle(v_m[m], ushort(r)) - dk) * b_m[m];
-                st = fma(k_m[m], dl, st);
-                if (!ro_verify && !replay_commit) {
-                    uint dst_slot = (BATCH_M == 1u) ? src_slot : ((src_slot + m + 1u) % n_slots);
-                    uint dst_idx = dst_slot * snap_stride4 + r_off4;
-                    if (st_f16) st_h4[dst_idx] = half4(clamp(st, -65504.0f, 65504.0f));
-                    else        st4[dst_idx]   = st;
-                }
-                if (!state_only) {
-                    float dq = simd_sum(dot(st, q_m[m])) * scale;
-                    if (lane == r) o_m[m] = dq;
-                }
-                if (st_f16) {
-                    st = float4(half4(clamp(st, -65504.0f, 65504.0f)));
-                }
+            if (m >= m_lim) { break; }
+            st *= d_m[m];
+            float dk = simd_sum(dot(st, k_m[m]));
+            float dl = (simd_shuffle(v_m[m], ushort(r)) - dk) * b_m[m];
+            st = fma(k_m[m], dl, st);
+            if (!ro_verify && !replay_commit) {
+                uint dst_slot = (BATCH_M == 1u) ? src_slot : ((src_slot + m + 1u) % n_slots);
+                uint dst_idx = dst_slot * snap_stride4 + r_off4;
+                if (st_f16) st_h4[dst_idx] = half4(clamp(st, -65504.0f, 65504.0f));
+                else        st4[dst_idx]   = st;
+            }
+            if (!state_only) {
+                float dq = simd_sum(dot(st, q_m[m])) * scale;
+                if (lane == r) o_m[m] = dq;
+            }
+            if (st_f16) {
+                st = float4(half4(clamp(st, -65504.0f, 65504.0f)));
             }
         }
 
@@ -151,7 +201,9 @@ kernel void main0(
         uint ob = h * s + j_start + lane;
         #pragma unroll
         for (uint m = 0u; m < BATCH_M; ++m) {
-            if (m < m_lim) outv[m * val_dim + ob] = o_m[m];
+            if (m >= m_lim) { break; }
+            outv[m * val_dim + ob] = o_m[m];
         }
     }
+#endif
 }

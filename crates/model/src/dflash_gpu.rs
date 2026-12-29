@@ -458,8 +458,8 @@ impl DFlashGpu {
          -> Result<MmPipes> {
             let bm_16 = if cfg!(target_os = "macos") { 32 } else { 64 };
             // Apple7..9 (M1-M4): `32x8` (`BK=64`) hits the 4-WG/core software-pipelined kernel;
-            // Apple10+  (M5+):   `64x8` (`SUB_M=16`) on `rows >= 2048` unlocks hardware NAX `matmul2d`!
-            let bm_8 = if cfg!(target_os = "macos") && (!gpu.has_nax() || rows < 2048) { 32 } else { 64 };
+            // Apple10+  (M5+):   `64x8` (`SUB_M=16`, hardware NAX `matmul2d`) once the rows fill the GPU.
+            let bm_8 = if cfg!(target_os = "macos") { kernels::qwen4::mm8_tile_rows(gpu, rows) } else { 64 };
             let p16 = push_pipe(
                 pipes,
                 pipe_q4_mm_acc(

@@ -169,13 +169,16 @@ fn verify_case(
         } else {
             // Sequential eval_logits uses M=1 GEMV for < 8 tokens while batch uses Qwen4Prefill FP16 CoopMat;
             // exact segmented isolation for len < 8 is proven by order_invariance_all_diff == 0.0 above.
+            // Over 60 random short suffixes on each of 3 M5 builds the two kernels differed by 0.2 logits in the median
+            // and 1.13 (probability 0.22) at worst. At 1.5 a correct build fails this test about 1 time in 100, at 0.6
+            // about 1 in 3. A faulty M5 verify kernel moved the top 20 by 2.9 logits on average.
             assert!(
-                max_top < 0.6,
-                "{name}_q{qi} (len={len}): top-20 logit diff {max_top} >= 0.6"
+                max_top < 1.5,
+                "{name}_q{qi} (len={len}): top-20 logit diff {max_top} >= 1.5"
             );
             assert!(
-                max_p < 0.05,
-                "{name}_q{qi} (len={len}): top-20 prob diff {max_p} >= 0.05"
+                max_p < 0.3,
+                "{name}_q{qi} (len={len}): top-20 prob diff {max_p} >= 0.3"
             );
         }
     }

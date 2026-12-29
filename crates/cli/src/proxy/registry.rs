@@ -304,6 +304,12 @@ impl Registry {
             speaker_groups.insert(gid.clone(), (spk.path.clone(), info, selected));
         }
 
+        #[cfg(target_os = "macos")]
+        let (weights, ram, env) = (
+            config.models.iter().map(|(id, m)| (id.as_str(), resident_bytes(m))).collect::<BTreeMap<_, _>>(),
+            crate::probe::sysctl_u64("hw.memsize").unwrap_or(u64::MAX),
+            std::env::var(sidecar::SidecarMode::ENV).ok(),
+        );
         let created = unix_now();
         let mut entries = BTreeMap::new();
         let mut kv_warnings = Vec::new();
@@ -327,6 +333,10 @@ impl Registry {
                 kv_warnings.push(format!("models.{id}.kv_cache: ignored for audio models"));
             } else if text && config.kv_cache_dir.is_some() && !has_kv_snapshot_arg(model) {
                 argv.extend(["--kv-snapshot".to_string(), "off".to_string()]);
+            }
+            #[cfg(target_os = "macos")]
+            if ctx.is_some() && wants_sidecar_file(&config, id, &weights, ram, env.as_deref()) {
+                argv.extend(["--sidecar".to_string(), "file".to_string()]);
             }
             let mut diar_cap = None;
             let mut voice_cap = None;
@@ -728,6 +738,42 @@ fn has_kv_snapshot_arg(model: &Model) -> bool {
     model.args.windows(2).any(|w| w[0] == "--kv-snapshot")
 }
 
+/// GGUF weights `model` and its explicit drafter keep resident. PLE tables stay memory-mapped, so not those.
+#[cfg(any(test, target_os = "macos"))]
+fn resident_bytes(model: &Model) -> u64 {
+    let draft = arg_value(&model.args, "--draft").filter(|_| !model.args.iter().any(|a| a == "--no-draft"));
+    std::iter::once(model.path.clone())
+        .chain(gguf::sibling_split_shards(&model.path))
+        .chain(draft.map(PathBuf::from))
+        .filter_map(|p| gguf::Gguf::open_header_only(&p).ok())
+        .flat_map(|(_, tensors, _)| tensors)
+        .filter(|t| !t.name.starts_with("per_layer_token_embd."))
+        .map(|t| t.nbytes)
+        .sum()
+}
+
+/// Whether to give model `id` `--sidecar file` on macOS. Each child sizes itself against the whole Mac,
+/// so when `id` and the models that can be resident beside it do not fit in `ram` together, their
+/// weights must be pages macOS can drop. A model that is always alone is left to its own check.
+#[cfg(any(test, target_os = "macos"))]
+fn wants_sidecar_file(config: &Config, id: &str, weights: &BTreeMap<&str, u64>, ram: u64, env: Option<&str>) -> bool {
+    let mut homes: BTreeMap<(bool, &str), (bool, u64, usize)> = BTreeMap::new();
+    for (gid, group) in &config.groups {
+        let sizes = || group.models.iter().map(|m| weights[m.as_str()]).filter(|&b| b > 0);
+        let home = group.pool.as_deref().map_or((false, gid.as_str()), |pool| (true, pool));
+        // Of the groups sharing a pool, only one is resident: this model's own, else the largest.
+        let entry = (group.models.iter().any(|m| m == id), sizes().sum(), sizes().count());
+        let slot = homes.entry(home).or_default();
+        *slot = entry.max(*slot);
+    }
+    let (total, models) = homes.values().fold((0u64, 0), |(b, n), h| (b.saturating_add(h.1), n + h.2));
+    weights[id] > 0
+        && models > 1
+        && total.saturating_add(sidecar::FREE_RAM) > ram
+        && !config.models[id].args.iter().any(|a| a == "--sidecar")
+        && env.is_none_or(|v| v.trim().is_empty())
+}
+
 fn build_argv(id: &str, model: &Model, ctx: Option<u32>) -> Result<Vec<String>> {
     let field = format!("models.{id}");
     let path = lexical_absolute(&model.path, &format!("{field}.path"))?;
@@ -899,6 +945,94 @@ mod tests {
     fn inspect_yaml(dir: &std::path::Path, yaml: &str, host: DiarHost) -> anyhow::Result<Registry> {
         let cfg = Config::parse(yaml, dir).unwrap();
         Registry::inspect_with_devices(cfg, host)
+    }
+
+    /// A header that claims `gib` GiB of `tensor`, with none of the data.
+    fn claim_gguf(path: &std::path::Path, tensor: &str, gib: u64) {
+        let mut b = b"GGUF".to_vec();
+        b.extend(3u32.to_le_bytes());
+        b.extend(1u64.to_le_bytes()); // tensors
+        b.extend(1u64.to_le_bytes()); // key-value pairs
+        for s in ["general.architecture", "flint"] {
+            b.extend((s.len() as u64).to_le_bytes());
+            b.extend(s.as_bytes());
+            if s != "flint" {
+                b.extend(8u32.to_le_bytes()); // string
+            }
+        }
+        b.extend((tensor.len() as u64).to_le_bytes());
+        b.extend(tensor.as_bytes());
+        b.extend(1u32.to_le_bytes()); // dimensions
+        b.extend((gib << 28).to_le_bytes()); // F32 elements
+        b.extend(0u32.to_le_bytes()); // F32
+        b.extend(0u64.to_le_bytes()); // offset
+        std::fs::write(path, b).unwrap();
+    }
+
+    /// Which of the models get `--sidecar file` on a Mac with 48 GiB.
+    fn flagged(models: &str, groups: &str, env: Option<&str>) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| dir.path().join(name);
+        claim_gguf(&file("qwen4-00001-of-00002.gguf"), "output.weight", 22);
+        claim_gguf(&file("qwen4-00002-of-00002.gguf"), "per_layer_token_embd.weight", 11);
+        claim_gguf(&file("flint.gguf"), "output.weight", 24);
+        claim_gguf(&file("small.gguf"), "output.weight", 2);
+        claim_gguf(&file("draft.gguf"), "output.weight", 17);
+        let cfg = Config::parse(&format!("models:\n{models}groups:\n{groups}"), dir.path()).unwrap();
+        let weights = cfg.models.iter().map(|(id, m)| (id.as_str(), super::resident_bytes(m))).collect();
+        let wants = |id: &&String| super::wants_sidecar_file(&cfg, id, &weights, 48 << 30, env);
+        cfg.models.keys().filter(wants).cloned().collect()
+    }
+
+    const BIG: &str = "  q: {path: qwen4-00001-of-00002.gguf}\n  f: {path: flint.gguf}\n";
+
+    #[test]
+    fn weights_go_to_files_only_when_resident_models_do_not_fit_together() {
+        let none: [&str; 0] = [];
+        // --example-config: small models always resident, two large ones taking turns. 2 + 24 + 8 <= 48.
+        let example = format!("{BIG}  hy: {{path: small.gguf}}\n  tts: {{path: .}}\n");
+        let groups = "  audio: {models: [hy, tts]}\n  c: {models: [q], exclusive_pool: large}\n  r: {models: [f], exclusive_pool: large}\n";
+        assert_eq!(flagged(&example, groups, None), none);
+        assert_eq!(flagged(BIG, "  g: {models: [q, f]}\n", None), ["f", "q"]);
+        assert_eq!(flagged(BIG, "  g: {models: [q]}\n  h: {models: [f]}\n", None), ["f", "q"]);
+        assert_eq!(flagged(BIG, "  g: {models: [q], exclusive_pool: a}\n  h: {models: [f], exclusive_pool: b}\n", None), ["f", "q"]);
+        assert_eq!(flagged(BIG, "  g: {models: [q], exclusive_pool: a}\n  h: {models: [f], exclusive_pool: a}\n", None), none);
+        // Alone, 22 + 17 GiB is the child's own decision. Beside a small model it is not.
+        let drafted = "  q: {path: qwen4-00001-of-00002.gguf, args: [\"--draft\", \"draft.gguf\"]}\n";
+        assert_eq!(flagged(drafted, "  g: {models: [q]}\n", None), none);
+        let beside = format!("{drafted}  s: {{path: small.gguf}}\n");
+        assert_eq!(flagged(&beside, "  g: {models: [q, s]}\n", None), ["q", "s"]);
+        // In a pool, a model that takes turns with an oversized group is judged by its own.
+        let pool = "  g: {models: [q, f], exclusive_pool: a}\n  h: {models: [s], exclusive_pool: a}\n";
+        assert_eq!(flagged(&format!("{BIG}  s: {{path: small.gguf}}\n"), pool, None), ["f", "q"]);
+    }
+
+    #[test]
+    fn an_explicit_sidecar_choice_wins() {
+        let models = BIG.replace("flint.gguf", "flint.gguf, args: [\"--sidecar\", \"auto\"]");
+        let groups = "  g: {models: [q, f]}\n";
+        assert_eq!(flagged(&models, groups, None), ["q"]);
+        assert!(flagged(&models, groups, Some("memory")).is_empty());
+        assert_eq!(flagged(&models, groups, Some(" ")), ["q"], "blank means unset to `serve` too");
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn sidecar_file_reaches_the_child_argv() {
+        if std::env::var_os(sidecar::SidecarMode::ENV).is_some() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.gguf", "b.gguf"] {
+            claim_gguf(&dir.path().join(name), "output.weight", 1024);
+        }
+        let flags = |groups: &str| {
+            let yaml = format!("models:\n  a: {{path: a.gguf}}\n  b: {{path: b.gguf}}\ngroups:\n{groups}");
+            let reg = inspect_yaml(dir.path(), &yaml, host(true, &[], None)).unwrap();
+            reg.entries["a"].argv.windows(2).filter(|w| *w == ["--sidecar", "file"]).count()
+        };
+        assert_eq!(flags("  g: {models: [a, b]}\n"), 1);
+        assert_eq!(flags("  g: {models: [a], exclusive_pool: p}\n  h: {models: [b], exclusive_pool: p}\n"), 0);
     }
 
     #[test]

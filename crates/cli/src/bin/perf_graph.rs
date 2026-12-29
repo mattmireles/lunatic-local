@@ -44,18 +44,9 @@ EXAMPLES:
     }
     let g = Gguf::open(&model)?;
     let cfg = Config::from_gguf(&g)?;
-    let sc_path = model.with_extension("qsc");
     let req_align: u64 = if cfg!(target_os = "macos") { 16384 } else { 4096 };
-    let need_sc = match sidecar::Sidecar::open(&sc_path) {
-        Ok(s) => s.needs_rebuild(&g) || s.header().align < req_align,
-        Err(_) => true,
-    };
-    if need_sc {
-        eprintln!("building sidecar {} (align {req_align})...", sc_path.display());
-        sidecar::build(&g, &sc_path, req_align)?;
-    }
-    let sc = sidecar::Sidecar::open(&sc_path)?;
     let gpu = vk::Gpu::new()?;
+    let sc = model::weight_image::open(&g, &gpu, req_align, 0)?;
 
     let t0 = std::time::Instant::now();
     let has_spec_cli = std::env::args().any(|a| a == "--lookup" || a == "--dflash");
@@ -139,12 +130,7 @@ EXAMPLES:
             .unwrap_or(0.26);
 
         let g_dft = Gguf::open(&dft_path)?;
-        let dft_qsc = dft_path.with_extension("qsc");
-        if !dft_qsc.exists() {
-            eprintln!("building DFlash sidecar {:?}...", dft_qsc);
-            sidecar::build(&g_dft, &dft_qsc, 16384)?;
-        }
-        let sc_dft = sidecar::Sidecar::open(&dft_qsc)?;
+        let sc_dft = model::weight_image::open(&g_dft, &gpu, 16384, sc.working_set())?;
         let df_cfg = model::dflash_gpu::DFlashConfig::from_gguf(&g_dft)?;
         let blk_sz = blk_override.unwrap_or(df_cfg.block_size).clamp(2, 16);
 

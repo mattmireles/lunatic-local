@@ -8,6 +8,7 @@
 //! - `InklingGpu` (SWA-wrap + full-attn + short-conv + `prime_prefix` / `eval_logits` cache reuse)
 //! - `Dory2Gpu` (sequential batch path over DeltaProduct anchors, macOS Metal)
 
+mod common;
 use anyhow::Result;
 use gguf::Gguf;
 use half::{bf16, f16};
@@ -273,6 +274,33 @@ fn build_synth_qwen35_dense(ctx: u32) -> Result<(tempfile::TempDir, Gguf, Sideca
 }
 
 #[test]
+fn kv_estimate_follows_what_the_engines_allocate() -> Result<()> {
+    let Some(gpu) = hardware_gpu() else { return Ok(()); };
+    if !gpu.coopmat.supported {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let (_tmp, g, sc, _) = build_synth_qwen35_dense(65_536)?;
+        let cfg = model::Config::from_gguf(&g)?;
+        common::assert_kv_estimate("qwen35 dense", &g, &gpu, |ctx| {
+            model::gpu::GpuDecode::new(&g, &cfg, &sc, &gpu, ctx).unwrap();
+        });
+    }
+    let (_tmp, g, sc, _) = build_synth_qwen35_moe(65_536, 128, 1.0)?;
+    let cfg = model::qwen35::Qwen35Config::from_gguf(&g)?;
+    common::assert_kv_estimate("qwen35 MoE", &g, &gpu, |ctx| {
+        model::qwen35_gpu::Qwen35Gpu::new(&g, &cfg, &sc, &gpu, ctx, 1, false).unwrap();
+    });
+    let (_tmp, g, sc, _) = build_synth_flint(65_536)?;
+    let cfg = model::flint::FlintConfig::from_gguf(&g)?;
+    common::assert_kv_estimate("flint", &g, &gpu, |ctx| {
+        model::flint_gpu::FlintGpu::new(&g, &cfg, &sc, &gpu, ctx).unwrap();
+    });
+    Ok(())
+}
+
+#[test]
 fn qwen35_dense_eval_logits_batch_parity_order_and_interleave() -> Result<()> {
     let Some(gpu) = hardware_gpu() else { return Ok(()); };
     if !gpu.coopmat.supported {
@@ -386,12 +414,13 @@ fn qwen35_dense_eval_logits_batch_parity_order_and_interleave() -> Result<()> {
     Ok(())
 }
 
-fn build_synth_qwen35_moe(ctx: u32) -> Result<(tempfile::TempDir, Gguf, Sidecar, usize)> {
+/// The engine builds its batched prefill only for `hd == 256`. `expert_gain` scales the expert weights: at 1 the experts
+/// hardly move the logits.
+fn build_synth_qwen35_moe(ctx: u32, hd: usize, expert_gain: f32) -> Result<(tempfile::TempDir, Gguf, Sidecar, usize)> {
     use Canonical::*;
     let n_embd = 256usize;
     let nh = 4usize;
     let nkv = 2usize;
-    let hd = 128usize;
     let d_state = 128usize;
     let n_group = 2usize;
     let dt_rank = 4usize;
@@ -416,7 +445,7 @@ fn build_synth_qwen35_moe(ctx: u32) -> Result<(tempfile::TempDir, Gguf, Sidecar,
     kv!(put_kv_u32(&mut kv, "qwen35moe.attention.key_length", hd as u32));
     kv!(put_kv_u32(&mut kv, "qwen35moe.attention.value_length", hd as u32));
     kv!(put_kv_f32(&mut kv, "qwen35moe.attention.layer_norm_rms_epsilon", 1e-6));
-    kv!(put_kv_u32(&mut kv, "qwen35moe.rope.dimension_count", 64));
+    kv!(put_kv_u32(&mut kv, "qwen35moe.rope.dimension_count", hd as u32 / 2));
     kv!(put_kv_f32(&mut kv, "qwen35moe.rope.freq_base", 1_000_000.0));
     kv!(put_kv_u32(&mut kv, "qwen35moe.ssm.inner_size", d_inner as u32));
     kv!(put_kv_u32(&mut kv, "qwen35moe.ssm.state_size", d_state as u32));
@@ -480,6 +509,13 @@ fn build_synth_qwen35_moe(ctx: u32) -> Result<(tempfile::TempDir, Gguf, Sidecar,
         push_c(&mut tensors, &mut seed, p("ffn_down_shexp.weight"), vec![n_ff_sh as u64, n_embd as u64], Q4K);
     }
 
+    for t in tensors.iter_mut().filter(|t| t.name.ends_with("_exps.weight")) {
+        for blk in t.bytes.chunks_exact_mut(Q4_0.block_bytes() as usize) {
+            let scale = f16::from_le_bytes([blk[0], blk[1]]).to_f32() * expert_gain;
+            blk[..2].copy_from_slice(&f16::from_f32(scale).to_le_bytes());
+        }
+    }
+
     let tmp = tempfile::tempdir()?;
     let gp = tmp.path().join("qwen35-moe-batch.gguf");
     let sp = gp.with_extension("qsc");
@@ -497,7 +533,7 @@ fn qwen35_moe_eval_logits_batch_parity_and_subbatch_chunking() -> Result<()> {
         return Ok(());
     }
 
-    let (_tmp, g, sc, vocab) = build_synth_qwen35_moe(256)?;
+    let (_tmp, g, sc, vocab) = build_synth_qwen35_moe(256, 128, 1.0)?;
     let cfg = model::qwen35::Qwen35Config::from_gguf(&g)?;
 
     let mut eng = model::qwen35_gpu::Qwen35Gpu::new(&g, &cfg, &sc, &gpu, 256, 1, false)?;
@@ -847,6 +883,9 @@ fn inkling_eval_logits_batch_swa_wrap_prefix_cache_and_chat_interleave() -> Resu
     let sc = Sidecar::open(&sp)?;
     let cfg = model::inkling::InklingConfig::from_gguf(&g)?;
 
+    common::assert_kv_estimate("inkling", &g, &gpu, |ctx| {
+        model::inkling_gpu::InklingGpu::new_with_batch(&g, &cfg, &sc, &gpu, ctx, 2).unwrap();
+    });
     let eng = model::inkling_gpu::InklingGpu::new_with_batch(&g, &cfg, &sc, &gpu, 256, 2)?;
     // `prefix.len() == 36 > sliding_window (16)` exercises SWA wrap + `log_scale` tau (`> 32`)!
     let prefix: Vec<u32> = (0..36).map(|i| ((i * 11 + 5) % vocab) as u32).collect();
@@ -953,7 +992,7 @@ fn synth_batch_speedup_bench() -> Result<()> {
 
     // 1. Qwen35Gpu (MoE)
     {
-        let (_tmp, g, sc, vocab) = build_synth_qwen35_moe(ctx)?;
+        let (_tmp, g, sc, vocab) = build_synth_qwen35_moe(ctx, 128, 1.0)?;
         let cfg = model::qwen35::Qwen35Config::from_gguf(&g)?;
         let mut eng = model::qwen35_gpu::Qwen35Gpu::new(&g, &cfg, &sc, &gpu, ctx, 1, false)?;
         let prefix: Vec<u32> = (0..prefix_len).map(|i| ((i * 5 + 3) % vocab) as u32).collect();
@@ -1200,4 +1239,56 @@ fn dory2_eval_logits_batch_parity_order_and_interleave() -> Result<()> {
     new()?.generate_stream(&gpu, &broken, 6, None, &mut |t| { want.push(t); true })?;
     assert_eq!(got, want, "Dory2 chat breaking the prefix differs from cold");
     Ok(())
+}
+
+/// MoE prefill uses other experts kernels than M=1 decode: a tile or threadgroup size its shader does not expect skips
+/// rows without an error, and comparing prefill with prefill cannot show it.
+#[test]
+fn moe_prefill_matches_single_steps() -> Result<()> {
+    let Some(gpu) = hardware_gpu() else { return Ok(()); };
+    if !gpu.coopmat.supported {
+        return Ok(());
+    }
+    // Above 64 tokens Qwen3.5 leaves its 16-token tiles, above 512 it takes the 64-token ones.
+    const LENS: [usize; 3] = [40, 100, 600];
+    let check = |name: &str, len: usize, step: &[f32], prefill: &[f32]| {
+        assert!(prefill.iter().all(|v| v.is_finite()), "{name} N={len}: non-finite prefill logits");
+        let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x * y) as f64).sum::<f64>();
+        let cos = dot(step, prefill) / (dot(step, step) * dot(prefill, prefill)).sqrt();
+        eprintln!("{name} N={len}: prefill vs M=1 cosine {cos:.6}");
+        assert!(cos > 0.999, "{name} N={len}: prefill logits diverge from M=1 (cosine {cos})");
+    };
+    let prompt = |vocab: usize| -> Vec<u32> { (0..600).map(|i| ((i * 19 + 7) % (vocab - 3) + 3) as u32).collect() };
+
+    let (_tmp, g, sc, vocab) = build_synth_qwen35_moe(1024, 256, 6.0)?;
+    let cfg = model::qwen35::Qwen35Config::from_gguf(&g)?;
+    let mut eng = model::qwen35_gpu::Qwen35Gpu::new(&g, &cfg, &sc, &gpu, 1024, 1, false)?;
+    let mut want = Vec::new();
+    for (i, &t) in prompt(vocab).iter().enumerate() {
+        want.push(eng.step_logits(&gpu, t, i as u32)?.1);
+    }
+    for len in LENS {
+        eng.reset_state(&gpu)?;
+        check("Qwen3.5 MoE", len, &want[len - 1], &eng.eval_logits(&gpu, &prompt(vocab)[..len])?.0);
+    }
+
+    let (_tmp, g, sc, vocab) = build_synth_flint(1024)?;
+    let cfg = model::flint::FlintConfig::from_gguf(&g)?;
+    let mut eng = model::flint_gpu::FlintGpu::new(&g, &cfg, &sc, &gpu, 1024)?;
+    let mut want = Vec::new();
+    for (i, &t) in prompt(vocab).iter().enumerate() {
+        want.push(eng.step_logits(&gpu, t, i as u32)?.1);
+    }
+    for len in LENS {
+        eng.reset_state();
+        check("Flint", len, &want[len - 1], &eng.eval_logits(&gpu, &prompt(vocab)[..len])?.0);
+    }
+    Ok(())
+}
+
+/// The same with the shaders macOS 15 compiles. The device reads these switches once, at creation, hence the process.
+#[cfg(target_os = "macos")]
+#[test]
+fn moe_prefill_matches_single_steps_as_on_macos_15() {
+    common::rerun_as_macos_15("moe_prefill_matches_single_steps");
 }

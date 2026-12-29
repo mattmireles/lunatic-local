@@ -275,6 +275,16 @@ impl Gguf {
         }
     }
 
+    /// Ask the OS to start reading a tensor's pages in the background. Best effort.
+    pub fn advise_willneed(&self, name: &str) {
+        let Ok(bytes) = self.tensor_bytes(name) else { return };
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as usize;
+        let skew = bytes.as_ptr() as usize % page;
+        unsafe {
+            libc::madvise(bytes.as_ptr().sub(skew) as *mut libc::c_void, bytes.len() + skew, libc::MADV_WILLNEED);
+        }
+    }
+
     /// Retain the original mapping for zero-copy GPU imports of unsharded weights.
     pub fn primary_mapping(&self) -> (std::sync::Arc<memmap2::Mmap>, u64) {
         (self.mmap.clone(), self.data_start)

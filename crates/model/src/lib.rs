@@ -80,8 +80,11 @@ pub mod qwen3_tts_vk;
 pub mod qwen4;
 #[cfg(feature = "vulkan")]
 pub mod qwen4_dflash2_gpu;
+#[cfg(all(feature = "vulkan", target_os = "macos"))]
+pub mod qwen4_dflash2_lanes;
 #[cfg(feature = "vulkan")]
 pub mod qwen4_gpu;
+pub mod qwen4_spec;
 pub mod safetensors;
 pub mod silero_vad;
 pub mod speaker_embedding;
@@ -91,6 +94,8 @@ mod qwen4_prefill;
 pub mod sample;
 pub mod tts_cache;
 pub mod vision;
+#[cfg(feature = "vulkan")]
+pub mod weight_image;
 pub mod whisper;
 pub mod whisper_cpu;
 #[cfg(feature = "vulkan")]

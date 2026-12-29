@@ -265,7 +265,7 @@ impl GpuPrefill {
             let bm = if cfg!(target_os = "macos") && eff_bn == 4 {
                 4
             } else if cfg!(target_os = "macos") && eff_bn == 8 {
-                if gpu.has_nax() && plan.rows >= 2048 { 64 } else { 32 }
+                kernels::qwen4::mm8_tile_rows(gpu, plan.rows)
             } else if cfg!(target_os = "macos") && eff_bn <= 16 {
                 32
             } else {
@@ -376,7 +376,7 @@ impl GpuPrefill {
                         &mut pipes,
                         pipe_q4_mm_acc(gpu, fmt, true, 1, 32, 16, false, &keep[ci], &keep[pi], &keep[i_x_f16], &keep[i_gate], tab, &keep[i_dummy])?,
                     );
-                    let bm8 = if gpu.has_nax() && tot_rows >= 2048 { 64 } else { 32 };
+                    let bm8 = kernels::qwen4::mm8_tile_rows(gpu, tot_rows);
                     let p8 = push_pipe(
                         &mut pipes,
                         pipe_q4_mm_acc(gpu, fmt, true, 1, bm8, 8, false, &keep[ci], &keep[pi], &keep[i_x_f16], &keep[i_gate], tab, &keep[i_dummy])?,

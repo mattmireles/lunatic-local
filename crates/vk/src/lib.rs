@@ -19,7 +19,7 @@ pub use expert_io::GpuExpertIo;
 pub use pipe::{Buf, Item, Pipe, RecordedChain, RecordedCmd};
 
 #[cfg(target_os = "macos")]
-pub use metal::{Buf, CoopMatCaps, Gpu, GpuExpertIo, Item, Pipe, RecordedChain, RecordedCmd};
+pub use metal::{Buf, CoopMatCaps, Gpu, GpuExpertIo, Item, Pipe, RecordedChain, RecordedCmd, Run};
 
 /// Contiguous NVMe -> GPU slot read descriptor (`16 KiB` aligned for direct DMA).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

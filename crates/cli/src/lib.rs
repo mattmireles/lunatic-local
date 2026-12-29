@@ -158,12 +158,15 @@ KEY `serve` OPTIONS:
   --ctx <TOKENS>                  Context length per slot [default: 2048 for GGUF, 32768 for HF dir]
   --slots <N>                     KV slots [default: 1]; on Linux Vulkan Qwen4/Qwen3.x, N > 1 decodes N concurrent
                                   greedy sequences (up to 8 rows) (M=B batched rows; sampled/multimodal requests use c=1);
-                                  otherwise Metal/Vulkan Qwen4 retains N prompt history banks + anchors
+                                  on Metal Qwen4, retains N prompt history banks + branch/turn anchors (and on Apple M5+,
+                                  2 to 4 also decode that many Qwen4 text requests together)
   --draft <PATH>                  Draft GGUF (including Wave32 Qwen3.x DFlash and Muse Glimmer DFlash-2),
                                   or native Inkling Inco DFlash2 directory (CUDA, TP=1, one slot)
   --no-draft                      Disable automatic speculative decoding / MTP
   --n-draft <N>                   Override speculative draft depth per verification step
   --spec-margin <FLOAT>           Near-lossless top-1 logit margin overdrive (e.g. 0.7 on Inkling CUDA)
+  --spec-reject <on|off>          Exact multi-child tree rejection sampling for T > 0 [default: on]
+                                  (`off` uses single-draw verification; LUNATIC_SPEC_REJECT=0|1)
   --reasoning-effort <LEVEL>      Default reasoning effort: none | minimal | low | medium | high | xhigh | max
   --default-temperature <T>       Temperature for requests that omit `temperature` [default: 1.0,
                                   matching OpenAI / Anthropic]; `0` restores greedy decoding
@@ -181,6 +184,8 @@ KEY `serve` OPTIONS:
   --devices <d0[,d1,...]>         CUDA device ordinals (e.g. `0,1,2,3` for TP=4)
   --ple <PATH>                    Explicit Qwen4 PLE / n-gram table path (e.g. `ngram/*.gguf_file` or `engram/*.gguf_file`)
   --ple-gpu | --ple-cpu           Place Qwen4 Per-Layer Embeddings in GPU VRAM (CUDA only) or host pread
+  --sidecar <auto|memory|file>    macOS Metal: where the re-laid-out weights live [default: auto = reuse a
+                                  valid .qsc, else memory if the model fits, else write .qsc]
   --moe-stream <auto|on|off>      Stream routed MoE experts from NVMe (.moe.qsc) when model exceeds RAM [default: auto]
   --moe-cache-mb <MiB>            Override wired GPU slot-pool budget for streamed MoE experts
   --moe-cache-bias <FLOAT>        Optional tail-rank (ranks 5..8) residency tie-breaker (e.g. 0.35; 0 = lossless) [default: 0]
@@ -210,7 +215,7 @@ EXAMPLES:
   # Check memory footprint for 8K context before serving
   lunatic-local info Qwen3.5-4B-IQ4_XS.gguf --ctx 8192
 
-  # Serve a GGUF locally on port 8080 (auto-builds <model>.qsc sidecar on first run)
+  # Serve a GGUF locally on port 8080 (Linux, or a Mac with too little RAM, writes <model>.qsc on first run)
   lunatic-local serve Qwen3.5-4B-IQ4_XS.gguf --port 8080 --ctx 8192
 
   # Serve with reasoning disabled by default for low-latency direct replies
@@ -274,9 +279,10 @@ USAGE:
   lunatic-local serve <model.gguf | ckpt_dir> [OPTIONS]
 
 DESCRIPTION:
-  Loads a GGUF checkpoint (automatically building or reusing a lossless page-aligned `<model>.qsc`
-  sidecar) or a HuggingFace safetensors directory (CUDA) and starts an HTTP/1.1 server exposing
-  OpenAI, Anthropic, and SystemOne decision endpoints.
+  Loads a GGUF checkpoint or a HuggingFace safetensors directory (CUDA) and starts an HTTP/1.1 server
+  exposing OpenAI, Anthropic, and SystemOne decision endpoints.
+  GGUF weights are re-laid out losslessly for the GPU. Linux keeps the result in `<model>.qsc`; macOS
+  does it in memory when the model fits (see --sidecar).
   For a speech checkpoint directory, serves /v1/audio/transcriptions instead. Whisper Large v3
   (not Turbo) also supports /v1/audio/translations to English. Check GET /v1/models for surfaces.
   ASR options: --quant <format> (default q4_1), --mode verbatim|clean (default verbatim), --max-tokens <N>,
@@ -302,7 +308,8 @@ OPTIONS:
   --ctx <TOKENS>                  Context window per slot [default: 2048 for GGUF, 32768 for HF dir]
   --slots <N>                     KV slots [default: 1]; on Linux Vulkan Qwen4/Qwen3.x, N > 1 decodes N concurrent
                                   greedy sequences (up to 8 rows) (M=B batched rows; sampled/multimodal requests use c=1);
-                                  otherwise Metal/Vulkan Qwen4 retains N prompt history banks + anchors
+                                  on Metal Qwen4, retains N prompt history banks + branch/turn anchors (and on Apple M5+,
+                                  2 to 4 also decode that many Qwen4 text requests together)
   --reasoning-effort <LEVEL>      Default reasoning effort (`none`, `low`, `medium`, `high`, `xhigh`, `max`)
   --default-temperature <T>       Temperature when a request omits `temperature` (default `1.0`, as in
                                   the OpenAI / Anthropic APIs); `0` keeps greedy decoding
@@ -320,7 +327,19 @@ OPTIONS:
                                   TP=2|4 requires Q4_K. Other CUDA formats use the general TP=1 engine.
   --n-draft <N>                   Draft tokens proposed per verification step
   --spec-margin <F>               Logit margin threshold for near-lossless speculative acceptance
+  --spec-reject <on|off>          Exact multi-child tree rejection sampling for T > 0 [default: on]
+                                  (`off` restores single-draw verification; LUNATIC_SPEC_REJECT=0|1)
   --chunk <TOKENS>                Prefill chunk size override
+  --sidecar <auto|memory|file>    macOS Metal only: where the re-laid-out weights live [default: auto]
+                                  auto: reuse a valid `<model>.qsc`; otherwise build in memory and write
+                                    nothing if the weights, estimated KV and any drafter fit the GPU
+                                    working set and come to 8 GiB less than installed RAM (RAM in use by
+                                    other apps is not checked); otherwise write `<model>.qsc` (as large
+                                    as the model)
+                                  memory: always build in memory, ignoring any `.qsc`
+                                  file: reuse `<model>.qsc`, building it when missing or stale
+                                  Also applies to drafters. MoE streaming always uses its .moe.qsc file.
+                                  LUNATIC_SIDECAR sets the same choice; the flag wins.
   --bf16                          Prefer BF16 (Qwen4 HF: dense, lm_head and MTP only)
   --nvfp4-moe                     CUDA Qwen4 HF: opt into lossy 4-bit RTN for FP8 experts (default MXFP8).
                                   BF16/F32 experts still use NVFP4 RTN with a warning.
@@ -410,7 +429,8 @@ DESCRIPTION:
   Builds (or verifies freshness of) the lossless `<model>.qsc` sidecar file next to `<model>.gguf`.
   The sidecar separates quantized codes and scale parameters into page-aligned contiguous streams
   for zero-copy unified-memory / Vulkan host-pointer import without altering a single weight bit.
-  (`lunatic-local serve` also runs this automatically when `<model>.qsc` is missing or stale.)
+  On Linux `lunatic-local serve` also runs this when `<model>.qsc` is missing or stale. On macOS `serve`
+  reuses the file if it is valid but does not need it: see `--sidecar` in `lunatic-local serve --help`.
 
 OPTIONS:
   --align <BYTES>                 Stream alignment in bytes [default: 16384 on macOS, 4096 on Linux]
@@ -706,6 +726,8 @@ mod tests {
     fn parse_positional_handles_moe_streaming_and_profile_flags() {
         let args: Vec<String> = [
             "serve",
+            "--sidecar",
+            "memory",
             "--moe-stream",
             "on",
             "--moe-cache-mb",
@@ -751,9 +773,16 @@ mod tests {
         assert!(overview.contains("/v1/systemone"));
         assert!(overview.contains("/v1/decisions"));
         assert!(overview.contains("/v1/chat/completions"));
+        assert!(overview.contains("--spec-reject <on|off>"));
         assert!(render_help(HelpTopic::Serve).contains("--reasoning-effort"));
         assert!(render_help(HelpTopic::Serve).contains("--default-temperature <T>"));
+        assert!(render_help(HelpTopic::Serve).contains("--sidecar <auto|memory|file>"));
+        assert!(render_help(HelpTopic::Serve).contains("--spec-reject <on|off>"));
         assert!(render_help(HelpTopic::Transcribe).contains("--device <N|cpu>"));
+        assert_eq!(
+            super::parse_positional(&v(&["serve", "--spec-reject", "off", "m.gguf", "--port", "8080"]), super::BOOL_FLAGS),
+            vec!["serve", "m.gguf"]
+        );
     }
 
     #[test]

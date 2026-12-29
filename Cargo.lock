@@ -185,6 +185,7 @@ dependencies = [
  "libc",
  "memmap2",
  "model",
+ "moe-cache",
  "prefix-cache",
  "quant",
  "serde",
@@ -885,11 +886,13 @@ name = "serve"
 version = "0.8.1"
 dependencies = [
  "anyhow",
+ "bytemuck",
  "bytes",
  "cancel",
  "cuda",
  "futures-core",
  "gguf",
+ "half",
  "http-body-util",
  "hyper",
  "hyper-util",

@@ -240,6 +240,15 @@ fn main() -> Result<()> {
         // FIXME: Audit that the environment access only happens in single-threaded code.
         unsafe { std::env::set_var("LUNATIC_ASR_LEADING_SPACE_WORDS", "1") };
     }
+    if args.iter().any(|a| a == "--sidecar") {
+        let mode = flag_str("--sidecar").context("--sidecar requires auto, memory or file")?;
+        let parsed = sidecar::SidecarMode::parse(&mode)?;
+        anyhow::ensure!(
+            cfg!(target_os = "macos") || parsed != sidecar::SidecarMode::Memory,
+            "--sidecar memory needs Apple Silicon Metal"
+        );
+        unsafe { std::env::set_var(sidecar::SidecarMode::ENV, mode) };
+    }
     if let Some(ms) = flag_str("--moe-stream") {
         unsafe { std::env::set_var("LUNATIC_MOE_STREAM", ms) };
     }
@@ -255,6 +264,15 @@ fn main() -> Result<()> {
         unsafe { std::env::set_var("LUNATIC_MOE_PROFILE", "off") };
     } else if let Some(mp) = flag_str("--moe-profile") {
         unsafe { std::env::set_var("LUNATIC_MOE_PROFILE", mp) };
+    }
+    if args.iter().any(|a| a == "--spec-reject") {
+        let mode = flag_str("--spec-reject").context("--spec-reject requires on or off")?;
+        let val = match mode.to_ascii_lowercase().as_str() {
+            "on" | "1" | "true" => "1",
+            "off" | "0" | "false" => "0",
+            _ => anyhow::bail!("invalid --spec-reject value {mode:?} (expected on or off)"),
+        };
+        unsafe { std::env::set_var("LUNATIC_SPEC_REJECT", val) };
     }
     let positional = lunatic_local::parse_positional(&args, lunatic_local::BOOL_FLAGS);
 
@@ -642,10 +660,13 @@ fn main() -> Result<()> {
             let slots = flag("--slots", 1) as u32;
             let tp = flag("--tp", 1).max(1) as u32;
             let hidden = g.meta.get_u32(&format!("{arch}.embedding_length")).unwrap_or(0);
-            let (limit_gib, is_cuda) = {
+            let (limit_gib, is_cuda, apple_family) = {
+                #[allow(unused_mut)]
                 let mut detected: Option<f64> = None;
                 #[allow(unused_mut)]
                 let mut cuda_ok = false;
+                #[allow(unused_mut)]
+                let mut apple_family: Option<u32> = None;
                 #[cfg(feature = "cuda")]
                 {
                     if let Ok(dev) = cuda::runtime::Device::get(0) {
@@ -662,12 +683,18 @@ fn main() -> Result<()> {
                 }
                 #[cfg(feature = "vulkan")]
                 if detected.is_none() {
-                    detected = vk::Gpu::new()
-                        .ok()
-                        .map(|gpu| gpu.device_local_heap_bytes() as f64 / (1u64 << 30) as f64)
-                        .filter(|&v| v > 1.0);
+                    if let Ok(gpu) = vk::Gpu::new() {
+                        let gib = gpu.device_local_heap_bytes() as f64 / (1u64 << 30) as f64;
+                        if gib > 1.0 {
+                            detected = Some(gib);
+                        }
+                        let fam = gpu.apple_family();
+                        if fam > 0 {
+                            apple_family = Some(fam);
+                        }
+                    }
                 }
-                (detected.unwrap_or(lunatic_local::budget::LIMIT_GIB), cuda_ok)
+                (detected.unwrap_or(lunatic_local::budget::LIMIT_GIB), cuda_ok, apple_family)
             };
             println!(
                 "{}: {} blocks ({} full-attention, {} linear), hidden {}, arch {}",
@@ -685,7 +712,15 @@ fn main() -> Result<()> {
                 hidden,
                 arch,
             );
-            let b = lunatic_local::budget::report_gguf_tp_backend(&g, ctx, slots, tp, limit_gib, is_cuda)?;
+            let b = lunatic_local::budget::report_gguf_tp_backend_with_family(
+                &g,
+                ctx,
+                slots,
+                tp,
+                limit_gib,
+                is_cuda,
+                apple_family,
+            )?;
             println!(
                 "\n  ctx {} x {} slot(s) @ TP={} (per-card footprint)\n  weights {:6.2} GiB\n  kv      {:6.2} GiB\n  state   {:6.2} GiB\n  fixed   {:6.2} GiB\n  ------------------\n  total   {:6.2} GiB / card   (GPU heap {:.2} GiB / card)",
                 ctx, slots, tp, b.weights_gib, b.kv_gib, b.state_gib, b.fixed_gib, b.total_gib, b.limit_gib
@@ -753,8 +788,13 @@ fn main() -> Result<()> {
                     return glimmer::bench(&g, flag("--pp", 512), flag("--n-gen", 64), flag("--iters", 3),
                         flag_str("--draft").as_deref().map(Path::new), n);
                 }
-                let sc = open_or_build(&g, flag("--align", DEFAULT_SIDECAR_ALIGN))?;
                 let gpu = vk::Gpu::new()?;
+                let align = flag("--align", DEFAULT_SIDECAR_ALIGN);
+                #[cfg(target_os = "macos")]
+                let sc = model::weight_image::open(&g, &gpu, align, 0)?;
+                // Refuses Muse Glimmer, and rebuilds a file whose alignment is below `--align`.
+                #[cfg(not(target_os = "macos"))]
+                let sc = open_or_build(&g, align)?;
                 let iters = flag("--iters", 3) as u32;
                 let chunk_gib: u64 = flag("--chunk-gib", 8);
                 let mut skipped: Vec<String> = Vec::new();
@@ -1063,48 +1103,53 @@ fn main() -> Result<()> {
                                 model::config::ensure_loadable_arch(arch)?;
                             }
                         }
-                        #[cfg(feature = "vulkan")]
-                        let skip_v1_for_moe_stream = {
+                        // On macOS Metal the engine itself opens or builds the weights, maybe without a file.
+                        #[cfg(all(feature = "vulkan", target_os = "macos"))]
+                        let skip_v1 = true;
+                        #[cfg(not(all(feature = "vulkan", target_os = "macos")))]
+                        let skip_v1 = {
+                            #[cfg(any(feature = "cuda", feature = "vulkan"))]
                             let arch = g.meta.get_str("general.architecture").unwrap_or("");
-                            let gpu = vk::Gpu::new().ok();
-                            #[cfg(target_os = "linux")]
-                            let deferred = gpu.as_ref().is_some_and(|d| d.is_integrated());
-                            #[cfg(not(target_os = "linux"))]
-                            let deferred = false;
-                            #[cfg(feature = "cuda")]
-                            let deferred = deferred && !cuda::runtime::has_cuda_gpu();
-                            let ws = gpu.as_ref().map_or(0, |d| d.device_local_heap_bytes());
+                            #[cfg(any(feature = "cuda", feature = "vulkan"))]
                             let sl = flag("--slots", 1);
-                            let kv_est = if arch == "nemochonk" {
-                                #[cfg(target_os = "macos")]
-                                {
-                                    model::nemochonk_config::NemoChonkConfig::from_gguf(&g)
-                                        .map(|c| {
-                                            model::nemochonk::estimate_gguf_non_weight_reserve(
-                                                &c,
-                                                ctx as usize,
-                                                chunk.unwrap_or(model::nemochonk_config::default_metal_chunk(true)),
-                                                !kv_bf16,
-                                                true,
-                                            )
-                                        })
-                                        .unwrap_or(ctx * sl * 5_940)
-                                }
-                                #[cfg(not(target_os = "macos"))]
-                                {
-                                    ctx * sl * 5_940
-                                }
-                            } else {
-                                ctx * sl * 16_384
-                            };
-                            (matches!(arch, "qwen4exp" | "qwen35moe")
-                                || (cfg!(target_os = "macos") && arch == "nemochonk"))
+                            #[cfg(feature = "cuda")]
+                            let cuda_stream = cuda_loads
                                 && tp == 1
-                                && (deferred || model::moe_stream::should_stream_moe_gguf(&g, ws, kv_est))
+                                && matches!(arch, "qwen4exp" | "qwen35moe")
+                                && {
+                                    let vram = cuda::runtime::min_device_total_vram_bytes(
+                                        1,
+                                        devices_spec.as_deref(),
+                                    ) as u64;
+                                    cuda::moe_stream::should_stream_moe_gguf(
+                                        &g,
+                                        vram,
+                                        ctx.saturating_mul(sl).saturating_mul(16_384),
+                                    )
+                                };
+                            #[cfg(not(feature = "cuda"))]
+                            let cuda_stream = false;
+                            #[cfg(feature = "vulkan")]
+                            let vk_stream = !cuda_loads && {
+                                let gpu = vk::Gpu::new().ok();
+                                let deferred = gpu.as_ref().is_some_and(|d| d.is_integrated());
+                                #[cfg(feature = "cuda")]
+                                let deferred = deferred && !cuda::runtime::has_cuda_gpu();
+                                let ws = gpu.as_ref().map_or(0, |d| d.device_local_heap_bytes());
+                                matches!(arch, "qwen4exp" | "qwen35moe")
+                                    && tp == 1
+                                    && (deferred
+                                        || model::moe_stream::should_stream_moe_gguf(
+                                            &g,
+                                            ws,
+                                            ctx.saturating_mul(sl).saturating_mul(16_384),
+                                        ))
+                            };
+                            #[cfg(not(feature = "vulkan"))]
+                            let vk_stream = false;
+                            cuda_stream || vk_stream
                         };
-                        #[cfg(not(feature = "vulkan"))]
-                        let skip_v1_for_moe_stream = false;
-                        if !skip_v1_for_moe_stream {
+                        if !skip_v1 {
                             open_or_build(&g, DEFAULT_SIDECAR_ALIGN)?;
                         }
                     }

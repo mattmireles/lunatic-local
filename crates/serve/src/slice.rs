@@ -97,6 +97,35 @@ pub struct SliceCarry {
     pub hold: bool,
 }
 
+impl SliceCarry {
+    /// The request's first-token time, counted from its first segment's start, if `seg` is its latest segment.
+    pub fn first_ms_with(&self, seg: &Segment) -> Option<u128> {
+        self.first_ms.or(seg.first_ms.map(|ms| ms + seg.started.saturating_duration_since(self.started).as_millis()))
+    }
+}
+
+/// What a request has done since it last left the queue.
+#[derive(Clone, Debug)]
+pub struct Segment {
+    /// The tokens sent to the client.
+    pub toks: Vec<u32>,
+    pub cached: usize,
+    pub started: std::time::Instant,
+    /// First-token time in ms from `started`.
+    pub first_ms: Option<u128>,
+}
+
+impl Segment {
+    pub fn start() -> Self {
+        Self { toks: Vec::new(), cached: 0, started: std::time::Instant::now(), first_ms: None }
+    }
+
+    pub fn wrote(&mut self, t: u32) {
+        self.first_ms.get_or_insert_with(|| self.started.elapsed().as_millis());
+        self.toks.push(t);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

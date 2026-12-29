@@ -17,7 +17,7 @@ using namespace metal;
 #endif
 
 constexpr constant uint SPEC_OP = SPEC_0;
-constexpr constant uint KV_Q8   = SPEC_1;
+constexpr constant uint KV_FMT  = SPEC_1;
 constexpr constant uint WG_SIZE = SPEC_2;
 
 struct Pc {
@@ -37,12 +37,35 @@ constexpr constant uint SDH = 260u;
 constexpr constant uint SCH = 36u;
 constexpr constant uint SCF = 34u;
 
+constant half NVFP4_LUT_XMX[16] = {
+     0.0h,  0.5h,  1.0h,  1.5h,  2.0h,  3.0h,  4.0h,  6.0h,
+    -0.0h, -0.5h, -1.0h, -1.5h, -2.0h, -3.0h, -4.0h, -6.0h,
+};
+
 inline void load_kv256_sg32(device const uint* kv_u, uint kb, uint dst_h2, uint lane32, threadgroup half2* sh_kv) {
 #if SPEC_1 == 0u
     #pragma unroll
     for (uint p = 0u; p < 4u; ++p) {
         uint k2 = p * 32u + lane32;
         sh_kv[dst_h2 + k2] = as_type<half2>(kv_u[kb + k2]);
+    }
+#elif SPEC_1 == 2u
+    uint sw = (lane32 < 4u) ? kv_u[kb + lane32] : 0u;
+    uint s0 = simd_broadcast(sw, 0u);
+    uint s1 = simd_broadcast(sw, 1u);
+    uint s2 = simd_broadcast(sw, 2u);
+    uint s3 = simd_broadcast(sw, 3u);
+    uint nb = lane32 >> 1u;
+    uint s_word = (nb < 4u) ? s0 : (nb < 8u) ? s1 : (nb < 12u) ? s2 : s3;
+    uint sb = (s_word >> ((nb & 3u) * 8u)) & 0xFFu;
+    half sc_h = as_type<half>(ushort((sb & 0x7Fu) << 7u)) * 256.0h;
+    ushort nan_h = (sb == 0x7Fu) ? ushort(0x7E00u) : ushort(0u);
+    uint w = kv_u[kb + 4u + lane32];
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        uint byte = (w >> (p * 8u)) & 0xFFu;
+        half2 h2 = half2(NVFP4_LUT_XMX[byte & 0xFu], NVFP4_LUT_XMX[byte >> 4u]) * sc_h;
+        sh_kv[dst_h2 + lane32 * 4u + p] = as_type<half2>(as_type<ushort2>(h2) | nan_h);
     }
 #else
     // 4 u32 scales (8 f16s for 8 blocks of 32) + 64 u32 int8 codes (2 u32s per lane!)
@@ -154,8 +177,12 @@ kernel void main0(
     uint gqa_n = min(8u, gqa - q_blk * 8u);
     uint pos0 = b5u[0];
     bool is_tree = (b5u[6] & 0x08000000u) != 0u;
-    uint anc_mask = is_tree ? (((tok_m < 4u ? b5u[10] : b5u[11]) >> ((tok_m & 3u) * 8u)) & 0xFFu) : 0xFFu;
-    uint m_lim_t = ((b5u[6] & 0xFFu) > 0u) ? min(8u, b5u[6] & 0xFFu) : 8u;
+    uint m_lim_t = ((b5u[6] & 0xFFu) > 0u) ? min(16u, b5u[6] & 0xFFu) : 8u;
+    uint anc_mask = is_tree
+        ? ((m_lim_t <= 8u)
+            ? (((tok_m < 4u ? b5u[10] : b5u[11]) >> ((tok_m & 3u) * 8u)) & 0xFFu)
+            : ((b5u[16u + (tok_m >> 1u)] >> ((tok_m & 1u) * 16u)) & 0xFFFFu))
+        : 0xFFFFu;
     uint q_pos = is_tree ? (pos0 + m_lim_t - 1u) : (pos0 + tok_m);
     uint n_pool = is_tree ? (pos0 >> 2u) : ((q_pos + 1u) >> 2u);
     bool is_sparse = n_pool > pc.top_blk;
@@ -185,7 +212,7 @@ kernel void main0(
         return;
     }
 
-    uint head_u32 = (KV_Q8 != 0u) ? 68u : HD2;
+    uint head_u32 = (KV_FMT == 2u) ? 36u : ((KV_FMT == 1u) ? 68u : HD2);
     uint slot_stride = 2u * pc.n_kv * head_u32;
     uint kv_layer_base = pc.layer * pc.ctx * slot_stride;
 

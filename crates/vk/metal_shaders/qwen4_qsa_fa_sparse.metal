@@ -9,7 +9,7 @@ using namespace metal;
 #ifndef SPEC_0
 #define SPEC_0 0u
 #endif
-constexpr constant uint KV_Q8 = SPEC_0;
+constexpr constant uint KV_FMT = SPEC_0;
 
 struct Pc {
     uint layer;
@@ -31,12 +31,35 @@ constexpr constant uint SCH = 36u;
 constexpr constant uint SCF = 34u;
 constexpr constant uint UNION_STRIDE = 2049u;
 
+constant half NVFP4_LUT_FAS[16] = {
+     0.0h,  0.5h,  1.0h,  1.5h,  2.0h,  3.0h,  4.0h,  6.0h,
+    -0.0h, -0.5h, -1.0h, -1.5h, -2.0h, -3.0h, -4.0h, -6.0h,
+};
+
 inline void load_kv256_sg32(device const uint* kv_u, uint kb, uint dst_h2, uint lane32, threadgroup half2* sh_kv) {
 #if SPEC_0 == 0u
     #pragma unroll
     for (uint p = 0u; p < 4u; ++p) {
         uint k2 = p * 32u + lane32;
         sh_kv[dst_h2 + k2] = as_type<half2>(kv_u[kb + k2]);
+    }
+#elif SPEC_0 == 2u
+    uint sw = (lane32 < 4u) ? kv_u[kb + lane32] : 0u;
+    uint s0 = simd_broadcast(sw, 0u);
+    uint s1 = simd_broadcast(sw, 1u);
+    uint s2 = simd_broadcast(sw, 2u);
+    uint s3 = simd_broadcast(sw, 3u);
+    uint nb = lane32 >> 1u;
+    uint s_word = (nb < 4u) ? s0 : (nb < 8u) ? s1 : (nb < 12u) ? s2 : s3;
+    uint sb = (s_word >> ((nb & 3u) * 8u)) & 0xFFu;
+    half sc_h = as_type<half>(ushort((sb & 0x7Fu) << 7u)) * 256.0h;
+    ushort nan_h = (sb == 0x7Fu) ? ushort(0x7E00u) : ushort(0u);
+    uint w = kv_u[kb + 4u + lane32];
+    #pragma unroll
+    for (uint p = 0u; p < 4u; ++p) {
+        uint byte = (w >> (p * 8u)) & 0xFFu;
+        half2 h2 = half2(NVFP4_LUT_FAS[byte & 0xFu], NVFP4_LUT_FAS[byte >> 4u]) * sc_h;
+        sh_kv[dst_h2 + lane32 * 4u + p] = as_type<half2>(as_type<ushort2>(h2) | nan_h);
     }
 #else
     uint sw = (lane32 < 4u) ? kv_u[kb + lane32] : 0u;
@@ -110,7 +133,7 @@ kernel void main0(
     uint q_blk = y_idx - kvh * q_blks;
     uint h0 = kvh * gqa + q_blk * 8u;
     uint gqa_n = min(8u, gqa - q_blk * 8u);
-    uint head_u32 = (KV_Q8 != 0u) ? 68u : HD2;
+    uint head_u32 = (KV_FMT == 2u) ? 36u : ((KV_FMT == 1u) ? 68u : HD2);
     uint slot_stride = 2u * pc.n_kv * head_u32;
     uint kv_layer_base = pc.layer * pc.ctx * slot_stride;
 

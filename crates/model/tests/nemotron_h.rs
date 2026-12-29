@@ -3,6 +3,7 @@
 //! Comprehensive GPU-vs-CPU parity, MTP speculative equivalence, LatentMoE, and
 //! `eval_logits_batch` invariant tests for Nemotron 3 / 3.5 Hybrid (`nemotron_h`, `nemotron_h_moe`).
 
+mod common;
 use anyhow::Result;
 use gguf::Gguf;
 use half::{bf16, f16};
@@ -689,6 +690,11 @@ fn nemotron_h_moe_and_mtp_parity() -> Result<()> {
         let sc = Sidecar::open(&sp)?;
         let cfg = NemotronHConfig::from_gguf(&g)?;
         assert!(cfg.has_inline_mtp);
+        if q == Canonical::Q8 {
+            common::assert_kv_estimate("nemotron_h", &g, &gpu, |ctx| {
+                NemotronHGpu::new(&g, &cfg, &sc, &gpu, ctx, None).unwrap();
+            });
+        }
 
         let next_tok = 77u32;
         let mut mtp_toks = prompt[1..].to_vec();

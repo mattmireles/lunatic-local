@@ -99,6 +99,65 @@ const PRE_TEKKEN_NUM3: &[&str] = &[
     "[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+|[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*|\\p{N}{1,3}(?=(?:\\p{N}{3})*(?!\\p{N}))|\\p{N}{1,2}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
 ];
 
+/// Cached plain-text BPE tokenization with provably regex-boundary-invariant checkpoints
+/// (`(byte_offset, token_offset)` at safe `\n` line boundaries) so prompts sharing
+/// a long prefix reuse cached token IDs directly with bit-exact parity.
+struct SegCacheEntry {
+    hash: u64,
+    text: String,
+    toks: Vec<u32>,
+    checkpoints: Vec<(usize, usize)>,
+}
+
+const SEG_CACHE_MAX_ENTRIES: usize = 24;
+const SEG_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
+const SEG_CP_STRIDE: usize = 1024;
+const SEG_CP_TAIL_WINDOW: usize = 4096;
+const SEG_CP_TAIL_STRIDE: usize = 64;
+
+/// Splitting right after `\n` is 100% regex-boundary invariant for single-regex pre-tokenizers
+/// (`PRE_QWEN35`, `PRE_QWEN2`, `PRE_GPT4O`, `PRE_TEKKEN_NUM3`) whenever:
+/// 1. `bytes[idx]` is printable ASCII non-whitespace other than `'/'` (`[\r\n/]*` in GPT4O/Tekken
+///    can consume a leading `'/'` after `\n`, whereas no branch crosses `\n` into any other
+///    printable ASCII non-whitespace byte), or
+/// 2. `bytes[idx]` is ASCII `' '` or `'\t'` and scanning horizontal spaces/tabs on that line hits
+///    a printable ASCII non-whitespace byte before `\r`, `\n`, or EOF (ensuring `\s*[\r\n]+`
+///    terminates at `\n` and cannot consume the indented line).
+#[inline]
+fn is_safe_split_boundary(bytes: &[u8], idx: usize) -> bool {
+    if idx == 0 || idx >= bytes.len() || bytes[idx - 1] != b'\n' {
+        return false;
+    }
+    let b = bytes[idx];
+    if (0x21..=0x7E).contains(&b) && b != b'/' {
+        return true;
+    }
+    if b == b' ' || b == b'\t' {
+        let mut j = idx + 1;
+        while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+            j += 1;
+        }
+        return j < bytes.len() && (0x21..=0x7E).contains(&bytes[j]);
+    }
+    false
+}
+
+#[inline]
+fn common_prefix_len(a: &[u8], b: &[u8]) -> usize {
+    let n = a.len().min(b.len());
+    let mut i = 0usize;
+    while i + 8 <= n {
+        if a[i..i + 8] != b[i..i + 8] {
+            break;
+        }
+        i += 8;
+    }
+    while i < n && a[i] == b[i] {
+        i += 1;
+    }
+    i
+}
+
 pub struct Tokenizer {
     /// byte-encoded token text -> id
     id_of: HashMap<String, u32>,
@@ -134,7 +193,7 @@ pub struct Tokenizer {
     res: Vec<fancy_regex::Regex>,
     ignore_merges: bool,
     normalize_nfc: bool,
-    seg_cache: std::sync::Mutex<Vec<(u64, String, Vec<u32>)>>,
+    seg_cache: std::sync::Mutex<Vec<SegCacheEntry>>,
 }
 
 impl Tokenizer {
@@ -1244,6 +1303,16 @@ impl Tokenizer {
     }
 
     fn encode_plain_serial(&self, text: &str, res: &[fancy_regex::Regex], out: &mut Vec<u32>) -> Result<()> {
+        self.encode_plain_serial_with_cp(text, res, out, None)
+    }
+
+    fn encode_plain_serial_with_cp(
+        &self,
+        text: &str,
+        res: &[fancy_regex::Regex],
+        out: &mut Vec<u32>,
+        mut cp: Option<(usize, usize, &mut Vec<(usize, usize)>)>,
+    ) -> Result<()> {
         if text.is_empty() {
             return Ok(());
         }
@@ -1273,14 +1342,29 @@ impl Tokenizer {
             Ok(())
         };
 
+        let bytes = text.as_bytes();
+        let mut next_cp = SEG_CP_STRIDE;
+        let maybe_record_cp = |end: usize, out_len: usize, next_cp: &mut usize, cp: &mut Option<(usize, usize, &mut Vec<(usize, usize)>)>| {
+            let Some((base_byte, total_len, cps)) = cp.as_mut() else { return };
+            let abs_end = *base_byte + end;
+            let in_tail = (*total_len).saturating_sub(abs_end) <= SEG_CP_TAIL_WINDOW;
+            if (end >= *next_cp || in_tail && end >= (*next_cp).saturating_sub(SEG_CP_STRIDE - SEG_CP_TAIL_STRIDE))
+                && is_safe_split_boundary(bytes, end)
+            {
+                cps.push((abs_end, out_len));
+                let stride = if in_tail { SEG_CP_TAIL_STRIDE } else { SEG_CP_STRIDE };
+                *next_cp = end + stride;
+            }
+        };
+
         // Fast zero-regex pure-ASCII DFA for `PRE_GPT4O` (`inkling2` / `muse-glimmer`):
         // Eliminates `fancy_regex` lookahead backtracking (`~1,000x` faster on ASCII prompts) with 100% span parity.
         if self.is_gpt4o_pre && res.len() == 1 && text.is_ascii() {
-            let bytes = text.as_bytes();
             let mut idx = 0usize;
             while idx < bytes.len() {
                 let end = scan_gpt4o_ascii_next(bytes, idx);
                 emit_seg(&text[idx..end], out)?;
+                maybe_record_cp(end, out.len(), &mut next_cp, &mut cp);
                 idx = end;
             }
             return Ok(());
@@ -1296,6 +1380,7 @@ impl Tokenizer {
                 }
                 emit_seg(m.as_str(), out)?;
                 last = m.end();
+                maybe_record_cp(last, out.len(), &mut next_cp, &mut cp);
             }
             if last < text.len() {
                 emit_seg(&text[last..], out)?;
@@ -1355,66 +1440,130 @@ impl Tokenizer {
         } else {
             0
         };
+        let start_len = out.len();
+        let mut prefix_byte = 0usize;
+        let mut checkpoints: Vec<(usize, usize)> = Vec::new();
         if cacheable {
             if let Ok(mut guard) = self.seg_cache.lock() {
-                if let Some(pos) = guard.iter().position(|(eh, es, _)| *eh == h && es == text) {
+                if let Some(pos) = guard.iter().position(|e| e.hash == h && e.text == text) {
                     let entry = guard.remove(pos);
-                    out.extend_from_slice(&entry.2);
+                    out.extend_from_slice(&entry.toks);
                     guard.push(entry);
                     return Ok(());
+                }
+                // Prefix-cache hit for single-regex tokenizers: reuse cached token IDs up to the
+                // deepest provably regex-invariant `\n`+[a-zA-Z#] boundary within the shared prefix.
+                if res.len() == 1 && text.len() >= 2_048 {
+                    let tbytes = text.as_bytes();
+                    let mut best: Option<(usize, usize, usize)> = None; // (entry_idx, cp_byte, cp_tok)
+                    for (ei, e) in guard.iter().enumerate() {
+                        if e.text.len() < 1024 || e.text.as_bytes().get(..64) != tbytes.get(..64) {
+                            continue;
+                        }
+                        let lcp = common_prefix_len(e.text.as_bytes(), tbytes);
+                        if lcp < 1024 {
+                            continue;
+                        }
+                        let mut cand: Option<(usize, usize)> = None;
+                        if lcp == e.text.len() && is_safe_split_boundary(tbytes, lcp) {
+                            cand = Some((lcp, e.toks.len()));
+                        } else {
+                            let idx = e.checkpoints.partition_point(|&(cb, _)| cb <= lcp);
+                            for &(cb, ct) in e.checkpoints[..idx].iter().rev() {
+                                if is_safe_split_boundary(tbytes, cb) {
+                                    cand = Some((cb, ct));
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some((cb, ct)) = cand {
+                            if cb >= 1024 && best.is_none_or(|(_, bcb, _)| cb > bcb) {
+                                best = Some((ei, cb, ct));
+                            }
+                        }
+                    }
+                    if let Some((ei, cb, ct)) = best {
+                        let e = &guard[ei];
+                        out.extend_from_slice(&e.toks[..ct]);
+                        let keep_n = e.checkpoints.partition_point(|&(b, _)| b <= cb);
+                        checkpoints.extend_from_slice(&e.checkpoints[..keep_n]);
+                        if checkpoints.last().copied() != Some((cb, ct)) {
+                            checkpoints.push((cb, ct));
+                        }
+                        prefix_byte = cb;
+                    }
                 }
             }
         }
 
-        let start_len = out.len();
+        let tail = &text[prefix_byte..];
+        let total_len = text.len();
 
         // Parallel newline-boundary chunking for long single-regex spans (`PRE_QWEN35` / `PRE_GPT4O`):
         // Splitting right after `\n` when the next byte is an ASCII letter (`a-zA-Z`) or `'#'` is 100%
         // regex-boundary invariant because `[\r\n]+` / `[^\s\p{L}\p{N}]+[\r\n/]*` never consume a trailing letter or `'#'`!
         let mut did_par = false;
         let par_ok = res.len() == 1
-            && text.len() >= 2_048
+            && tail.len() >= 2_048
             && std::env::var("LUNATIC_PAR_BPE").ok().as_deref() != Some("0");
         if par_ok {
             let n_thr = std::thread::available_parallelism()
                 .map_or(4, |n| n.get())
                 .clamp(2, 32)
-                .min(text.len() / 1024);
+                .min(tail.len() / 1024);
             if n_thr >= 2 {
-                let bytes = text.as_bytes();
+                let bytes = tail.as_bytes();
                 let mut splits = Vec::with_capacity(n_thr + 1);
                 splits.push(0usize);
                 for ti in 1..n_thr {
-                    let mut idx = (text.len() * ti) / n_thr;
+                    let mut idx = (tail.len() * ti) / n_thr;
+                    let mut found = false;
                     while idx + 1 < bytes.len() {
-                        if bytes[idx] == b'\n' && (bytes[idx + 1].is_ascii_alphabetic() || bytes[idx + 1] == b'#') {
+                        if is_safe_split_boundary(bytes, idx + 1) {
                             idx += 1;
+                            found = true;
                             break;
                         }
                         idx += 1;
                     }
-                    if idx > *splits.last().unwrap() && idx < bytes.len() {
+                    if found && idx > *splits.last().unwrap() && idx < bytes.len() {
                         splits.push(idx);
                     }
                 }
                 splits.push(bytes.len());
                 if splits.len() >= 3 {
-                    let parts: Result<Vec<Vec<u32>>> = std::thread::scope(|s| {
+                    let parts: Result<Vec<(Vec<u32>, Vec<(usize, usize)>, usize)>> = std::thread::scope(|s| {
                         let handles: Vec<_> = splits
                             .windows(2)
                             .map(|w| {
-                                let sub = &text[w[0]..w[1]];
+                                let sub = &tail[w[0]..w[1]];
+                                let base_b = prefix_byte + w[0];
+                                let end_b = prefix_byte + w[1];
                                 s.spawn(move || {
                                     let mut loc = Vec::with_capacity(sub.len() / 3);
-                                    self.encode_plain_serial(sub, res, &mut loc)?;
-                                    Ok::<Vec<u32>, anyhow::Error>(loc)
+                                    let mut loc_cp = if cacheable { Vec::with_capacity(sub.len() / SEG_CP_STRIDE + 4) } else { Vec::new() };
+                                    let cp_arg = cacheable.then_some((base_b, total_len, &mut loc_cp));
+                                    self.encode_plain_serial_with_cp(sub, res, &mut loc, cp_arg)?;
+                                    Ok::<(Vec<u32>, Vec<(usize, usize)>, usize), anyhow::Error>((loc, loc_cp, end_b))
                                 })
                             })
                             .collect();
                         handles.into_iter().map(|jh| jh.join().unwrap()).collect()
                     });
-                    for part in parts? {
+                    for (part, loc_cp, end_b) in parts? {
+                        let tok_base = out.len() - start_len;
+                        if cacheable {
+                            for (b, t) in loc_cp {
+                                checkpoints.push((b, tok_base + t));
+                            }
+                        }
                         out.extend_from_slice(&part);
+                        if cacheable && end_b < total_len {
+                            let end_t = out.len() - start_len;
+                            if checkpoints.last().copied() != Some((end_b, end_t)) {
+                                checkpoints.push((end_b, end_t));
+                            }
+                        }
                     }
                     did_par = true;
                 }
@@ -1422,15 +1571,34 @@ impl Tokenizer {
         }
 
         if !did_par {
-            self.encode_plain_serial(text, res, out)?;
+            if cacheable && res.len() == 1 {
+                let mut loc_cp = Vec::with_capacity(tail.len() / SEG_CP_STRIDE + 4);
+                let tail_tok_start = out.len();
+                self.encode_plain_serial_with_cp(tail, res, out, Some((prefix_byte, total_len, &mut loc_cp)))?;
+                let tok_base = tail_tok_start - start_len;
+                for (b, t) in loc_cp {
+                    checkpoints.push((b, tok_base + (t - tail_tok_start)));
+                }
+            } else {
+                self.encode_plain_serial(tail, res, out)?;
+            }
         }
         if cacheable {
             let seg_toks = out[start_len..].to_vec();
             if let Ok(mut guard) = self.seg_cache.lock() {
-                if guard.len() >= 16 {
-                    guard.remove(0);
+                let mut total_bytes: usize = guard.iter().map(|e| e.text.len()).sum();
+                while guard.len() >= SEG_CACHE_MAX_ENTRIES
+                    || (!guard.is_empty() && total_bytes + text.len() > SEG_CACHE_MAX_BYTES)
+                {
+                    let ev = guard.remove(0);
+                    total_bytes = total_bytes.saturating_sub(ev.text.len());
                 }
-                guard.push((h, text.to_string(), seg_toks));
+                guard.push(SegCacheEntry {
+                    hash: h,
+                    text: text.to_string(),
+                    toks: seg_toks,
+                    checkpoints,
+                });
             }
         }
         Ok(())
@@ -2234,5 +2402,312 @@ mod tests {
             let ids = t_gguf.encode(snippet).unwrap();
             assert_eq!(t_gguf.decode(&ids).unwrap(), snippet);
         }
+    }
+
+    #[test]
+    fn prefix_seg_cache_is_bit_exact_across_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let build_tok = |arch: &str, pre: &str| {
+            let path = dir.path().join(format!("prefix_{arch}_{pre}.gguf"));
+            let mut vocab: Vec<String> = (0u8..=255u8).map(|b| Tokenizer::byte_encode(&[b])).collect();
+            let extra = [
+                "th", "the", "Th", "The", "an", "and", "in", "ing", "tion", "document", "question", "sentence",
+                "##", "\n\n", "!\n", "?\n", "   ", "Alpha", "Beta", "123",
+            ];
+            for s in extra {
+                vocab.push(Tokenizer::byte_encode(s.as_bytes()));
+            }
+            let merges: Vec<String> = [
+                ("t", "h"), ("th", "e"), ("T", "h"), ("Th", "e"), ("a", "n"), ("an", "d"),
+                ("i", "n"), ("in", "g"), ("!", "\n"), ("?", "\n"), ("\n", "\n"), ("#", "#"),
+            ]
+            .into_iter()
+            .map(|(a, b)| format!("{} {}", Tokenizer::byte_encode(a.as_bytes()), Tokenizer::byte_encode(b.as_bytes())))
+            .collect();
+
+            let mut kv = Vec::new();
+            let mut n_kv = 0u64;
+            {
+                let mut push_str = |k: &str, v: &str| {
+                    kv.extend_from_slice(&(k.len() as u64).to_le_bytes());
+                    kv.extend_from_slice(k.as_bytes());
+                    kv.extend_from_slice(&8u32.to_le_bytes());
+                    kv.extend_from_slice(&(v.len() as u64).to_le_bytes());
+                    kv.extend_from_slice(v.as_bytes());
+                    n_kv += 1;
+                };
+                push_str("general.architecture", arch);
+                push_str("tokenizer.ggml.pre", pre);
+            }
+            let mut push_arr = |k: &str, arr: &[String]| {
+                kv.extend_from_slice(&(k.len() as u64).to_le_bytes());
+                kv.extend_from_slice(k.as_bytes());
+                kv.extend_from_slice(&9u32.to_le_bytes());
+                kv.extend_from_slice(&8u32.to_le_bytes());
+                kv.extend_from_slice(&(arr.len() as u64).to_le_bytes());
+                for s in arr {
+                    kv.extend_from_slice(&(s.len() as u64).to_le_bytes());
+                    kv.extend_from_slice(s.as_bytes());
+                }
+                n_kv += 1;
+            };
+            push_arr("tokenizer.ggml.tokens", &vocab);
+            push_arr("tokenizer.ggml.merges", &merges);
+            let mut out = Vec::new();
+            out.extend_from_slice(b"GGUF");
+            out.extend_from_slice(&3u32.to_le_bytes());
+            out.extend_from_slice(&0u64.to_le_bytes());
+            out.extend_from_slice(&n_kv.to_le_bytes());
+            out.extend_from_slice(&kv);
+            std::fs::write(&path, out).unwrap();
+            let g = gguf::Gguf::open(&path).unwrap();
+            Tokenizer::from_gguf(&g).unwrap()
+        };
+
+        // Build a long document with punctuation-before-newline, headings, trailing spaces, and Unicode.
+        let mut doc = String::new();
+        for i in 0..180 {
+            doc.push_str(&format!(
+                "Section {i} Alpha Beta!\n#Heading_{i} the document and question?\n   trailing spaces   \nCafé naïve {i}\n"
+            ));
+        }
+        let doc_a = format!("{doc}+----------\n\n</document>\nAnswer all 6 questions.");
+        let doc_b = format!("{doc}+----------\n\n\nIn one sentence, who would need to read this document?");
+        let doc_c = format!("{doc}ExtraAlpha line directly after cached prefix!\nDone.");
+        let doc_exact_ext = format!("{doc_a}\nFollowupLine after exact cached entry.");
+
+        for (arch, pre) in [("qwen4", "qwen35"), ("inkling2_loop", "inkling")] {
+            let tok = build_tok(arch, pre);
+            // Reference serial tokenization on a fresh cache.
+            let serial_of = |s: &str| {
+                let mut v = Vec::new();
+                let nfc;
+                let s_nfc = if tok.normalize_nfc && !s.is_ascii() {
+                    use unicode_normalization::UnicodeNormalization;
+                    nfc = s.nfc().collect::<String>();
+                    nfc.as_str()
+                } else {
+                    s
+                };
+                tok.encode_plain_serial(s_nfc, &tok.res, &mut v).unwrap();
+                v
+            };
+
+            let ref_a = serial_of(&doc_a);
+            let ref_b = serial_of(&doc_b);
+            let ref_c = serial_of(&doc_c);
+            let ref_ext = serial_of(&doc_exact_ext);
+
+            // Populate cache with `doc_a`, then exercise prefix hits on `doc_b`, `doc_c`, `doc_exact_ext`.
+            assert_eq!(tok.encode_ordinary(&doc_a).unwrap(), ref_a, "{arch}/{pre}: doc_a");
+            assert!(
+                !tok.seg_cache.lock().unwrap()[0].checkpoints.is_empty(),
+                "{arch}/{pre}: checkpoints must be recorded"
+            );
+            assert_eq!(tok.encode_ordinary(&doc_b).unwrap(), ref_b, "{arch}/{pre}: doc_b");
+            assert_eq!(tok.encode_ordinary(&doc_c).unwrap(), ref_c, "{arch}/{pre}: doc_c");
+            assert_eq!(tok.encode_ordinary(&doc_exact_ext).unwrap(), ref_ext, "{arch}/{pre}: doc_exact_ext");
+            // Exact hit after prefix entries are populated.
+            assert_eq!(tok.encode_ordinary(&doc_b).unwrap(), ref_b, "{arch}/{pre}: doc_b exact");
+        }
+    }
+
+    #[test]
+    fn prefix_seg_cache_checkpoints_indented_tables_bit_exact() {
+        let dir = tempfile::tempdir().unwrap();
+        let build_tok = |arch: &str, pre: &str| {
+            let path = dir.path().join(format!("tbl_{arch}_{pre}.gguf"));
+            let mut vocab: Vec<String> = (0u8..=255u8).map(|b| Tokenizer::byte_encode(&[b])).collect();
+            for s in [
+                "th", "the", "an", "and", "in", "ing", "  ", "   ", "--", "----", "====", "Paid", "Total",
+                "Committee", "\n\n", "\r\n", "</", "document", "sentence", "123", "456", "!\n", "/\n",
+            ] {
+                vocab.push(Tokenizer::byte_encode(s.as_bytes()));
+            }
+            let merges: Vec<String> = [
+                ("t", "h"), ("th", "e"), ("a", "n"), ("an", "d"), ("i", "n"), ("in", "g"),
+                (" ", " "), ("-", "-"), ("!", "\n"), ("\n", "\n"), ("\r", "\n"), ("<", "/"),
+            ]
+            .into_iter()
+            .map(|(a, b)| format!("{} {}", Tokenizer::byte_encode(a.as_bytes()), Tokenizer::byte_encode(b.as_bytes())))
+            .collect();
+
+            let mut kv = Vec::new();
+            let mut n_kv = 0u64;
+            {
+                let mut push_str = |k: &str, v: &str| {
+                    kv.extend_from_slice(&(k.len() as u64).to_le_bytes());
+                    kv.extend_from_slice(k.as_bytes());
+                    kv.extend_from_slice(&8u32.to_le_bytes());
+                    kv.extend_from_slice(&(v.len() as u64).to_le_bytes());
+                    kv.extend_from_slice(v.as_bytes());
+                    n_kv += 1;
+                };
+                push_str("general.architecture", arch);
+                push_str("tokenizer.ggml.pre", pre);
+            }
+            let mut push_arr = |k: &str, arr: &[String]| {
+                kv.extend_from_slice(&(k.len() as u64).to_le_bytes());
+                kv.extend_from_slice(k.as_bytes());
+                kv.extend_from_slice(&9u32.to_le_bytes());
+                kv.extend_from_slice(&8u32.to_le_bytes());
+                kv.extend_from_slice(&(arr.len() as u64).to_le_bytes());
+                for s in arr {
+                    kv.extend_from_slice(&(s.len() as u64).to_le_bytes());
+                    kv.extend_from_slice(s.as_bytes());
+                }
+                n_kv += 1;
+            };
+            push_arr("tokenizer.ggml.tokens", &vocab);
+            push_arr("tokenizer.ggml.merges", &merges);
+            let mut out = Vec::new();
+            out.extend_from_slice(b"GGUF");
+            out.extend_from_slice(&3u32.to_le_bytes());
+            out.extend_from_slice(&0u64.to_le_bytes());
+            out.extend_from_slice(&n_kv.to_le_bytes());
+            out.extend_from_slice(&kv);
+            std::fs::write(&path, out).unwrap();
+            let g = gguf::Gguf::open(&path).unwrap();
+            Tokenizer::from_gguf(&g).unwrap()
+        };
+
+        // Long prefix followed by a ~1 KB indented ASCII table (modeling C19 Table 17)
+        // plus tricky whitespace-only lines, slashes, tabs, CRLF, digits, and NBSP.
+        let mut prefix = String::new();
+        for i in 0..80 {
+            prefix.push_str(&format!("Paragraph {i} describing relief data and totals.\n"));
+        }
+        let table_start = prefix.len();
+        prefix.push_str("TABLE 17.--VALUE AT REDUCED RATES\nTHE COMMITTEE\n\n");
+        for i in 0..16 {
+            prefix.push_str(&format!(
+                "  Row {i:02} Paid by Committee   | $11,573.{i:02} | $33,337.{i:02} | $44,910.{i:02}\n"
+            ));
+        }
+        prefix.push_str("  -------------------------+-----------+-----------+----------\n");
+        let doc_a = format!("{prefix}</document>\n");
+        let variants = [
+            format!("{prefix}\nIn one sentence, who would need to read this document?"),
+            format!("{prefix}   \nIn one sentence, after a spaces-only blank line?"),
+            format!("{prefix}/slash-leading-line\nAfter slash."),
+            format!("{prefix}\t/tab-then-slash\nAfter tab."),
+            format!("{prefix}123456\r\n  windows indented line\r\n   "),
+            format!("{prefix}\u{00A0}nbsp-leading-line\nDone."),
+        ];
+
+        for (arch, pre) in [
+            ("qwen4", "qwen35"),
+            ("inkling2_loop", "inkling"),
+            ("nemochonk", "tekken-num3"),
+        ] {
+            let tok = build_tok(arch, pre);
+            let serial_of = |s: &str| {
+                let mut v = Vec::new();
+                tok.encode_plain_serial(s, &tok.res, &mut v).unwrap();
+                v
+            };
+
+            let ref_a = serial_of(&doc_a);
+            assert_eq!(tok.encode_ordinary(&doc_a).unwrap(), ref_a, "{arch}/{pre}: doc_a");
+            let max_cp = tok
+                .seg_cache
+                .lock()
+                .unwrap()
+                .first()
+                .and_then(|e| e.checkpoints.last().map(|&(b, _)| b))
+                .unwrap_or(0);
+            assert!(
+                max_cp > table_start + 800 && prefix.len().saturating_sub(max_cp) <= 160,
+                "{arch}/{pre}: deepest checkpoint ({max_cp}) should land near the end of the indented table (table_start={table_start}, prefix_len={})",
+                prefix.len()
+            );
+            for (vi, v) in variants.iter().enumerate() {
+                let expected = serial_of(v);
+                let got = tok.encode_ordinary(v).unwrap();
+                assert_eq!(got, expected, "{arch}/{pre}: variant {vi} must match serial BPE bit-for-bit");
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_bpe_no_split_boundary_matches_serial_and_handles_trailing_utf8() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("par_nosplit.gguf");
+        let mut vocab: Vec<String> = (0u8..=255u8).map(|b| Tokenizer::byte_encode(&[b])).collect();
+        for s in ["th", "the", "an", "and", "\n\n"] {
+            vocab.push(Tokenizer::byte_encode(s.as_bytes()));
+        }
+        let merges: Vec<String> = [("t", "h"), ("th", "e"), ("a", "n"), ("an", "d"), ("\n", "\n")]
+            .into_iter()
+            .map(|(a, b)| format!("{} {}", Tokenizer::byte_encode(a.as_bytes()), Tokenizer::byte_encode(b.as_bytes())))
+            .collect();
+
+        let mut kv = Vec::new();
+        let mut n_kv = 0u64;
+        {
+            let mut push_str = |k: &str, v: &str| {
+                kv.extend_from_slice(&(k.len() as u64).to_le_bytes());
+                kv.extend_from_slice(k.as_bytes());
+                kv.extend_from_slice(&8u32.to_le_bytes());
+                kv.extend_from_slice(&(v.len() as u64).to_le_bytes());
+                kv.extend_from_slice(v.as_bytes());
+                n_kv += 1;
+            };
+            push_str("general.architecture", "qwen4");
+            push_str("tokenizer.ggml.pre", "qwen35");
+        }
+        let mut push_arr = |k: &str, arr: &[String]| {
+            kv.extend_from_slice(&(k.len() as u64).to_le_bytes());
+            kv.extend_from_slice(k.as_bytes());
+            kv.extend_from_slice(&9u32.to_le_bytes());
+            kv.extend_from_slice(&8u32.to_le_bytes());
+            kv.extend_from_slice(&(arr.len() as u64).to_le_bytes());
+            for s in arr {
+                kv.extend_from_slice(&(s.len() as u64).to_le_bytes());
+                kv.extend_from_slice(s.as_bytes());
+            }
+            n_kv += 1;
+        };
+        push_arr("tokenizer.ggml.tokens", &vocab);
+        push_arr("tokenizer.ggml.merges", &merges);
+        let mut out = Vec::new();
+        out.extend_from_slice(b"GGUF");
+        out.extend_from_slice(&3u32.to_le_bytes());
+        out.extend_from_slice(&0u64.to_le_bytes());
+        out.extend_from_slice(&n_kv.to_le_bytes());
+        out.extend_from_slice(&kv);
+        std::fs::write(&path, out).unwrap();
+        let g = gguf::Gguf::open(&path).unwrap();
+        let tok = Tokenizer::from_gguf(&g).unwrap();
+
+        let serial_of = |s: &str| {
+            let mut v = Vec::new();
+            tok.encode_plain_serial(s, &tok.res, &mut v).unwrap();
+            v
+        };
+
+        // 1) >= 2048 bytes with zero safe split boundaries (all lines start with '/'), ending in multi-byte UTF-8 `'é'`.
+        let mut utf8_text = "/0123456789/the/and/0123456789\n".repeat(90);
+        utf8_text.push('é');
+        assert!(utf8_text.len() >= 2048);
+        assert_eq!(tok.encode_ordinary(&utf8_text).unwrap(), serial_of(&utf8_text));
+
+        // 2) >= 2048 bytes with zero safe split boundaries ending in multi-byte BPE token `"the"`.
+        let mut ascii_text = "/0123456789/0123456789\n".repeat(100);
+        ascii_text.push_str("/the");
+        assert!(ascii_text.len() >= 2048);
+        assert_eq!(tok.encode_ordinary(&ascii_text).unwrap(), serial_of(&ascii_text));
+
+        // 3) Prefix-cache hit followed by >= 2048-byte uncached tail with zero safe split boundaries ending in `"and"`.
+        let mut prefix = String::new();
+        for i in 0..80 {
+            prefix.push_str(&format!("Line {i} the and\n#Heading_{i}\n"));
+        }
+        let doc_a = format!("{prefix}Alpha end.");
+        let _ = tok.encode_ordinary(&doc_a).unwrap();
+        let mut doc_b = prefix.clone();
+        doc_b.push_str(&"/9876543210/9876543210\n".repeat(100));
+        doc_b.push_str("/and");
+        assert_eq!(tok.encode_ordinary(&doc_b).unwrap(), serial_of(&doc_b));
     }
 }

@@ -373,19 +373,12 @@ fn main() -> Result<()> {
     {
         let _ = (tp_size, devices_spec);
         let g = gguf::Gguf::open(&model_path)?;
-        let sc_path = model_path.with_extension("qsc");
         let sc_align: u64 = if cfg!(target_os = "macos") { 16384 } else { 4096 };
-        let sc = match sidecar::Sidecar::open(&sc_path) {
-            Ok(s) if !s.needs_rebuild(&g) && s.header().align >= sc_align => s,
-            _ => {
-                sidecar::build(&g, &sc_path, sc_align)?;
-                sidecar::Sidecar::open(&sc_path)?
-            }
-        };
+        let gpu = vk::Gpu::new()?;
+        let sc = model::weight_image::open(&g, &gpu, sc_align, 0)?;
         let dense = flag_s("--dense-override").map(PathBuf::from);
         let cfg = model::flint::FlintConfig::from_gguf(&g)?;
         let tok = tokenizer::Tokenizer::from_gguf(&g)?;
-        let gpu = vk::Gpu::new()?;
         let mut fl = if verify {
             let width = if has("--verify-four") { 4 } else { 2 };
             model::flint_gpu::FlintGpu::new_verify_probe(&g, &cfg, &sc, &gpu, ctx, width, has("--adaptive"))?

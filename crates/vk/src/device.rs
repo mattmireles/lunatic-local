@@ -438,6 +438,11 @@ impl Gpu {
         false
     }
 
+    /// Metal-only: shaders compile as Metal 4 and can call `matmul2d`.
+    pub fn has_matmul2d(&self) -> bool {
+        false
+    }
+
     /// Metal-only: Apple GPU family (7=M1, 8=M2, 9=M3/M4, 10=M5, 11=M6+). 0 on non-Metal backends.
     pub fn apple_family(&self) -> u32 {
         0

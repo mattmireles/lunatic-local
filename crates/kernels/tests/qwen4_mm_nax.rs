@@ -102,7 +102,7 @@ fn qwen4_mm_nax_f32_and_f16_out_match_cpu() {
         }
     }
 
-    // Also verify OUT_MODE=2 (HC_UP_MIX NAX) and OUT_MODE=3 (Fused per-WG greedy argmax NAX at BN=8):
+    // Also verify OUT_MODE=2 (HC_UP_MIX, `simdgroup_matrix` on every GPU) and OUT_MODE=3 (Fused per-WG greedy argmax NAX at BN=8):
     {
         use kernels::inkling::{ink_op_push, pipe_ink_op_spec, OP_ARGMAX_REDUCE};
         let (m, n, k) = (133usize, 8usize, 512usize);

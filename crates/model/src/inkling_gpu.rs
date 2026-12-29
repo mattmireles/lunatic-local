@@ -22,6 +22,8 @@ pub struct SpecStats {
     pub draft_secs: f64,
     pub inject_secs: f64,
     pub verify_secs: f64,
+    /// Filled by the Qwen4 decode loop only.
+    pub log: crate::qwen4_spec::DecodeLog,
 }
 use anyhow::{bail, Context, Result};
 use gguf::Gguf;

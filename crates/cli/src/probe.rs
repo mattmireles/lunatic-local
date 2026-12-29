@@ -346,7 +346,7 @@ pub fn evaluate_fit(host: &HostInfo, opts: &ProbeOptions) -> Vec<FitEntry> {
                         } else if ratio <= 0.98 {
                             FitStatus::Tight
                         } else if tp == 1
-                            && (target_id == "apple-silicon" || uma)
+                            && (target_id == "apple-silicon" || uma || is_cuda)
                             && matches!(model.arch, "qwen4exp" | "qwen35moe" | "nemochonk")
                             && !matches!(quant.name, "MXFP8" | "MXFP4+MXFP8")
                             && !(model.arch == "nemochonk" && target_id != "apple-silicon")
@@ -388,11 +388,15 @@ pub fn evaluate_fit(host: &HostInfo, opts: &ProbeOptions) -> Vec<FitEntry> {
                             status,
                             hint,
                         };
-                        if status.runnable() {
+                        if status.runnable() && status != FitStatus::StreamingMoe {
                             best = Some(entry);
                             break;
                         }
-                        best = Some(entry);
+                        if status == FitStatus::StreamingMoe
+                            || best.as_ref().is_none_or(|b| b.status != FitStatus::StreamingMoe)
+                        {
+                            best = Some(entry);
+                        }
                     }
 
                     if let Some(entry) = best {
@@ -495,7 +499,7 @@ fn build_hint(
         if model.supports_vision_on(target_id) && tp == 1 && !target_id.starts_with("amd-rdna") {
             parts.push("1..64 slots (paged Global KV + batched DFlash-2); lazy CUDA vision (HF/mmproj, 0 MiB idle, +~3.65 GiB on first image); excludes optional DFlash-2 (~1.88 GiB)".into());
         } else if model.supports_vision_on(target_id) {
-            parts.push("single slot; Vulkan mmproj vision on AMD RDNA Wave32 (50L ViT, ~1.6 GiB Q8_0 resident from startup; trunk stays K-quant GGUF only); excludes optional DFlash-2 (~1.88 GiB)".into());
+            parts.push("single slot; Vulkan mmproj vision on AMD RDNA Wave32 (50L ViT, ~1.6 GiB Q8_0 resident from startup; trunk stays K-quant/Q8_0/IQ4_XS GGUF); excludes optional DFlash-2 (~1.88 GiB)".into());
         } else {
             parts.push("single-slot text only; excludes optional DFlash-2 (~1.88 GiB)".into());
         }
@@ -1138,7 +1142,7 @@ fn sysctl_string(name: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn sysctl_u64(name: &str) -> Option<u64> {
+pub(crate) fn sysctl_u64(name: &str) -> Option<u64> {
     use std::ffi::{c_char, c_int, c_void, CString};
     unsafe extern "C" {
         fn sysctlbyname(
@@ -1799,6 +1803,25 @@ mod tests {
     }
 
     #[test]
+    fn qwen35_nvfp4_runnable_on_intel_arc() {
+        let mut host = mock_mac(32.0, 23.0);
+        host.matched_target_id = Some("intel-arc");
+        host.gpus[0].vendor = GpuVendor::Intel;
+        host.gpus[0].backend = BackendKind::Vulkan;
+        host.gpus[0].supports_asr = true;
+        let rows = evaluate_fit(&host, &ProbeOptions { show_all: true, ..Default::default() });
+        let row = |id: &str, quant: &str| {
+            rows.iter()
+                .find(|e| e.model.id == id && e.quant.name == quant)
+                .unwrap_or_else(|| panic!("{id}/{quant} must be listed on Intel Arc"))
+        };
+        let e = row("qwen35-9b", "NVFP4");
+        assert!(e.status.runnable(), "qwen35-9b/NVFP4 on Intel Arc: {:?}", e.status);
+        let e = row("qwen35-27b", "NVFP4");
+        assert!(e.status.runnable(), "qwen35-27b/NVFP4 on Intel Arc: {:?}", e.status);
+    }
+
+    #[test]
     fn transcribe_30b_probe_on_apple_silicon() {
         let mac64 = mock_mac(64.0, 48.0);
         let opts_all = ProbeOptions { kind: Some(ModelKind::Asr), show_all: true, ..Default::default() };
@@ -2421,16 +2444,15 @@ mod tests {
         assert!(q8_128k.status.runnable());
         assert!(q8_128k.hint.contains("--tp 4"), "{}", q8_128k.hint);
 
-        // A single RTX 3090 cannot hold the 36.8 GiB Q8_0 trunk alone; `--show-all` still explains the multi-GPU options.
+        // A single RTX 3090 cannot hold the 36.8 GiB Q8_0 trunk resident, so it runs via CUDA NVMe MoE streaming.
         let one = mock_cuda_pair("RTX 3090", 23.58, (8, 6), "nvidia-ampere", 1);
         let entries = evaluate_fit(&one, &ProbeOptions { ctx: 32768, show_all: true, ..Default::default() });
         let q8 = entries
             .iter()
             .find(|e| e.model.id == "qwen4-35b-a3b" && e.quant.name == "Q8_0")
-            .expect("Qwen4 Q8_0 should be listed with --show-all on 1x RTX 3090");
+            .expect("Qwen4 Q8_0 should be listed on 1x RTX 3090");
         assert_eq!(q8.tp, 1);
-        assert!(!q8.status.runnable());
-        assert!(q8.hint.contains("--tp 2") && q8.hint.contains("--tp 4"), "{}", q8.hint);
+        assert_eq!(q8.status, FitStatus::StreamingMoe);
     }
 
     #[test]
@@ -2977,15 +2999,18 @@ mod tests {
                 e.status
             );
         }
-        for quant in ["NVFP4", "Q8_0"] {
-            let e = n1x_row("qwen36-35b-a3b", quant);
-            assert_eq!(
-                e.status,
-                FitStatus::TooLarge,
-                "qwen36-35b-a3b/{quant} on 16 GiB N1X must not be runnable"
-            );
-            assert_ne!(e.status, FitStatus::StreamingMoe);
-        }
+        let e_q8 = n1x_row("qwen36-35b-a3b", "Q8_0");
+        assert_eq!(
+            e_q8.status,
+            FitStatus::TooLarge,
+            "qwen36-35b-a3b/Q8_0 on 16 GiB N1X must not be runnable"
+        );
+        let e_nv = n1x_row("qwen36-35b-a3b", "NVFP4");
+        assert_eq!(
+            e_nv.status,
+            FitStatus::StreamingMoe,
+            "qwen36-35b-a3b/NVFP4 on 16 GiB N1X is runnable via CUDA NVMe MoE streaming"
+        );
     }
 
     #[test]

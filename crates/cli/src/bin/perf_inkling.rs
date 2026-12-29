@@ -753,18 +753,9 @@ OPTIONS:
 
         let g = Gguf::open(model)?;
         let cfg = InklingConfig::from_gguf(&g)?;
-        let sc_path = model.with_extension("qsc");
         let sc_align: u64 = if cfg!(target_os = "macos") { 16384 } else { 4096 };
-        let stale = match sidecar::Sidecar::open(&sc_path) {
-            Ok(s) => s.needs_rebuild(&g) || s.header().align < sc_align,
-            Err(_) => true,
-        };
-        if stale {
-            println!("building sidecar {} (align {sc_align})...", sc_path.display());
-            sidecar::build(&g, &sc_path, sc_align)?;
-        }
-        let sc = sidecar::Sidecar::open(&sc_path)?;
         let gpu = vk::Gpu::new()?;
+        let sc = model::weight_image::open(&g, &gpu, sc_align, 0)?;
 
         let t0 = std::time::Instant::now();
         let mut graph = InklingGpu::new_with_batch(&g, &cfg, &sc, &gpu, ctx, batch_m)?;

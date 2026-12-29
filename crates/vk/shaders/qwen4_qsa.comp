@@ -278,7 +278,9 @@ void main() {
         uint rows = ms ? m_lim : BATCH_M;
         if (wg < pc.n_head) {
             uint h = wg;
-            for (uint m = 0u; m < rows; ++m) {
+            uint m0 = (gl_NumWorkGroups.y > 1u) ? gl_WorkGroupID.y : 0u;
+            uint m1 = (gl_NumWorkGroups.y > 1u) ? min(m0 + 1u, rows) : rows;
+            for (uint m = m0; m < m1; ++m) {
                 uint pos = ms ? b7u.u[Q4_MS_POS_OFF + m] : (pos0 + m);
                 uint off = (m * pc.n_head + h) * hd;
                 float qv = (t < hd) ? b0f.f[off + t] : 0.0;
@@ -296,6 +298,20 @@ void main() {
             uint pool_layer_off = pc.layer * (pc.ctx >> 2u) * hd2;
             bool replay_commit = (rmode & 0x40000000u) != 0u;
             bool tree_mode = (rmode & 0x08000000u) != 0u;
+            if (tree_mode && !replay_commit) {
+                uint m0 = (gl_NumWorkGroups.y > 1u) ? gl_WorkGroupID.y : 0u;
+                uint m1 = (gl_NumWorkGroups.y > 1u) ? min(m0 + 1u, BATCH_M) : BATCH_M;
+                for (uint m = m0; m < m1; ++m) {
+                    uint pos = pos0 + m;
+                    float kv = (t < hd) ? b1f.f[m * hd + t] : 0.0;
+                    float kv_hi = subgroupShuffleXor(kv, 1u);
+                    if (t < hd && (t & 1u) == 0u) {
+                        b3u.u[raw_layer_off + (pos & IDX_RAW_MASK) * hd2 + (t >> 1u)] = packHalf2x16(vec2(kv, kv_hi));
+                    }
+                }
+                return;
+            }
+            if (gl_WorkGroupID.y != 0u) return;
             if (replay_commit) {
                 if (!tree_mode) { return; }
                 uint n_kept = rmode & 0xFFu;

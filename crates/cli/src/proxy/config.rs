@@ -17,6 +17,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--draft",
     "--n-draft",
     "--spec-margin",
+    "--spec-reject",
     "--reasoning-effort",
     "--default-temperature",
     "--mmproj",
@@ -25,6 +26,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--pp",
     "--devices",
     "--ple",
+    "--sidecar",
     "--moe-stream",
     "--moe-cache-mb",
     "--moe-cache-bias",
@@ -571,7 +573,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
         let cfg = Config::parse(
-            "models:\n  a:\n    path: a.gguf\n    args: [\"--draft\", \"my drafts/d.gguf\", \"--ple\", \"tables/p.gguf\", \"--mmproj\", \"/abs/mmproj.gguf\", \"--vad-model\", \"vad/silero.bin\", \"--vad-threshold\", \"0.45\", \"--vad-min-speech-ms\", \"80\", \"--vad-min-silence-ms\", \"300\", \"--vad-pad-ms\", \"250\", \"--vad\", \"--no-speech-threshold\", \"0.75\", \"--logprob-threshold\", \"-1.5\", \"--compression-ratio-threshold\", \"2.8\", \"--no-whisper-filter\", \"--no-draft\", \"--kv-q8\", \"--tp\", \"2\", \"--devices\", \"0,1\", \"--quant\", \"q4_1\", \"--device\", \"0\", \"--mode\", \"clean\", \"--default-temperature\", \"0.7\", \"--cpu\"]\ngroups:\n  g:\n    models: [a]\n",
+            "models:\n  a:\n    path: a.gguf\n    args: [\"--draft\", \"my drafts/d.gguf\", \"--ple\", \"tables/p.gguf\", \"--mmproj\", \"/abs/mmproj.gguf\", \"--vad-model\", \"vad/silero.bin\", \"--vad-threshold\", \"0.45\", \"--vad-min-speech-ms\", \"80\", \"--vad-min-silence-ms\", \"300\", \"--vad-pad-ms\", \"250\", \"--vad\", \"--no-speech-threshold\", \"0.75\", \"--logprob-threshold\", \"-1.5\", \"--compression-ratio-threshold\", \"2.8\", \"--no-whisper-filter\", \"--no-draft\", \"--kv-q8\", \"--tp\", \"2\", \"--devices\", \"0,1\", \"--quant\", \"q4_1\", \"--device\", \"0\", \"--mode\", \"clean\", \"--default-temperature\", \"0.7\", \"--spec-reject\", \"off\", \"--sidecar\", \"memory\", \"--cpu\"]\ngroups:\n  g:\n    models: [a]\n",
             base,
         )
         .unwrap();
@@ -616,6 +618,10 @@ mod tests {
                 "clean",
                 "--default-temperature",
                 "0.7",
+                "--spec-reject",
+                "off",
+                "--sidecar",
+                "memory",
                 "--cpu",
             ]
         );

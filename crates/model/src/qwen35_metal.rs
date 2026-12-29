@@ -221,17 +221,8 @@ impl Qwen35MetalEngine {
             let g_dft = Gguf::open(dp)?;
             if g_dft.meta.get_str("general.architecture") == Some("dflash") {
                 let dcfg = crate::dflash_gpu::DFlashConfig::from_gguf(&g_dft)?;
-                let qsc_dft = dp.with_extension("qsc");
                 let req_align: u64 = if cfg!(target_os = "macos") { 16384 } else { 4096 };
-                let need_build = match Sidecar::open(&qsc_dft) {
-                    Ok(s) => s.needs_rebuild(&g_dft) || s.header().align < req_align,
-                    Err(_) => true,
-                };
-                if need_build {
-                    eprintln!("building DFlash sidecar {} (align={req_align})...", qsc_dft.display());
-                    sidecar::build(&g_dft, &qsc_dft, req_align)?;
-                }
-                let sc_dft = Sidecar::open(&qsc_dft)?;
+                let sc_dft = crate::weight_image::open(&g_dft, gpu, req_align, sc.working_set())?;
                 pf.init_dflash_taps(gpu, cfg.n_embd as usize, &dcfg.target_layers, PF_CHUNK)?;
                 let runner = DFlashGpu::new(
                     &dec,

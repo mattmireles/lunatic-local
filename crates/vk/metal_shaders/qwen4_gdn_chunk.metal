@@ -83,7 +83,8 @@ kernel void main0(
 
     uint n_segs = ((fr[3] & 0x40000000u) != 0u) ? fr[5] : 0u;
     uint raw_n = (pc.n_tokens > 0u) ? pc.n_tokens : fr[3];
-    bool ro_verify = (n_segs > 0u) || ((raw_n & 0x20000000u) != 0u);
+    bool seg_write = (n_segs > 0u) && ((fr[7] & 0x80000000u) != 0u) && ((fr[3] & 0x20000000u) == 0u);
+    bool ro_verify = ((n_segs > 0u) && !seg_write) || ((raw_n & 0x20000000u) != 0u);
     uint tok_off = 0u;
     uint N = raw_n & 0x0FFFFFFFu;
     if (n_segs > 0u) {
@@ -95,10 +96,10 @@ kernel void main0(
     }
     if (N == 0u) return;
 
-    uint live_slot = fr[1];
+    uint live_slot = seg_write ? ((fr[7] >> (4u * tgid.z)) & 0xFu) : fr[1];
     bool st_f16 = (pc.snap_stride & 0x80000000u) != 0u;
     uint snap_stride = pc.snap_stride & 0x7FFFFFFFu;
-    uint st_base = live_slot * snap_stride + (pc.block * pc.n_v_heads + h) * D * D + v0 * D;
+    ulong st_base = ulong(live_slot) * ulong(snap_stride) + ulong(pc.block * pc.n_v_heads + h) * D * D + v0 * D;
     device half* st_h = reinterpret_cast<device half*>(st);
 
     uint st_sg_j = sg & 1u;
@@ -107,7 +108,15 @@ kernel void main0(
     uint st_i0   = st_sg_i * 32u;
 
     simdgroup_float8x8 s_reg[4][4];
-    if (st_f16) {
+    if (seg_write) {
+        #pragma unroll
+        for (uint r = 0u; r < 4u; ++r) {
+            #pragma unroll
+            for (uint c = 0u; c < 4u; ++c) {
+                s_reg[r][c] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+            }
+        }
+    } else if (st_f16) {
         #pragma unroll
         for (uint r = 0u; r < 4u; ++r) {
             #pragma unroll

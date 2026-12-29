@@ -1645,7 +1645,7 @@ pub fn evaluate_decisions(
     };
 
     let has_box = questions.iter().any(|q| matches!(q.kind, QuestionKind::Box { .. }));
-    let mut eng = match engine.lock() {
+    let mut eng = match crate::ASIDE.lock(engine) {
         Ok(g) => g,
         Err(_) => {
             return Err(mk_err(

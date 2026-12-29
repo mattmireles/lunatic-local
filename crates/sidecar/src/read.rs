@@ -13,12 +13,15 @@ use std::path::{Path, PathBuf};
 
 pub struct Sidecar {
     path: PathBuf,
-    file: File,
+    /// `None` when the image was laid out in memory and has no file behind it.
+    file: Option<File>,
     header: SidecarHeader,
     mmap: std::sync::Arc<memmap2::MmapRaw>,
     /// Set true when the GPU backend imports `mmap` zero-copy in-place (e.g. Metal UMA `newBufferWithBytesNoCopy`),
     /// so `advise_dontneed` does not evict GPU-wired weight pages.
     zero_copy_pinned: std::sync::atomic::AtomicBool,
+    /// Working set the model needs besides this image, as [`crate::open_or_build`] was told.
+    pub(crate) reserved: u64,
 }
 
 fn os_page_mask() -> usize {
@@ -45,8 +48,25 @@ impl Sidecar {
         Self::open_inner(path, false)
     }
 
+    /// The file behind the mapping. Only MoE streaming reads it, and a streaming sidecar always has one.
     pub fn file(&self) -> &File {
-        &self.file
+        self.file.as_ref().expect("an in-memory weight image has no file")
+    }
+
+    /// True when the image is anonymous memory: the OS can swap it but never drop and re-read it.
+    pub fn in_memory(&self) -> bool {
+        self.file.is_none()
+    }
+
+    pub(crate) fn from_memory(gguf_path: PathBuf, header: SidecarHeader, image: memmap2::Mmap) -> Sidecar {
+        Sidecar {
+            path: gguf_path,
+            file: None,
+            header,
+            mmap: std::sync::Arc::new(image.into()),
+            zero_copy_pinned: std::sync::atomic::AtomicBool::new(false),
+            reserved: 0,
+        }
     }
 
     pub fn open(path: &Path) -> Result<Sidecar> {
@@ -182,13 +202,15 @@ impl Sidecar {
 
         Ok(Sidecar {
             path: path.to_path_buf(),
-            file: f,
+            file: Some(f),
             header,
             mmap: std::sync::Arc::new(mmap),
             zero_copy_pinned: std::sync::atomic::AtomicBool::new(false),
+            reserved: 0,
         })
     }
 
+    /// The sidecar file, or the source GGUF when the image is in memory.
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -204,6 +226,11 @@ impl Sidecar {
 
     pub fn raw_bytes(&self) -> &[u8] {
         unsafe { std::slice::from_raw_parts(self.mmap.as_ptr(), self.mmap.len()) }
+    }
+
+    /// This image plus the KV and state its model needs: what a drafter opened beside it must leave alone.
+    pub fn working_set(&self) -> u64 {
+        (self.mmap.len() as u64).saturating_add(self.reserved)
     }
 
     pub fn mark_zero_copy_pinned(&self) {
@@ -260,8 +287,9 @@ impl Sidecar {
     }
 
     /// Release OS page-cache pages backing a tensor after GPU upload (keeps RSS flat on 30 GiB UMA).
+    /// An in-memory image has no file to read the pages back from, so it stays put.
     pub fn advise_dontneed(&self, e: &Entry) {
-        if self.zero_copy_pinned.load(std::sync::atomic::Ordering::Acquire) {
+        if self.in_memory() || self.zero_copy_pinned.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
         let mask = os_page_mask();
@@ -286,7 +314,7 @@ impl Sidecar {
     }
 
     pub fn advise_dontneed_all(&self) {
-        if self.zero_copy_pinned.load(std::sync::atomic::Ordering::Acquire) {
+        if self.in_memory() || self.zero_copy_pinned.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
         unsafe {

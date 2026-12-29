@@ -27,6 +27,7 @@ pub mod flint;
 pub mod glimmer;
 pub mod inkling;
 pub mod qwen4;
+pub mod qwen4_lm_head;
 pub mod vision;
 pub use qwen4::Q4_GDN_CHUNK_GY;
 

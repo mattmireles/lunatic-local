@@ -7,13 +7,16 @@ pub struct Rng(u64);
 
 impl Rng {
     pub fn new(seed: u64) -> Self { Self(seed.max(1)) }
-    pub fn next_f64(&mut self) -> f64 {
+    pub fn next_u64(&mut self) -> u64 {
         let mut x = self.0;
         x ^= x >> 12;
         x ^= x << 25;
         x ^= x >> 27;
         self.0 = x;
-        ((x.wrapping_mul(0x2545F4914F6CDD1D) >> 11) as f64) / (1u64 << 53) as f64
+        x.wrapping_mul(0x2545F4914F6CDD1D)
+    }
+    pub fn next_f64(&mut self) -> f64 {
+        ((self.next_u64() >> 11) as f64) / (1u64 << 53) as f64
     }
 }
 
@@ -41,34 +44,16 @@ impl SampleCfg {
 /// more, and it keeps sampling off the iteration profile
 const MAX_K: usize = 64;
 
-/// Exact normalized sampling distribution matching `sample()` (`MAX_K=64` cap, `temp`, `min_p`, `top_p`).
-pub fn target_distribution(logits: &[f32], cfg: &SampleCfg) -> (Vec<u32>, Vec<f32>) {
-    let k = if cfg.top_k == 0 { MAX_K } else { cfg.top_k as usize }.min(MAX_K);
-    let mut top: Vec<(f32, u32)> = Vec::with_capacity(k);
-    for (i, &v) in logits.iter().enumerate() {
-        if !v.is_finite() {
-            continue;
-        }
-        if top.len() < k {
-            top.push((v, i as u32));
-            if top.len() == k {
-                top.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-            }
-        } else if v > top[k - 1].0 {
-            top[k - 1] = (v, i as u32);
-            top.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        }
-    }
+/// Shared softmax + `min_p` + `top_p` + normalization over a descending-sorted top-k candidate list.
+fn finalize_top_k(top: &[(f32, u32)], cfg: &SampleCfg) -> (Vec<u32>, Vec<f32>) {
     if top.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    top.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    if !(cfg.temp > 0.0 && cfg.temp.is_finite()) {
+        return (vec![top[0].1], vec![1.0]);
+    }
     let max = top[0].0;
-    let inv_t = if cfg.temp > 0.0 && cfg.temp.is_finite() {
-        1.0 / f64::from(cfg.temp)
-    } else {
-        f64::INFINITY
-    };
+    let inv_t = 1.0 / f64::from(cfg.temp);
     let mut probs: Vec<f32> = top
         .iter()
         .map(|&(v, _)| ((f64::from(v) - f64::from(max)) * inv_t).exp() as f32)
@@ -104,6 +89,248 @@ pub fn target_distribution(logits: &[f32], cfg: &SampleCfg) -> (Vec<u32>, Vec<f3
         probs[0] = 1.0;
     }
     (ids, probs)
+}
+
+/// Exact normalized sampling distribution matching `sample()` (`MAX_K=64` cap, `temp`, `min_p`, `top_p`).
+pub fn target_distribution(logits: &[f32], cfg: &SampleCfg) -> (Vec<u32>, Vec<f32>) {
+    let k = if cfg.top_k == 0 { MAX_K } else { cfg.top_k as usize }.min(MAX_K);
+    let mut top: Vec<(f32, u32)> = Vec::with_capacity(k);
+    let mut rest = 0;
+    while top.len() < k && rest < logits.len() {
+        if logits[rest].is_finite() {
+            top.push((logits[rest], rest as u32));
+        }
+        rest += 1;
+    }
+    top.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    // Few values make the top k, so look for them in blocks, which the compiler turns into vector compares.
+    for (b, block) in logits[rest..].chunks(64).enumerate() {
+        let floor = top[k - 1].0;
+        if !block.iter().fold(false, |any, &v| any | (v > floor)) {
+            continue;
+        }
+        for (j, &v) in block.iter().enumerate() {
+            if v > top[k - 1].0 && v.is_finite() {
+                top[k - 1] = (v, (rest + b * 64 + j) as u32);
+                top.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            }
+        }
+    }
+    finalize_top_k(&top, cfg)
+}
+
+/// Sort and deduplicate a mutable slice of GPU `survived_tiles` in place once per verify step,
+/// returning the unique tile count. Passing `&buf[..n]` to `target_distribution_sparse_tiles`
+/// or `sample_logits_sparse_tiles` across all `M` rows skips per-row allocation and sorting.
+pub fn sort_survived_tiles(tiles: &mut [u32]) -> usize {
+    if tiles.len() <= 1 {
+        return tiles.len();
+    }
+    // Fast O(N + W) stack-bitset sort+dedup for dense/medium surviving lists (`tile < 16384`, covering V <= 524,288).
+    const BITSET_WORDS: usize = 256; // 16,384 bits = 2 KiB on stack
+    const BITSET_MAX: u32 = (BITSET_WORDS * 64) as u32;
+    if tiles.len() > 256 && tiles.iter().all(|&t| t < BITSET_MAX) {
+        let mut bits = [0u64; BITSET_WORDS];
+        let mut max_w = 0usize;
+        for &t in tiles.iter() {
+            let w = (t >> 6) as usize;
+            bits[w] |= 1u64 << (t & 63);
+            if w > max_w {
+                max_w = w;
+            }
+        }
+        let mut write = 0usize;
+        for (w, &word_init) in bits[..=max_w].iter().enumerate() {
+            let mut word = word_init;
+            let base = (w as u32) << 6;
+            while word != 0 {
+                let b = word.trailing_zeros();
+                tiles[write] = base + b;
+                write += 1;
+                word &= word - 1;
+            }
+        }
+        return write;
+    }
+    tiles.sort_unstable();
+    let mut write = 1usize;
+    for read in 1..tiles.len() {
+        if tiles[read] != tiles[write - 1] {
+            tiles[write] = tiles[read];
+            write += 1;
+        }
+    }
+    write
+}
+
+#[inline]
+fn is_strictly_ascending(tiles: &[u32]) -> bool {
+    tiles.windows(2).all(|w| w[0] < w[1])
+}
+
+#[inline]
+fn scan_span_top_k(
+    slice: &[f32],
+    start: usize,
+    k: usize,
+    top: &mut Vec<(f32, u32)>,
+    is_sorted: &mut bool,
+) {
+    let mut off = 0usize;
+    if !*is_sorted {
+        while top.len() < k && off < slice.len() {
+            let v = slice[off];
+            if v.is_finite() {
+                top.push((v, (start + off) as u32));
+            }
+            off += 1;
+        }
+        if top.len() < k {
+            return;
+        }
+        top.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        *is_sorted = true;
+    }
+    let rem = &slice[off..];
+    let base = start + off;
+    // Scan contiguous runs in 64-float SIMD blocks (matching `target_distribution` throughput on dense runs)
+    // and fast 32-float SIMD checks on single surviving tiles.
+    let mut pos = 0usize;
+    while pos + 64 <= rem.len() {
+        let block = &rem[pos..pos + 64];
+        let floor = top[k - 1].0;
+        if block.iter().fold(false, |any, &v| any | (v > floor)) {
+            for (j, &v) in block.iter().enumerate() {
+                if v > top[k - 1].0 && v.is_finite() {
+                    top[k - 1] = (v, (base + pos + j) as u32);
+                    top.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                }
+            }
+        }
+        pos += 64;
+    }
+    if pos < rem.len() {
+        let tail = &rem[pos..];
+        let floor = top[k - 1].0;
+        let any_above = if let Ok(arr) = <&[f32; 32]>::try_from(tail) {
+            arr.iter().fold(false, |any, &v| any | (v > floor))
+        } else {
+            tail.iter().fold(false, |any, &v| any | (v > floor))
+        };
+        if any_above {
+            for (j, &v) in tail.iter().enumerate() {
+                if v > top[k - 1].0 && v.is_finite() {
+                    top[k - 1] = (v, (base + pos + j) as u32);
+                    top.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                }
+            }
+        }
+    }
+}
+
+/// Exact normalized sampling distribution scanning ONLY the surviving `tiles` of a ranked LM head row.
+///
+/// Sorts and deduplicates `tiles` in ascending order (zero-copy fast path if already strictly ascending,
+/// e.g. after calling `sort_survived_tiles` once per step) and coalesces adjacent surviving tiles into
+/// contiguous spans so tie-breaking and FP32/FP64 accumulation are **bit-for-bit identical** to
+/// `target_distribution` over a dense row where non-surviving tiles are `-inf`, while never reading
+/// non-surviving (potentially stale) slices of `logits`.
+pub fn target_distribution_sparse_tiles(
+    logits: &[f32],
+    tiles: &[u32],
+    tile_cols: usize,
+    vocab: usize,
+    cfg: &SampleCfg,
+) -> (Vec<u32>, Vec<f32>) {
+    let limit = vocab.min(logits.len());
+    if limit == 0 || tile_cols == 0 || tiles.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let owned: Vec<u32>;
+    let ordered: &[u32] = if is_strictly_ascending(tiles) {
+        tiles
+    } else {
+        let mut v = tiles.to_vec();
+        let n = sort_survived_tiles(&mut v);
+        v.truncate(n);
+        owned = v;
+        &owned
+    };
+
+    let k = if cfg.top_k == 0 { MAX_K } else { cfg.top_k as usize }.min(MAX_K);
+    let mut top: Vec<(f32, u32)> = Vec::with_capacity(k);
+    let mut is_sorted = false;
+
+    let mut idx = 0usize;
+    while idx < ordered.len() {
+        let t0 = ordered[idx];
+        let start = (t0 as usize).saturating_mul(tile_cols);
+        if start >= limit {
+            break;
+        }
+        // Coalesce consecutive surviving tiles `[t0, t0+1, ..., t_end]` into one contiguous SIMD span.
+        let mut t_end = t0;
+        idx += 1;
+        while idx < ordered.len() && ordered[idx] == t_end + 1 {
+            t_end = ordered[idx];
+            idx += 1;
+        }
+        let end = ((t_end as usize).saturating_add(1)).saturating_mul(tile_cols).min(limit);
+        scan_span_top_k(&logits[start..end], start, k, &mut top, &mut is_sorted);
+    }
+    if !is_sorted {
+        top.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    }
+    finalize_top_k(&top, cfg)
+}
+
+/// Sample one token ID scanning ONLY the surviving `tiles` of a ranked LM head row.
+/// Bit-for-bit identical (output token and RNG state) to `sample()` over a dense row with `-inf` elsewhere.
+pub fn sample_logits_sparse_tiles(
+    logits: &[f32],
+    tiles: &[u32],
+    tile_cols: usize,
+    vocab: usize,
+    cfg: &SampleCfg,
+    rng: &mut Rng,
+) -> u32 {
+    if cfg.temp <= 0.0 {
+        let limit = vocab.min(logits.len());
+        if limit == 0 || tile_cols == 0 || tiles.is_empty() {
+            return 0;
+        }
+        let owned: Vec<u32>;
+        let ordered: &[u32] = if is_strictly_ascending(tiles) {
+            tiles
+        } else {
+            let mut v = tiles.to_vec();
+            let n = sort_survived_tiles(&mut v);
+            v.truncate(n);
+            owned = v;
+            &owned
+        };
+        let mut best = 0u32;
+        let mut bv = f32::NEG_INFINITY;
+        for &tile in ordered {
+            let start = (tile as usize).saturating_mul(tile_cols);
+            if start >= limit {
+                break;
+            }
+            let end = start.saturating_add(tile_cols).min(limit);
+            for (j, &v) in logits[start..end].iter().enumerate() {
+                if v > bv {
+                    bv = v;
+                    best = (start + j) as u32;
+                }
+            }
+        }
+        return best;
+    }
+    let (ids, probs) = target_distribution_sparse_tiles(logits, tiles, tile_cols, vocab, cfg);
+    if ids.is_empty() {
+        return 0;
+    }
+    draw_from_probs(&ids, &probs, rng)
 }
 
 /// Sample one token ID from unnormalized or normalized nonnegative `probs`.
@@ -299,6 +526,273 @@ pub fn accept_or_resample_f32(
     (token == draft_tok, token)
 }
 
+/// Follow the target through a verified draft tree. `tokens[0]` is the last committed token; `parents[c]` is the node
+/// that draft `c` continues, or with `None` every draft continues the one before it. `target(node)` gives the target's
+/// next token after `node`: its argmax, or one draw from its sampling distribution.
+///
+/// Returns the accepted nodes in order, and the target's token at the first node without a matching child.
+///
+/// Every emitted token is the target's own, asked for exactly once per position and before looking at the drafts, so the
+/// output follows the target whatever was drafted. Asking again after a miss, or preferring a drafted token, would not.
+pub fn walk_drafts(
+    tokens: &[u32],
+    parents: Option<&[u8]>,
+    mut target: impl FnMut(usize) -> anyhow::Result<u32>,
+) -> anyhow::Result<(Vec<usize>, u32)> {
+    let (mut path, mut node) = (Vec::new(), 0);
+    loop {
+        let token = target(node)?;
+        let child = (node + 1..tokens.len())
+            .find(|&c| tokens[c] == token && parents.map_or(c - 1, |p| usize::from(p[c])) == node);
+        match child {
+            Some(c) => {
+                path.push(c);
+                node = c;
+            }
+            None => return Ok((path, token)),
+        }
+    }
+}
+
+/// Per-node normalized proposal distribution `q(· | node)` for exact multi-child tree rejection sampling.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NodeProposal {
+    pub ids: Vec<u32>,
+    pub probs: Vec<f32>,
+}
+
+/// Sample one token ID from unnormalized or normalized nonnegative `f64` probabilities.
+fn draw_from_probs_f64(ids: &[u32], probs: &[f64], rng: &mut Rng) -> u32 {
+    let total: f64 = probs
+        .iter()
+        .map(|&p| if p > 0.0 && p.is_finite() { p } else { 0.0 })
+        .sum();
+    if total <= 0.0 {
+        return *ids.first().unwrap_or(&0);
+    }
+    let r = rng.next_f64() * total;
+    let mut acc = 0.0f64;
+    let mut last_pos = *ids.first().unwrap_or(&0);
+    for (&id, &p) in ids.iter().zip(probs) {
+        if p > 0.0 && p.is_finite() {
+            last_pos = id;
+            acc += p;
+            if r <= acc {
+                return id;
+            }
+        }
+    }
+    last_pos
+}
+
+/// Follow the target through a verified draft tree using exact multi-child recursive residual rejection sampling.
+///
+/// At each visited node `u`:
+/// - `target_dist(u)` is called once for the normalized target distribution `p_1 = target_distribution(logits[u], cfg)`.
+/// - Children `c_1, ..., c_m` of `u` are verified in order:
+///   - Deterministic candidates (`is_deterministic[c] == true` or empty `proposals[u]`, e.g. `ShadowBurst`):
+///     accept with `p_j(c)`; on reject, set `p_{j+1} = norm(p_j restricted to x != c)` and remove `c` from `q_j`.
+///   - Stochastic without-replacement children (`is_deterministic[c] == false`):
+///     accept with `min(1, p_j(c) / q_j(c))`; on reject, set `p_{j+1} = norm(max(p_j - q_j, 0))` and
+///     `q_{j+1} = norm(q_j restricted to x != c)`.
+/// - If all children reject (or `u` has no children), draw the replacement/bonus token from `p_{m+1}`.
+pub fn walk_drafts_reject(
+    tokens: &[u32],
+    parents: Option<&[u8]>,
+    proposals: &[NodeProposal],
+    is_deterministic: &[bool],
+    rng: &mut Rng,
+    mut target_dist: impl FnMut(usize) -> anyhow::Result<(Vec<u32>, Vec<f32>)>,
+) -> anyhow::Result<(Vec<usize>, u32)> {
+    let (mut path, mut node) = (Vec::new(), 0usize);
+    loop {
+        let (p_ids, p_f32) = target_dist(node)?;
+        if p_ids.is_empty() {
+            return Ok((path, 0));
+        }
+        let mut p_cur: Vec<f64> = p_f32
+            .iter()
+            .map(|&v| if v > 0.0 && v.is_finite() { f64::from(v) } else { 0.0 })
+            .collect();
+        let p_sum: f64 = p_cur.iter().sum();
+        if p_sum > 0.0 {
+            let inv = 1.0 / p_sum;
+            for v in &mut p_cur {
+                *v *= inv;
+            }
+        } else {
+            p_cur[0] = 1.0;
+        }
+
+        let (q_ids, mut q_cur): (&[u32], Vec<f64>) = match proposals.get(node) {
+            Some(prop) if !prop.ids.is_empty() => {
+                let mut qv: Vec<f64> = prop
+                    .probs
+                    .iter()
+                    .map(|&v| if v > 0.0 && v.is_finite() { f64::from(v) } else { 0.0 })
+                    .collect();
+                let qs: f64 = qv.iter().sum();
+                if qs > 0.0 {
+                    let inv = 1.0 / qs;
+                    for v in &mut qv {
+                        *v *= inv;
+                    }
+                }
+                (&prop.ids, qv)
+            }
+            _ => (&[], Vec::new()),
+        };
+
+        let mut accepted_child: Option<usize> = None;
+        for c in node + 1..tokens.len() {
+            let par = parents.map_or(c - 1, |p| usize::from(p[c]));
+            if par != node {
+                continue;
+            }
+            let c_tok = tokens[c];
+            let det = is_deterministic.get(c).copied().unwrap_or(false) || q_ids.is_empty();
+            let p_c: f64 = p_ids
+                .iter()
+                .zip(&p_cur)
+                .filter(|&(&id, _)| id == c_tok)
+                .map(|(_, &v)| v)
+                .sum();
+
+            if det {
+                if rng.next_f64() < p_c {
+                    accepted_child = Some(c);
+                    break;
+                }
+                let mut rem_p = 0.0f64;
+                for (&id, v) in p_ids.iter().zip(&mut p_cur) {
+                    if id == c_tok {
+                        *v = 0.0;
+                    } else {
+                        rem_p += *v;
+                    }
+                }
+                if rem_p <= 0.0 {
+                    accepted_child = Some(c);
+                    break;
+                }
+                let inv_p = 1.0 / rem_p;
+                for v in &mut p_cur {
+                    *v *= inv_p;
+                }
+                if !q_cur.is_empty() {
+                    let mut rem_q = 0.0f64;
+                    for (&id, v) in q_ids.iter().zip(&mut q_cur) {
+                        if id == c_tok {
+                            *v = 0.0;
+                        } else {
+                            rem_q += *v;
+                        }
+                    }
+                    if rem_q > 0.0 {
+                        let inv_q = 1.0 / rem_q;
+                        for v in &mut q_cur {
+                            *v *= inv_q;
+                        }
+                    }
+                }
+            } else {
+                let q_c: f64 = q_ids
+                    .iter()
+                    .zip(&q_cur)
+                    .filter(|&(&id, _)| id == c_tok)
+                    .map(|(_, &v)| v)
+                    .sum();
+                let accept_prob = if q_c > 0.0 { (p_c / q_c).min(1.0) } else { 0.0 };
+                if rng.next_f64() < accept_prob {
+                    accepted_child = Some(c);
+                    break;
+                }
+                let mut rem_p = 0.0f64;
+                for (&id, v) in p_ids.iter().zip(&mut p_cur) {
+                    let qv: f64 = q_ids
+                        .iter()
+                        .zip(&q_cur)
+                        .filter(|&(&qid, _)| qid == id)
+                        .map(|(_, &qv)| qv)
+                        .sum();
+                    let diff = (*v - qv).max(0.0);
+                    *v = diff;
+                    rem_p += diff;
+                }
+                if rem_p <= 0.0 {
+                    accepted_child = Some(c);
+                    break;
+                }
+                let inv_p = 1.0 / rem_p;
+                for v in &mut p_cur {
+                    *v *= inv_p;
+                }
+                let mut rem_q = 0.0f64;
+                for (&id, v) in q_ids.iter().zip(&mut q_cur) {
+                    if id == c_tok {
+                        *v = 0.0;
+                    } else {
+                        rem_q += *v;
+                    }
+                }
+                if rem_q > 0.0 {
+                    let inv_q = 1.0 / rem_q;
+                    for v in &mut q_cur {
+                        *v *= inv_q;
+                    }
+                }
+            }
+        }
+
+        match accepted_child {
+            Some(c) => {
+                path.push(c);
+                node = c;
+            }
+            None => {
+                let bonus = draw_from_probs_f64(&p_ids, &p_cur, rng);
+                return Ok((path, bonus));
+            }
+        }
+    }
+}
+
+/// Unified draft-tree verification used by both single-stream (`qwen4_gpu`) and multi-lane (`qwen4_lanes`).
+///
+/// - When `spec_reject` is `true`, `sample` has `temp > 0.0`, and `proposals` is `Some`: runs exact
+///   multi-child recursive residual rejection (`walk_drafts_reject`).
+/// - Otherwise (greedy `temp <= 0.0`, `spec_reject == false`, or purely deterministic drafts without proposals):
+///   runs single-draw verification (`walk_drafts`), preserving exact seeded identity with plain sampling.
+pub fn verify_draft_tree(
+    tokens: &[u32],
+    parents: Option<&[u8]>,
+    proposals: Option<(&[NodeProposal], &[bool])>,
+    spec_reject: bool,
+    sample: Option<(&SampleCfg, &mut Rng)>,
+    greedy_pred: impl FnMut(usize) -> anyhow::Result<u32>,
+    mut target_dist: impl FnMut(usize, &SampleCfg) -> anyhow::Result<(Vec<u32>, Vec<f32>)>,
+) -> anyhow::Result<(Vec<usize>, u32)> {
+    match sample {
+        Some((cfg, rng)) if cfg.temp > 0.0 => {
+            if spec_reject {
+                if let Some((props, is_det)) = proposals {
+                    return walk_drafts_reject(tokens, parents, props, is_det, rng, |node| {
+                        target_dist(node, cfg)
+                    });
+                }
+            }
+            walk_drafts(tokens, parents, |node| {
+                let (ids, probs) = target_dist(node, cfg)?;
+                if ids.is_empty() {
+                    return Ok(0);
+                }
+                Ok(draw_from_probs(&ids, &probs, rng))
+            })
+        }
+        _ => walk_drafts(tokens, parents, greedy_pred),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,6 +865,31 @@ mod tests {
         let mut b = Rng::new(123);
         for _ in 0..10 {
             assert_eq!(sample(&l, &cfg, &mut a), sample(&l, &cfg, &mut b));
+        }
+    }
+
+    #[test]
+    fn block_scan_finds_the_same_top_k_as_a_full_sort() {
+        let mut rng = Rng::new(3);
+        for case in 0..400 {
+            let n = [1, 5, 63, 64, 65, 200, 1000][case % 7];
+            // Coarse values give many ties; some are not finite.
+            let logits: Vec<f32> = (0..n)
+                .map(|_| match (rng.next_f64() * 40.0) as u32 {
+                    0 => f32::NAN,
+                    1 => f32::INFINITY,
+                    2 => f32::NEG_INFINITY,
+                    x => (x as f32 - 20.0) * if case % 2 == 0 { 0.5 } else { rng.next_f64() as f32 },
+                })
+                .collect();
+            for top_k in [0, 1, 3, 20, 64, 100] {
+                let k = if top_k == 0 { MAX_K } else { top_k.min(MAX_K) };
+                let mut want: Vec<u32> = (0..n as u32).filter(|&i| logits[i as usize].is_finite()).collect();
+                want.sort_by(|&a, &b| logits[b as usize].partial_cmp(&logits[a as usize]).unwrap().then(a.cmp(&b)));
+                want.truncate(k);
+                let cfg = SampleCfg { temp: 1.0, top_k: top_k as u32, top_p: 1.0, min_p: 0.0 };
+                assert_eq!(target_distribution(&logits, &cfg).0, want, "case {case}, top_k {top_k}");
+            }
         }
     }
 
@@ -463,5 +982,814 @@ mod tests {
         // Small positive temperature (1e-8) must not be clamped to 1e-6.
         let (_, probs) = target_distribution(&[0.0, -1e-7], &SampleCfg { temp: 1e-8, top_k: 0, top_p: 1.0, min_p: 0.0 });
         assert!(probs[0] > 0.9999, "expected sharp prob > 0.9999 at T=1e-8, got {}", probs[0]);
+    }
+
+    /// The target distribution over `logits.len()` tokens, written out plainly and separately from
+    /// `target_distribution` so that a mistake there cannot hide itself.
+    fn exact_target(logits: &[f64], cfg: &SampleCfg) -> Vec<f64> {
+        let mut order: Vec<usize> = (0..logits.len()).collect();
+        order.sort_by(|&a, &b| logits[b].total_cmp(&logits[a]).then(a.cmp(&b)));
+        let k = if cfg.top_k == 0 { MAX_K } else { (cfg.top_k as usize).min(MAX_K) };
+        order.truncate(k);
+        let best = logits[order[0]];
+        let w = |i: usize| ((logits[i] - best) / f64::from(cfg.temp)).exp();
+        order.retain(|&i| w(i) >= f64::from(cfg.min_p));
+        // Nucleus: the shortest prefix whose share of the surviving mass reaches top_p.
+        let total: f64 = order.iter().map(|&i| w(i)).sum();
+        let mut cum = 0.0;
+        let keep = order.iter().position(|&i| {
+            cum += w(i) / total;
+            cfg.top_p < 1.0 && cum >= f64::from(cfg.top_p)
+        });
+        order.truncate(keep.map_or(order.len(), |j| j + 1));
+        let total: f64 = order.iter().map(|&i| w(i)).sum();
+        let mut p = vec![0.0; logits.len()];
+        for i in order {
+            p[i] = w(i) / total;
+        }
+        p
+    }
+
+    /// Draw `n` outcomes from `draw` and test them against the exact probabilities `want` (chi-square).
+    ///
+    /// Any sampler fits: `draw` returns an outcome index, which can be one token or a whole encoded token sequence.
+    /// The seed is fixed, so a result never changes between runs. The limit is the 1 - 1e-6 quantile, so a correct
+    /// sampler has about a one in a million chance of needing another seed when its random-number use changes.
+    fn check_distribution(want: &[f64], n: usize, seed: u64, mut draw: impl FnMut(&mut Rng) -> usize) -> Result<(), String> {
+        assert!((want.iter().sum::<f64>() - 1.0).abs() < 1e-9, "want must sum to 1");
+        let mut rng = Rng::new(seed);
+        let mut got = vec![0usize; want.len()];
+        for _ in 0..n {
+            got[draw(&mut rng)] += 1;
+        }
+        // Outcomes expected fewer than 5 times share one bin, as the chi-square approximation needs.
+        let (mut chi2, mut bins, mut rare) = (0.0, 0usize, (0.0, 0.0));
+        for (i, (&p, &c)) in want.iter().zip(&got).enumerate() {
+            let (e, c) = (p * n as f64, c as f64);
+            if p == 0.0 && c > 0.0 {
+                return Err(format!("outcome {i} has probability 0 but was drawn {c} times"));
+            }
+            if e >= 5.0 {
+                chi2 += (c - e) * (c - e) / e;
+                bins += 1;
+            } else {
+                rare = (rare.0 + e, rare.1 + c);
+            }
+        }
+        if rare.0 > 0.0 {
+            chi2 += (rare.1 - rare.0) * (rare.1 - rare.0) / rare.0.max(1.0);
+            bins += 1;
+        }
+        // Wilson-Hilferty approximation of the chi-square quantile; z = 4.753 is the normal quantile at 1 - 1e-6.
+        let df = bins.saturating_sub(1) as f64;
+        let limit = if df == 0.0 { 1e-9 } else { df * (1.0 - 2.0 / (9.0 * df) + 4.753 * (2.0 / (9.0 * df)).sqrt()).powi(3) };
+        let tv = want.iter().zip(&got).map(|(&p, &c)| (p - c as f64 / n as f64).abs()).sum::<f64>() / 2.0;
+        if chi2 > limit {
+            return Err(format!("chi2 {chi2:.1} > {limit:.1} (df {df}), total variation {tv:.4}"));
+        }
+        Ok(())
+    }
+
+    const DRAWS: usize = 200_000;
+    /// Exactly representable in FP16, so the f16 and f32 samplers have the same target.
+    const LOGITS: [f32; 8] = [2.5, 2.0, 1.25, 0.75, 0.125, -0.75, -2.0, -4.0];
+
+    fn cfgs() -> Vec<SampleCfg> {
+        let c = |temp, top_k, top_p, min_p| SampleCfg { temp, top_k, top_p, min_p };
+        vec![
+            c(1.0, 0, 1.0, 0.0),
+            c(0.6, 0, 1.0, 0.0),
+            c(1.5, 0, 1.0, 0.0),
+            c(1.0, 3, 1.0, 0.0),
+            c(1.0, 0, 0.8, 0.0),
+            c(0.85, 6, 0.92, 0.0),
+            c(1.0, 1, 1.0, 0.0),
+        ]
+    }
+
+    fn wide(row: &[f32]) -> Vec<f64> {
+        row.iter().map(|&v| f64::from(v)).collect()
+    }
+
+    /// Check one accept/resample rule for every config, against each fixed draft and against drafts drawn at random
+    /// from a drafter that disagrees with the target.
+    fn check_verifier(mut verify: impl FnMut(&[f32], u32, &SampleCfg, &mut Rng) -> (bool, u32)) -> Result<(), String> {
+        for cfg in cfgs() {
+            let want = exact_target(&wide(&LOGITS), &cfg);
+            for draft in [0u32, 1, 3, 7] {
+                let mut accepted = 0usize;
+                check_distribution(&want, DRAWS, 0xD1CE + u64::from(draft), |rng| {
+                    let (ok, tok) = verify(&LOGITS, draft, &cfg, rng);
+                    assert_eq!(ok, tok == draft, "accepted flag disagrees with the token");
+                    accepted += usize::from(ok);
+                    tok as usize
+                })
+                .map_err(|e| format!("{cfg:?} draft {draft}: {e}"))?;
+                let (rate, p) = (accepted as f64 / DRAWS as f64, want[draft as usize]);
+                if (rate - p).abs() > 0.01 {
+                    return Err(format!("{cfg:?} draft {draft}: accept rate {rate:.4}, target probability {p:.4}"));
+                }
+            }
+            let ids: Vec<u32> = (0..8).collect();
+            let q = [0.05f32, 0.4, 0.05, 0.2, 0.1, 0.1, 0.05, 0.05];
+            check_distribution(&want, DRAWS, 0xD1CE_0008, |rng| {
+                let draft = draw_from_probs(&ids, &q, rng);
+                verify(&LOGITS, draft, &cfg, rng).1 as usize
+            })
+            .map_err(|e| format!("{cfg:?} random draft: {e}"))?;
+        }
+        Ok(())
+    }
+
+    fn verify_f16(row: &[f32], draft: u32, cfg: &SampleCfg, rng: &mut Rng) -> (bool, u32) {
+        let row: Vec<u16> = row.iter().map(|&v| half::f16::from_f32(v).to_bits()).collect();
+        accept_or_resample_f16(&row, draft, cfg, rng)
+    }
+
+    #[test]
+    fn plain_sampling_follows_the_exact_target() {
+        for cfg in cfgs().into_iter().chain([SampleCfg { temp: 1.0, top_k: 0, top_p: 1.0, min_p: 0.2 }]) {
+            let want = exact_target(&wide(&LOGITS), &cfg);
+            check_distribution(&want, DRAWS, 0xBA5E, |rng| sample(&LOGITS, &cfg, rng) as usize)
+                .unwrap_or_else(|e| panic!("{cfg:?}: {e}"));
+        }
+    }
+
+    #[test]
+    fn verified_drafts_follow_the_exact_target() {
+        check_verifier(accept_or_resample_f32).unwrap_or_else(|e| panic!("f32: {e}"));
+        check_verifier(verify_f16).unwrap_or_else(|e| panic!("f16: {e}"));
+    }
+
+    /// The whole round as the generation loop runs it: verify drafts in order, stop at the first miss, add a bonus
+    /// token when all are accepted. Sequences of three tokens must follow the target's joint distribution.
+    #[test]
+    fn verified_draft_chains_follow_the_joint_target() {
+        // Each token's successor has its own logits.
+        let next = [[1.0f32, 0.25, -0.5, -2.0], [-1.0, 1.5, 0.5, 0.0], [0.0, 0.25, 0.5, 0.75], [2.0, -1.0, 1.75, -3.0]];
+        for cfg in [
+            SampleCfg { temp: 1.0, top_k: 0, top_p: 1.0, min_p: 0.0 },
+            SampleCfg { temp: 0.8, top_k: 3, top_p: 0.9, min_p: 0.0 },
+        ] {
+            let p: Vec<Vec<f64>> = next.iter().map(|r| exact_target(&wide(r), &cfg)).collect();
+            let want: Vec<f64> = (0..64).map(|s| p[0][s / 16] * p[s / 16][s / 4 % 4] * p[s / 4 % 4][s % 4]).collect();
+            let mut full_rounds = 0usize;
+            check_distribution(&want, DRAWS, 0x5E9, |rng| {
+                let mut seq = vec![0u32];
+                while seq.len() < 4 {
+                    let mut cur = *seq.last().unwrap();
+                    let drafts: Vec<u32> = (0..2)
+                        .map(|_| {
+                            cur = draw_from_probs(&[0, 1, 2, 3], &[0.4, 0.3, 0.2, 0.1], rng);
+                            cur
+                        })
+                        .collect();
+                    let mut all_accepted = true;
+                    for &d in &drafts {
+                        let (ok, tok) = accept_or_resample_f32(&next[*seq.last().unwrap() as usize], d, &cfg, rng);
+                        seq.push(tok);
+                        if !ok {
+                            all_accepted = false;
+                            break;
+                        }
+                    }
+                    if all_accepted {
+                        seq.push(sample(&next[*seq.last().unwrap() as usize], &cfg, rng));
+                        full_rounds += 1;
+                    }
+                }
+                (seq[1] * 16 + seq[2] * 4 + seq[3]) as usize
+            })
+            .unwrap_or_else(|e| panic!("{cfg:?}: {e}"));
+            assert!(full_rounds > 1000, "the bonus-token path was hardly exercised ({full_rounds})");
+        }
+    }
+
+    /// The checks above are only worth something if a wrong sampler fails them.
+    #[test]
+    fn distribution_check_rejects_biased_samplers() {
+        // Resampling from the full target after a rejection, without removing the draft, favours the draft.
+        let keeps_draft = |row: &[f32], draft: u32, cfg: &SampleCfg, rng: &mut Rng| {
+            if sample(row, cfg, rng) == draft {
+                return (true, draft);
+            }
+            let tok = sample(row, cfg, rng);
+            (tok == draft, tok)
+        };
+        // Removing the draft but not renormalizing dumps the lost mass on the last candidate.
+        let no_renorm = |row: &[f32], draft: u32, cfg: &SampleCfg, rng: &mut Rng| {
+            let (ids, probs) = target_distribution(row, cfg);
+            let pd = ids.iter().position(|&i| i == draft).map_or(0.0, |j| f64::from(probs[j]));
+            if rng.next_f64() < pd {
+                return (true, draft);
+            }
+            let (mut r, mut tok) = (rng.next_f64(), draft);
+            for (&id, &p) in ids.iter().zip(&probs).filter(|(id, _)| **id != draft) {
+                tok = id;
+                r -= f64::from(p);
+                if r <= 0.0 {
+                    break;
+                }
+            }
+            (tok == draft, tok)
+        };
+        // Verifying against an unfiltered target leaks tokens outside top-k / top-p.
+        let ignores_filters = |row: &[f32], draft: u32, cfg: &SampleCfg, rng: &mut Rng| {
+            accept_or_resample_f32(row, draft, &SampleCfg { top_k: 0, top_p: 1.0, ..cfg.clone() }, rng)
+        };
+        for (name, err) in [
+            ("keeps draft", check_verifier(keeps_draft)),
+            ("no renormalization", check_verifier(no_renorm)),
+            ("ignores filters", check_verifier(ignores_filters)),
+        ] {
+            let e = err.expect_err(name);
+            println!("{name}: {e}");
+        }
+        // Small bias: 1.5% of the draws replaced by the draft token.
+        let cfg = SampleCfg { temp: 1.0, top_k: 0, top_p: 1.0, min_p: 0.0 };
+        let e = check_distribution(&exact_target(&wide(&LOGITS), &cfg), DRAWS, 0xD1CE, |rng| {
+            if rng.next_f64() < 0.015 { 3 } else { sample(&LOGITS, &cfg, rng) as usize }
+        })
+        .expect_err("1.5% bias");
+        println!("1.5% bias: {e}");
+    }
+
+    type Walk = fn(&[u32], Option<&[u8]>, &mut dyn FnMut(usize) -> u32) -> (Vec<usize>, u32);
+
+    /// Rounds of `walk` over random draft trees until three tokens are out. Their joint distribution must be the
+    /// target's. Returns the longest accepted path and the number of accepted siblings (not the first child).
+    fn check_tree_walk(cfg: &SampleCfg, walk: Walk) -> Result<(usize, usize), String> {
+        // Each token's successor has its own logits.
+        let next = [[1.0f32, 0.25, -0.5, -2.0], [-1.0, 1.5, 0.5, 0.0], [0.0, 0.25, 0.5, 0.75], [2.0, -1.0, 1.75, -3.0]];
+        let p: Vec<Vec<f64>> = next.iter().map(|r| exact_target(&wide(r), cfg)).collect();
+        let want: Vec<f64> = (0..64).map(|s| p[0][s / 16] * p[s / 16][s / 4 % 4] * p[s / 4 % 4][s % 4]).collect();
+        let (mut longest, mut siblings) = (0, 0);
+        check_distribution(&want, DRAWS, 0x7EEE, |rng| {
+            let mut seq = vec![0u32];
+            while seq.len() < 4 {
+                // Up to 7 drafts, each under a random earlier node, siblings distinct as in the drafter's trees.
+                let (mut tokens, mut parents) = (vec![*seq.last().unwrap()], vec![0u8]);
+                for _ in 0..(rng.next_f64() * 8.0) as usize {
+                    let parent = (rng.next_f64() * tokens.len() as f64) as u8;
+                    let tok = draw_from_probs(&[0, 1, 2, 3], &[0.4, 0.3, 0.2, 0.1], rng);
+                    if !(1..tokens.len()).any(|c| parents[c] == parent && tokens[c] == tok) {
+                        tokens.push(tok);
+                        parents.push(parent);
+                    }
+                }
+                let (path, bonus) =
+                    walk(&tokens, Some(&parents), &mut |node| sample(&next[tokens[node] as usize], cfg, rng));
+                longest = longest.max(path.len());
+                siblings += path.iter().filter(|&&c| (1..c).any(|b| parents[b] == parents[c])).count();
+                seq.extend(path.iter().map(|&c| tokens[c]).chain([bonus]));
+            }
+            (seq[1] * 16 + seq[2] * 4 + seq[3]) as usize
+        })?;
+        Ok((longest, siblings))
+    }
+
+    #[test]
+    fn draft_tree_walks_follow_the_joint_target() {
+        for cfg in [
+            SampleCfg { temp: 1.0, top_k: 0, top_p: 1.0, min_p: 0.0 },
+            SampleCfg { temp: 0.8, top_k: 3, top_p: 0.9, min_p: 0.0 },
+        ] {
+            let (longest, siblings) =
+                check_tree_walk(&cfg, |t, p, f| walk_drafts(t, p, |n| Ok(f(n))).unwrap()).unwrap_or_else(|e| panic!("{cfg:?}: {e}"));
+            assert!(longest >= 3 && siblings > 1000, "trees barely used: longest {longest}, siblings {siblings}");
+        }
+        // The same check must catch a walk that draws again when no child matches the first draw.
+        let redraws: Walk = |tokens, parents, f| {
+            walk_drafts(tokens, parents, |n| {
+                let first = f(n);
+                let hit = (n + 1..tokens.len()).any(|c| usize::from(parents.unwrap()[c]) == n && tokens[c] == first);
+                Ok(if hit { first } else { f(n) })
+            })
+            .unwrap()
+        };
+        let cfg = SampleCfg { temp: 1.0, top_k: 0, top_p: 1.0, min_p: 0.0 };
+        println!("draws again: {}", check_tree_walk(&cfg, redraws).expect_err("a walk that draws again must fail"));
+    }
+
+    #[test]
+    fn draft_walk_paths() {
+        let walk = |tokens: &[u32], parents: Option<&[u8]>, target: &[u32]| {
+            walk_drafts(tokens, parents, |n| Ok(target[n])).unwrap()
+        };
+        assert_eq!(walk(&[9, 5, 6], None, &[5, 6, 7]), (vec![1, 2], 7));
+        assert_eq!(walk(&[9, 5, 6], None, &[5, 1, 7]), (vec![1], 1));
+        assert_eq!(walk(&[9], None, &[3]), (vec![], 3));
+        // Token 6 hangs under both the root and node 1; only the child of the current node counts.
+        assert_eq!(walk(&[9, 5, 6, 6, 8], Some(&[0, 0, 0, 1, 3]), &[5, 6, 0, 8, 2]), (vec![1, 3, 4], 2));
+        assert_eq!(walk(&[9, 5, 6, 6, 8], Some(&[0, 0, 0, 1, 3]), &[6, 0, 8, 0, 0]), (vec![2], 8));
+    }
+
+    /// Helper: draw one token without replacement from `prop` excluding `used`.
+    fn draw_without_replacement(prop: &NodeProposal, used: &[u32], rng: &mut Rng) -> Option<u32> {
+        let mut ids = Vec::new();
+        let mut probs = Vec::new();
+        for (&id, &p) in prop.ids.iter().zip(&prop.probs) {
+            if p > 0.0 && !used.contains(&id) {
+                ids.push(id);
+                probs.push(p);
+            }
+        }
+        if ids.is_empty() {
+            None
+        } else {
+            Some(draw_from_probs(&ids, &probs, rng))
+        }
+    }
+
+    #[test]
+    fn reject_multi_sibling_trees_follow_the_joint_target() {
+        let next = [
+            [1.0f32, 0.25, -0.5, -2.0],
+            [-1.0, 1.5, 0.5, 0.0],
+            [0.0, 0.25, 0.5, 0.75],
+            [2.0, -1.0, 1.75, -3.0],
+        ];
+        // Intentionally mismatched drafter distributions `q != p`.
+        let q_rows: [[f32; 4]; 4] = [
+            [0.35, 0.35, 0.20, 0.10],
+            [0.15, 0.45, 0.25, 0.15],
+            [0.25, 0.25, 0.25, 0.25],
+            [0.40, 0.10, 0.40, 0.10],
+        ];
+        let q_prop = |tok: u32| NodeProposal {
+            ids: vec![0, 1, 2, 3],
+            probs: q_rows[tok as usize].to_vec(),
+        };
+
+        let test_cfgs = [
+            SampleCfg { temp: 1.0, top_k: 0, top_p: 1.0, min_p: 0.0 },
+            SampleCfg { temp: 0.6, top_k: 0, top_p: 1.0, min_p: 0.0 },
+            SampleCfg { temp: 1.5, top_k: 0, top_p: 1.0, min_p: 0.0 },
+            SampleCfg { temp: 1.0, top_k: 3, top_p: 1.0, min_p: 0.0 },
+            SampleCfg { temp: 1.0, top_k: 0, top_p: 0.8, min_p: 0.0 },
+            SampleCfg { temp: 1.0, top_k: 0, top_p: 1.0, min_p: 0.2 },
+            SampleCfg { temp: 0.85, top_k: 3, top_p: 0.9, min_p: 0.05 },
+        ];
+        for cfg in &test_cfgs {
+            let p: Vec<Vec<f64>> = next.iter().map(|r| exact_target(&wide(r), cfg)).collect();
+            let want: Vec<f64> = (0..64).map(|s| p[0][s / 16] * p[s / 16][s / 4 % 4] * p[s / 4 % 4][s % 4]).collect();
+            let mut draft_rng = Rng::new(0xD4AF_7001);
+            let (mut longest, mut siblings) = (0usize, 0usize);
+            check_distribution(&want, DRAWS, 0x7E10, |rng| {
+                let mut seq = vec![0u32];
+                while seq.len() < 4 {
+                    let root = *seq.last().unwrap();
+                    let mut tokens = vec![root];
+                    let mut parents = vec![0u8];
+                    let mut proposals = vec![q_prop(root)];
+                    let mut is_det = vec![false];
+                    // Build a random multi-sibling without-replacement tree of 1..=7 drafts.
+                    // Parent choice uses ONLY already-drawn nodes (never the draw being added).
+                    let target_k = 1 + (draft_rng.next_f64() * 7.0) as usize;
+                    for _ in 0..target_k {
+                        let parent = (draft_rng.next_f64() * tokens.len() as f64) as usize;
+                        let used: Vec<u32> = (1..tokens.len())
+                            .filter(|&c| usize::from(parents[c]) == parent)
+                            .map(|c| tokens[c])
+                            .collect();
+                        if let Some(tok) = draw_without_replacement(&proposals[parent], &used, &mut draft_rng) {
+                            tokens.push(tok);
+                            parents.push(parent as u8);
+                            proposals.push(q_prop(tok));
+                            is_det.push(false);
+                        }
+                    }
+                    let (path, bonus) = walk_drafts_reject(
+                        &tokens,
+                        Some(&parents),
+                        &proposals,
+                        &is_det,
+                        rng,
+                        |node| Ok(target_distribution(&next[tokens[node] as usize], cfg)),
+                    )
+                    .unwrap();
+                    longest = longest.max(path.len());
+                    siblings += path.iter().filter(|&&c| (1..c).any(|b| parents[b] == parents[c])).count();
+                    seq.extend(path.iter().map(|&c| tokens[c]).chain([bonus]));
+                }
+                (seq[1] * 16 + seq[2] * 4 + seq[3]) as usize
+            })
+            .unwrap_or_else(|e| panic!("multi-sibling reject {cfg:?}: {e}"));
+            assert!(
+                longest >= 3 && siblings > 1000,
+                "multi-sibling trees barely used for {cfg:?}: longest {longest}, siblings {siblings}"
+            );
+        }
+    }
+
+    #[test]
+    fn reject_hybrid_deterministic_and_stochastic_siblings_follow_the_joint_target() {
+        let next = [
+            [1.0f32, 0.25, -0.5, -2.0],
+            [-1.0, 1.5, 0.5, 0.0],
+            [0.0, 0.25, 0.5, 0.75],
+            [2.0, -1.0, 1.75, -3.0],
+        ];
+        let q_prop = NodeProposal { ids: vec![0, 1, 2, 3], probs: vec![0.4, 0.3, 0.2, 0.1] };
+        let cfg = SampleCfg { temp: 0.9, top_k: 3, top_p: 0.92, min_p: 0.05 };
+        let p: Vec<Vec<f64>> = next.iter().map(|r| exact_target(&wide(r), &cfg)).collect();
+        let want: Vec<f64> = (0..64).map(|s| p[0][s / 16] * p[s / 16][s / 4 % 4] * p[s / 4 % 4][s % 4]).collect();
+
+        // Test all 3 orderings of deterministic ShadowBurst child `b` relative to stochastic children:
+        // 0 = det before stoch, 1 = det between stoch_1 and stoch_2, 2 = det after stoch_1 & stoch_2.
+        for placement in 0..3usize {
+            let mut draft_rng = Rng::new(0xB057_0001 + placement as u64);
+            let mut det_hits = 0usize;
+            let mut stoch_hits = 0usize;
+            check_distribution(&want, DRAWS, 0xB057_1000 + placement as u64, |rng| {
+                let mut seq = vec![0u32];
+                while seq.len() < 4 {
+                    let root = *seq.last().unwrap();
+                    let burst_tok = (root + 1) % 4; // deterministic ShadowBurst candidate
+                    let mut tokens = vec![root];
+                    let mut parents = vec![0u8];
+                    let mut proposals = vec![q_prop.clone()];
+                    let mut is_det = vec![false];
+                    let mut used_root = Vec::new();
+
+                    let add_det = |toks: &mut Vec<u32>, pars: &mut Vec<u8>, props: &mut Vec<NodeProposal>, dets: &mut Vec<bool>, used: &mut Vec<u32>| {
+                        if !used.contains(&burst_tok) {
+                            toks.push(burst_tok);
+                            pars.push(0);
+                            props.push(q_prop.clone());
+                            dets.push(true);
+                            used.push(burst_tok);
+                        }
+                    };
+                    let add_stoch = |toks: &mut Vec<u32>, pars: &mut Vec<u8>, props: &mut Vec<NodeProposal>, dets: &mut Vec<bool>, used: &mut Vec<u32>, drng: &mut Rng| {
+                        if let Some(tok) = draw_without_replacement(&q_prop, used, drng) {
+                            toks.push(tok);
+                            pars.push(0);
+                            props.push(q_prop.clone());
+                            dets.push(false);
+                            used.push(tok);
+                        }
+                    };
+
+                    match placement {
+                        0 => {
+                            add_det(&mut tokens, &mut parents, &mut proposals, &mut is_det, &mut used_root);
+                            add_stoch(&mut tokens, &mut parents, &mut proposals, &mut is_det, &mut used_root, &mut draft_rng);
+                            add_stoch(&mut tokens, &mut parents, &mut proposals, &mut is_det, &mut used_root, &mut draft_rng);
+                        }
+                        1 => {
+                            add_stoch(&mut tokens, &mut parents, &mut proposals, &mut is_det, &mut used_root, &mut draft_rng);
+                            add_det(&mut tokens, &mut parents, &mut proposals, &mut is_det, &mut used_root);
+                            add_stoch(&mut tokens, &mut parents, &mut proposals, &mut is_det, &mut used_root, &mut draft_rng);
+                        }
+                        _ => {
+                            add_stoch(&mut tokens, &mut parents, &mut proposals, &mut is_det, &mut used_root, &mut draft_rng);
+                            add_stoch(&mut tokens, &mut parents, &mut proposals, &mut is_det, &mut used_root, &mut draft_rng);
+                            add_det(&mut tokens, &mut parents, &mut proposals, &mut is_det, &mut used_root);
+                        }
+                    }
+                    // Also add one depth-2 child under node 1.
+                    if tokens.len() > 1 {
+                        if let Some(d2) = draw_without_replacement(&q_prop, &[], &mut draft_rng) {
+                            tokens.push(d2);
+                            parents.push(1);
+                            proposals.push(q_prop.clone());
+                            is_det.push(false);
+                        }
+                    }
+
+                    let (path, bonus) = walk_drafts_reject(
+                        &tokens,
+                        Some(&parents),
+                        &proposals,
+                        &is_det,
+                        rng,
+                        |node| Ok(target_distribution(&next[tokens[node] as usize], &cfg)),
+                    )
+                    .unwrap();
+                    for &n in &path {
+                        if is_det[n] { det_hits += 1; } else { stoch_hits += 1; }
+                    }
+                    seq.extend(path.iter().map(|&c| tokens[c]).chain([bonus]));
+                }
+                (seq[1] * 16 + seq[2] * 4 + seq[3]) as usize
+            })
+            .unwrap_or_else(|e| panic!("hybrid placement {placement}: {e}"));
+            assert!(det_hits > 1000 && stoch_hits > 1000, "placement {placement}: det {det_hits}, stoch {stoch_hits}");
+        }
+    }
+
+    #[test]
+    fn reject_variable_prefix_truncation_is_unbiased_and_post_draw_truncation_fails_chi2() {
+        use crate::qwen4_spec::{DraftPolicy, StepCosts};
+
+        let logits = [0.0f32, 0.0, -1.0, -2.0];
+        let cfg = SampleCfg { temp: 1.0, top_k: 0, top_p: 1.0, min_p: 0.0 };
+        let want = exact_target(&wide(&logits), &cfg);
+        let q_prop = NodeProposal { ids: vec![0, 1, 2, 3], probs: vec![0.65, 0.15, 0.15, 0.05] };
+        // Costs where width(&[0.38]) == 1, width(&[0.30]) == 0, width(&[0.30, 0.65]) == 2, width(&[0.30, 0.01]) == 0.
+        let policy = DraftPolicy::new(StepCosts { plain: 15.0, draft: 4.0, verify: [19.0, 24.5, 36.0, 45.36] }, true);
+        assert_eq!(policy.width(&[0.30]), 0);
+        assert_eq!(policy.width(&[0.38]), 1);
+        assert_eq!(policy.width(&[0.30, 0.65]), 2);
+        assert_eq!(policy.width(&[0.30, 0.01]), 0);
+
+        // (a) POSITIVE: Truncation using pre-draw reach (strictly independent of realized C_j) PASSES chi-square!
+        let mut draft_rng = Rng::new(0x1111);
+        let mut kept_counts = [0usize; 3];
+        check_distribution(&want, DRAWS, 0x2222, |rng| {
+            let mut tokens = vec![0u32];
+            let mut parents = vec![0u8];
+            let mut proposals = vec![q_prop.clone()];
+            let mut is_det = vec![false];
+            let mut used = Vec::new();
+            for _ in 0..2 {
+                let tok = draw_without_replacement(&q_prop, &used, &mut draft_rng).unwrap();
+                used.push(tok);
+                tokens.push(tok);
+                parents.push(0);
+                proposals.push(q_prop.clone());
+                is_det.push(false);
+            }
+            // Pre-draw reach chosen purely from round index / external state (independent of C_1, C_2).
+            let mode = (draft_rng.next_u64() % 3) as usize;
+            let pre_reach: &[f32] = match mode {
+                0 => &[0.30, 0.01], // width -> 0
+                1 => &[0.38, 0.01], // width -> 1
+                _ => &[0.38, 0.65], // width -> 2
+            };
+            let k = policy.width(pre_reach);
+            kept_counts[k] += 1;
+            tokens.truncate(1 + k);
+            parents.truncate(1 + k);
+            proposals.truncate(1 + k);
+            is_det.truncate(1 + k);
+            let (path, bonus) = walk_drafts_reject(
+                &tokens,
+                Some(&parents),
+                &proposals,
+                &is_det,
+                rng,
+                |_| Ok(target_distribution(&logits, &cfg)),
+            )
+            .unwrap();
+            let first_out = path.first().map_or(bonus, |&c| tokens[c]);
+            first_out as usize
+        })
+        .expect("pre-draw variable truncation must be unbiased");
+        assert!(kept_counts.iter().all(|&c| c > 10_000), "all truncation widths must be exercised: {kept_counts:?}");
+
+        // (b) NEGATIVE / MUTATION 1: Conditioning truncation on C_1's realized probability q(C_1) FAILS chi-square!
+        let mut bad_rng1 = Rng::new(0x3333);
+        let err1 = check_distribution(&want, DRAWS, 0x4444, |rng| {
+            let c1 = draw_without_replacement(&q_prop, &[], &mut bad_rng1).unwrap();
+            let q_c1 = q_prop.probs[c1 as usize]; // BUG: inspecting C_1's own realized probability!
+            let k = policy.width(&[q_c1]);
+            let mut tokens = vec![0u32, c1];
+            let mut parents = vec![0u8, 0];
+            let mut proposals = vec![q_prop.clone(), q_prop.clone()];
+            let mut is_det = vec![false, false];
+            tokens.truncate(1 + k);
+            parents.truncate(1 + k);
+            proposals.truncate(1 + k);
+            is_det.truncate(1 + k);
+            let (path, bonus) = walk_drafts_reject(
+                &tokens,
+                Some(&parents),
+                &proposals,
+                &is_det,
+                rng,
+                |_| Ok(target_distribution(&logits, &cfg)),
+            )
+            .unwrap();
+            path.first().map_or(bonus, |&c| tokens[c]) as usize
+        })
+        .expect_err("conditioning truncation on q(C_1) MUST fail chi-square");
+        println!("post-draw q(C_1) truncation bias caught: {err1}");
+
+        // (c) NEGATIVE / MUTATION 2: Conditioning reach[1] (node 2) on C_1 when width() can drop node 1 FAILS chi-square!
+        let mut bad_rng2 = Rng::new(0x5555);
+        let err2 = check_distribution(&want, DRAWS, 0x6666, |rng| {
+            let c1 = draw_without_replacement(&q_prop, &[], &mut bad_rng2).unwrap();
+            let c2 = draw_without_replacement(&q_prop, &[c1], &mut bad_rng2).unwrap();
+            // reach[0] = 0.30 does not depend on C_1, BUT reach[1] depends on C_1 (e.g. child/sibling reach after C_1)!
+            // Because policy.width() inspects all of reach[], reach[1] toggles k between 2 (verify C_1) and 0 (drop C_1)!
+            let r2 = if c1 == 0 { 0.65 } else { 0.01 };
+            let k = policy.width(&[0.30, r2]);
+            let mut tokens = vec![0u32, c1, c2];
+            let mut parents = vec![0u8, 0, 0];
+            let mut proposals = vec![q_prop.clone(); 3];
+            let mut is_det = vec![false; 3];
+            tokens.truncate(1 + k);
+            parents.truncate(1 + k);
+            proposals.truncate(1 + k);
+            is_det.truncate(1 + k);
+            let (path, bonus) = walk_drafts_reject(
+                &tokens,
+                Some(&parents),
+                &proposals,
+                &is_det,
+                rng,
+                |_| Ok(target_distribution(&logits, &cfg)),
+            )
+            .unwrap();
+            path.first().map_or(bonus, |&c| tokens[c]) as usize
+        })
+        .expect_err("conditioning later reach[1] on C_1 when global width() can drop C_1 MUST fail chi-square");
+        println!("cross-node reach[1](C_1) truncation bias caught: {err2}");
+    }
+
+    #[test]
+    fn verify_draft_tree_unified_dispatch_respects_spec_reject_flag() {
+        let logits = [0.0f32, 0.0, -10.0, -10.0]; // p = [0.5, 0.5, 0, 0]
+        let cfg = SampleCfg { temp: 1.0, top_k: 0, top_p: 1.0, min_p: 0.0 };
+        let q_prop = NodeProposal { ids: vec![0, 1], probs: vec![0.5, 0.5] }; // q == p -> 100% accept under rejection!
+        let proposals = [q_prop.clone(), q_prop];
+        let is_det = [false, false];
+
+        // 1. spec_reject == false: exact identity with plain sample() AND same RNG advancement!
+        let mut plain_rng = Rng::new(777);
+        let mut spec_rng = Rng::new(777);
+        let mut single_hits = 0usize;
+        for i in 0..200 {
+            let draft = (i % 2) as u32;
+            let tokens = [0u32, draft];
+            let parents = [0u8, 0];
+            let plain_tok = sample(&logits, &cfg, &mut plain_rng);
+            let (path, bonus) = verify_draft_tree(
+                &tokens,
+                Some(&parents),
+                Some((&proposals, &is_det)),
+                false,
+                Some((&cfg, &mut spec_rng)),
+                |_| Ok(0),
+                |_, c| Ok(target_distribution(&logits, c)),
+            )
+            .unwrap();
+            let first = path.first().map_or(bonus, |&c| tokens[c]);
+            assert_eq!(first, plain_tok);
+            if path.is_empty() {
+                assert_eq!(spec_rng.0, plain_rng.0, "spec_reject=false must preserve RNG state on miss");
+            } else {
+                single_hits += 1;
+                // On hit, a bonus draw consumed one more RNG step.
+                let plain_bonus = sample(&logits, &cfg, &mut plain_rng);
+                assert_eq!(bonus, plain_bonus);
+                assert_eq!(spec_rng.0, plain_rng.0, "spec_reject=false must preserve RNG state on hit");
+            }
+        }
+        assert!(single_hits < 140, "expected ~50% single-draw hits, got {single_hits}");
+
+        // 2. spec_reject == true with q == p: MUST accept 100% of drafts!
+        let mut rej_rng = Rng::new(777);
+        let mut drng = Rng::new(888);
+        let mut rej_hits = 0usize;
+        for _ in 0..200 {
+            let draft = draw_from_probs(&[0, 1], &[0.5, 0.5], &mut drng);
+            let tokens = [0u32, draft];
+            let parents = [0u8, 0];
+            let (path, _) = verify_draft_tree(
+                &tokens,
+                Some(&parents),
+                Some((&proposals, &is_det)),
+                true,
+                Some((&cfg, &mut rej_rng)),
+                |_| Ok(0),
+                |_, c| Ok(target_distribution(&logits, c)),
+            )
+            .unwrap();
+            if !path.is_empty() {
+                rej_hits += 1;
+            }
+        }
+        assert_eq!(rej_hits, 200, "with q == p, spec_reject=true must accept 100% of drafts");
+    }
+
+    #[test]
+    fn sparse_tiles_matches_dense_bit_for_bit() {
+        let mut rng = Rng::new(0x5A17_C0DE_2026);
+        let tile_cols = 32usize;
+        for &vocab in &[1usize, 17, 32, 33, 128, 1000, 4099, 20_000] {
+            let n_tiles = vocab.div_ceil(tile_cols);
+            for case in 0..16 {
+                // Build a subset of surviving tiles in shuffled order, with occasional duplicates and out-of-range IDs.
+                // At vocab = 20_000 (625 tiles), case 0 & case 2 (> 256 surviving tiles) exercise the stack-bitset path
+                // and contiguous-run coalescing.
+                let mut surviving = Vec::new();
+                for t in 0..n_tiles {
+                    if case == 0 || (case == 2 && t % 2 == 0) || (rng.next_u64() % 5 == 0) {
+                        surviving.push(t as u32);
+                    }
+                }
+                if case == 1 {
+                    surviving.clear(); // empty surviving tiles edge case
+                }
+                let mut shuffled = surviving.clone();
+                if !shuffled.is_empty() {
+                    // Add a duplicate and an OOB tile id on odd cases.
+                    if case % 2 == 1 {
+                        let dup = shuffled[0];
+                        shuffled.push(dup);
+                        shuffled.push((n_tiles + 7) as u32);
+                    }
+                    // Fisher-Yates shuffle so GPU atomic arrival order is completely scrambled.
+                    for i in (1..shuffled.len()).rev() {
+                        let j = (rng.next_u64() as usize) % (i + 1);
+                        shuffled.swap(i, j);
+                    }
+                }
+
+                // `dense`: `-inf` on non-surviving tiles; `stale`: poisoned `+999.0` on non-surviving tiles
+                // to prove sparse scanning NEVER reads rejected tiles!
+                let mut dense = vec![f32::NEG_INFINITY; vocab];
+                let mut stale = vec![999.0f32; vocab];
+                for &t in &surviving {
+                    let start = (t as usize) * tile_cols;
+                    let end = (start + tile_cols).min(vocab);
+                    for i in start..end {
+                        // Mix coarse tied values, continuous floats, NaN, +inf, -inf.
+                        let v = match (rng.next_u64() % 30) as u32 {
+                            0 => f32::NAN,
+                            1 => f32::INFINITY,
+                            2 => f32::NEG_INFINITY,
+                            3..=10 => ((rng.next_u64() % 7) as f32) - 3.0, // heavy ties across tiles!
+                            _ => (rng.next_f64() as f32) * 20.0 - 10.0,
+                        };
+                        dense[i] = v;
+                        stale[i] = v;
+                    }
+                }
+
+                let cfgs = [
+                    SampleCfg::greedy(),
+                    SampleCfg { temp: 0.7, top_k: 0, top_p: 1.0, min_p: 0.0 },
+                    SampleCfg { temp: 0.8, top_k: 1, top_p: 0.9, min_p: 0.0 },
+                    SampleCfg { temp: 0.7, top_k: 20, top_p: 0.95, min_p: 0.05 },
+                    SampleCfg { temp: 1.2, top_k: 64, top_p: 0.85, min_p: 0.01 },
+                    SampleCfg { temp: 1e-8, top_k: 40, top_p: 1.0, min_p: 0.0 },
+                ];
+                for cfg in &cfgs {
+                    let (want_ids, want_probs) = target_distribution(&dense, cfg);
+                    let (got_ids, got_probs) =
+                        target_distribution_sparse_tiles(&stale, &shuffled, tile_cols, vocab, cfg);
+                    assert_eq!(got_ids, want_ids, "ids mismatch vocab={vocab} case={case} cfg={cfg:?}");
+                    let got_bits: Vec<u32> = got_probs.iter().map(|v| v.to_bits()).collect();
+                    let want_bits: Vec<u32> = want_probs.iter().map(|v| v.to_bits()).collect();
+                    assert_eq!(got_bits, want_bits, "probs bits mismatch vocab={vocab} case={case} cfg={cfg:?}");
+                    // Also verify pre-sorted zero-copy fast path (`sort_survived_tiles`).
+                    let mut presorted = shuffled.clone();
+                    let n_u = sort_survived_tiles(&mut presorted);
+                    let (ps_ids, ps_probs) =
+                        target_distribution_sparse_tiles(&stale, &presorted[..n_u], tile_cols, vocab, cfg);
+                    assert_eq!(ps_ids, want_ids);
+                    assert_eq!(ps_probs.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), want_bits);
+
+                    let mut r1 = Rng::new(0x1234_5678 ^ (vocab as u64));
+                    let mut r2 = r1.clone();
+                    for draw_i in 0..8 {
+                        let tok_dense = sample(&dense, cfg, &mut r1);
+                        let tok_sparse = sample_logits_sparse_tiles(&stale, &shuffled, tile_cols, vocab, cfg, &mut r2);
+                        assert_eq!(tok_sparse, tok_dense, "sample mismatch vocab={vocab} case={case} draw={draw_i}");
+                        assert_eq!(r2.0, r1.0, "rng mismatch vocab={vocab} case={case} draw={draw_i}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_tiles_edge_cases_match_dense() {
+        let tile_cols = 32usize;
+        let cfg_t = SampleCfg { temp: 0.7, top_k: 8, top_p: 0.9, min_p: 0.05 };
+        let cfg_g = SampleCfg::greedy();
+
+        // 1. Sentinel / OOB-only tiles, empty tiles, and all-nonfinite rows.
+        let stale = vec![999.0f32; 64];
+        let all_neginf = vec![f32::NEG_INFINITY; 64];
+        for tiles in [&[][..], &[u32::MAX], &[2, u32::MAX]] {
+            assert_eq!(target_distribution_sparse_tiles(&stale, tiles, tile_cols, 64, &cfg_t), (vec![], vec![]));
+            let mut r1 = Rng::new(9);
+            let mut r2 = r1.clone();
+            assert_eq!(sample_logits_sparse_tiles(&stale, tiles, tile_cols, 64, &cfg_t, &mut r1), sample(&all_neginf, &cfg_t, &mut r2));
+            assert_eq!(r1.0, r2.0);
+            assert_eq!(sample_logits_sparse_tiles(&stale, tiles, tile_cols, 64, &cfg_g, &mut r1), sample(&all_neginf, &cfg_g, &mut r2));
+        }
+
+        // 2. Tail tile past vocab (vocab = 33, tile 1 has only 1 valid element at index 32; indices 33..64 poisoned).
+        let mut stale_tail = vec![999.0f32; 64];
+        stale_tail[32] = 4.25;
+        let mut dense_tail = vec![f32::NEG_INFINITY; 33];
+        dense_tail[32] = 4.25;
+        assert_eq!(
+            target_distribution_sparse_tiles(&stale_tail, &[1, u32::MAX], tile_cols, 33, &cfg_t),
+            target_distribution(&dense_tail, &cfg_t)
+        );
+
+        // 3. `sort_survived_tiles` with >256 elements containing tile >= 16384 (bitset fallback) and duplicates.
+        let mut big: Vec<u32> = (0..300u32).rev().map(|i| if i == 0 { 20_000 } else { i % 150 }).collect();
+        let n = sort_survived_tiles(&mut big);
+        assert_eq!(n, 151);
+        assert!(big[..n].windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(big[n - 1], 20_000);
     }
 }

@@ -1927,15 +1927,7 @@ impl NemoChonkMetal {
                     gpu.device_local_heap_bytes(),
                 )?
             } else {
-                let sc_path = path.with_extension("qsc");
-                let need = match sidecar::Sidecar::open(&sc_path) {
-                    Ok(s) => s.needs_rebuild(&g) || s.header().align < 16_384,
-                    Err(_) => true,
-                };
-                if need {
-                    sidecar::build(&g, &sc_path, 16_384)?;
-                }
-                sidecar::Sidecar::open(&sc_path)?
+                crate::weight_image::open(&g, &gpu, 16_384, kv_reserve)?
             };
             let auto_mtp = if opts.load_mtp && !want_stream {
                 discover_nemochonk_mtp_gguf(path)
@@ -2007,15 +1999,7 @@ impl NemoChonkMetal {
             if let Some(mp) = eff_mtp {
                 if let Ok(mg) = gguf::Gguf::open(&mp) {
                     if NemoChonkConfig::is_nemochonk_gguf(&mg) {
-                        let msc_path = mp.with_extension("qsc");
-                        let need = match sidecar::Sidecar::open(&msc_path) {
-                            Ok(s) => s.needs_rebuild(&mg) || s.header().align < 16_384,
-                            Err(_) => true,
-                        };
-                        if need {
-                            sidecar::build(&mg, &msc_path, 16_384)?;
-                        }
-                        let msc = sidecar::Sidecar::open(&msc_path)?;
+                        let msc = crate::weight_image::open(&mg, &gpu, 16_384, sc.working_set())?;
                         let n_trunk = cfg.blocks.len();
                         if msc.tensor(&format!("blk.{n_trunk}.nextn.eh_proj.weight")).is_some() {
                             cfg.mtp_n_layers = 1;

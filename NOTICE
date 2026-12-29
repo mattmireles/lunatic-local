@@ -10,3 +10,107 @@ Copyright 2026 Cloudy Softwares Inc. (https://cloudy.so)
 This product includes the Caramel-2 model architecture and inference design as published by
 Cloudy (https://github.com/naklecha/caramel-2), Apache License 2.0. The model weights are not
 redistributed with lunatic-local; download them from https://huggingface.co/naklecha/caramel-2.
+
+--------------------------------------------------------------------------------
+Splash (https://github.com/incoai/splash)
+
+crates/vk/metal_shaders/qwen4_verify_nax.metal, qwen4_prefill_nax.metal,
+qwen4_prefill_int8_nax.metal (SPEC_0 == 6, 7 MoE tile & GGUF unpacking), and
+qwen4_moe_chained_nax.metal contain code adapted from Splash 1.9.1 (commit
+4250b86) and Splash 1.9.2 (commit 9b9c018), licensed under the Apache License,
+Version 2.0 (see LICENSE). It was changed to this project's weight layout,
+activation formats and expert tables. Source files, under runtime/metal/kernels:
+  common/matmul_lanes.h
+  common/gguf_matrix_tile.h
+  common/moe_matrix_tile.h
+  common/gdn_decode.h
+  decode/linear_gguf_matrix.metal
+  shared/moe_gguf.metal
+
+crates/vk/metal_shaders/qwen4_gdn_nax.metal and qwen4_qsa_nax.metal contain
+code adapted from Splash 1.9.1 (commit 4250b86) and Splash 1.9.2 (commit
+9b9c018), changed to this project's inputs, KV and state formats, block lists
+and segments. Source files, under runtime/metal/kernels:
+  common/matmul_lanes.h
+  common/gdn_blocks.h
+  common/gdn_solve.h
+  prefill/gdn_blocks.metal
+  common/sparse_chunk_tile.h
+  common/chunk_attention_tile.h
+  common/chunk_softmax.h
+  prefill/sparse_chunk_attention.metal
+  shared/block_indexer.metal
+
+crates/vk/metal_shaders/qwen4_pf_ops_nax.metal follows the same version in how
+it orders loads and prepares the attention's inputs. Source files, under
+runtime/metal/kernels:
+  common/attention_qkv_prepare.h
+  shared/hyper_connection.metal
+
+crates/vk/metal_shaders/qwen4_lm_head_nax.metal adapts Splash 1.9.2 (commit
+9b9c018, Apache-2.0) bit-plane split Q8_0 ranking, sortable logit_key, atomic
+top-K floor (`rank`), and Cauchy-Schwarz residual L2 norm bounds to Apple10
+INT8 NAX matmul2d and tile-major 5+3 split packing. Source files:
+  runtime/metal/kernels/decode/linear_gguf_matrix.metal
+  runtime/metal/kernels/shared/gguf_repack.metal
+  runtime/metal/kernels/common/quant_formats.h
+  runtime/metal/kernels/common/logit_key.h
+  runtime/ops/LinearGguf.cpp
+
+crates/vk/metal_shaders/{qwen4_qsa,qwen4_pf_ops_nax,qwen4_qsa_nax,qwen4_verify_nax,
+qwen4_qsa_fa,qwen4_qsa_fa_sparse,qwen4_qsa_dec_xmx}.metal adapt Splash 1.9.2
+(commit 9b9c018, Apache-2.0) NVFP4 E4M3-scale / E2M1-nibble quantization and
+expansion math (including NaN scale 0x7Fu handling) for the Qwen4 QSA KV cache.
+Source file:
+  runtime/metal/kernels/common/kv_nvfp4.h
+
+crates/vk/metal_shaders/qwen4_df2_nax.metal adapts Splash 1.9.2 (commit
+9b9c018, Apache-2.0) NAX matmul lane layout, K-split GGUF matrix tiles, and
+split-K draft ring attention to this project's DFlash-2 weight layout, fused
+Gate+Up+SwiGLU, and fused shortlist LM-head Top-16. Source files, under
+runtime/metal/kernels:
+  common/matmul_lanes.h
+  common/gguf_matrix_tile.h
+  decode/linear_gguf_matrix.metal
+  decode/draft.metal
+
+crates/model/src/qwen4_spec.rs adapts Splash 1.9.2 (commit 9b9c018, Apache-2.0)
+online MAP logistic acceptance calibration (`VerifyBudget`) and calibrated
+expected-token budgeting, and Splash 1.9.3 (commit 0f6074d, Apache-2.0) online
+prompt-lookup acceptance calibration (`LookupAcceptance`, `LookupAgreement`,
+`LookupOutcome`). Source files:
+  runtime/model/VerifyBudget.hpp
+  runtime/model/VerifyBudget.cpp
+  runtime/model/LookupProposals.hpp
+  runtime/model/LookupProposals.cpp
+
+crates/model/src/qwen4_dflash2_gpu.rs uses `LookupAcceptance` (adapted from
+Splash 1.9.3 `runtime/model/LookupProposals.{hpp,cpp}`, Apache-2.0) to score
+prompt-lookup branches inside the DFlash-2 verification tree.
+
+--------------------------------------------------------------------------------
+llama.cpp / ggml (https://github.com/ggml-org/llama.cpp)
+
+The GGUF decoding in the Splash code above follows ggml's.
+
+MIT License
+
+Copyright (c) 2023-2026 The ggml authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

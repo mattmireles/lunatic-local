@@ -76,7 +76,6 @@ constexpr constant uint STRIDE2  = STRIDE_H >> 1u;
 // WG=512  -> 16 simdgroups (4x4 -> 32x32 on 128x128)
 // WG=256  ->  8 simdgroups (2x4 on 64x128, 4x2 on 128x64 -> 32x32)
 // WG=128  ->  4 simdgroups (2x2 -> 32x32 on 64x64, 4x1 -> 16x16 on 64x16, 2x2 -> 16x8 on 32x16, 4x1 -> 8x8 on 32x8)
-// WG=64   ->  2 simdgroups (2x1 -> 16x8 on 32x8, unlocking M5 NAX `matmul2d(16, 8, 64)` on small-row matrices!)
 // Macros so the NAX `#if` below can test the sub-tile shape; the constants come from them.
 #define QMM_N_SG  (SPEC_5 >> 5u)
 #define QMM_SG_M  ((SPEC_7 != 0u && SPEC_7 <= QMM_N_SG && (QMM_N_SG % SPEC_7 == 0u) && (SPEC_3 % SPEC_7 == 0u) && (SPEC_4 % (QMM_N_SG / SPEC_7) == 0u)) ? SPEC_7 : ((QMM_N_SG >= 16u || SPEC_3 == 128u || (SPEC_3 == 64u && SPEC_4 == 16u && QMM_N_SG == 4u) || (SPEC_4 == 8u && QMM_N_SG == 4u)) ? 4u : 2u))
@@ -1145,6 +1144,8 @@ kernel void main0(
 #if USE_M5_NAX && !USE_DIRECT_MPP && (SPEC_2 == 0u || SPEC_2 == 1u || SPEC_2 == 3u) && SPEC_6 == 0u && (QMM_SUB_M % 16u == 0u || QMM_SUB_N % 16u == 0u)
 #define QMM_NAX_RETURNS 1
     // Metal 4 M5 GPU Neural Accelerator (NAX) `matmul2d` cooperative_tensor path (F32, F16 & Fused Argmax outputs)!
+    // Scoped: the `simdgroup_matrix` code after it, which also compiles here, reuses the argmax names.
+    {
     constexpr auto desc = mpp::tensor_ops::matmul2d_descriptor(
         int(SUB_M), int(SUB_N), int(BK), false, true, false,
         mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate
@@ -1233,6 +1234,7 @@ kernel void main0(
     }
     return;
 #endif
+    }
 #elif USE_DIRECT_MPP
 #define QMM_NAX_RETURNS 1
 #if SPEC_0 == 6u

@@ -12,10 +12,11 @@
 #else
 #define HAS_MPP_MATMUL 0
 #endif
-#if defined(LUNATIC_HAS_NAX) && LUNATIC_HAS_NAX && HAS_MPP_MATMUL
-#define USE_M5_NAX 1
+// Apple10+ (M5): the 3-8 token verify tile multiplies on the Neural Accelerators.
+#if HAS_MPP_MATMUL && defined(LUNATIC_HAS_NAX) && LUNATIC_HAS_NAX && SPEC_2 == 8u && SPEC_4 == 0u
+#define USE_MPP_VERIFY_TILE 1
 #else
-#define USE_M5_NAX 0
+#define USE_MPP_VERIFY_TILE 0
 #endif
 using namespace metal;
 
@@ -85,29 +86,21 @@ constexpr constant uint MOE_ROW_W = MOE_PRELOAD ? (MOE_PU + 1u) : 1u;
 constexpr constant uint SH_P_WORDS = (FMT <= 5u) ? (USE_SG1_MPP ? 4u : ((BM * 4u > 512u) ? (BM * 4u) : 512u))
                                    : ((FMT == 6u) ? 512u : ((FMT == 9u) ? 256u : ((FMT == 11u || FMT == 12u) ? 512u : 4u)));
 
-#if Q4_MOE_USE_SG1
-// Q4_MOE_USE_SG1 (BN=32|64 MODE 2/4): 64 threads (2 autonomous simdgroups, 10.5 KiB SLM -> 3 WGs/core!).
-constexpr constant uint WG_MOE = 64u;
-#elif USE_M5_NAX
-constexpr constant uint WG_MOE = (BN == 64u) ? 512u : ((BN == 32u) ? 256u : ((BN == 16u) ? 128u : 64u));
-#else
+// USE_SG1_MPP (BN=32|64 MODE 2/4): 64 threads (2 autonomous simdgroups, 10.5 KiB SLM -> 3 WGs/core!).
 // BN=8 verify: 128 threads (4 simdgroups, <= 10.7 KiB SLM -> 3 WGs/core).
-constexpr constant uint WG_MOE = (BN == 64u) ? 512u : ((BN == 32u) ? 256u : 128u);
+constexpr constant uint WG_MOE = USE_SG1_MPP ? 64u : ((BN == 64u) ? 512u : ((BN == 32u) ? 256u : 128u));
+#ifdef SPEC_8
+// The dispatch sets the real size; a mismatch would skip rows silently.
+static_assert(SPEC_8 == WG_MOE, "moe_mm_metal_wg (kernels/src/qwen4.rs) disagrees with WG_MOE");
 #endif
 constexpr constant uint N_SG   = WG_MOE >> 5u;
-#if Q4_MOE_USE_SG1
-constexpr constant uint SG_M   = 2u;
-#elif USE_M5_NAX
-constexpr constant uint SG_M   = (BN == 8u) ? 2u : 4u;
-#else
-constexpr constant uint SG_M   = 4u;
-#endif
+constexpr constant uint SG_M   = USE_SG1_MPP ? 2u : 4u;
 constexpr constant uint SG_N   = N_SG / SG_M;
 constexpr constant uint SUB_M  = BM / SG_M;
 constexpr constant uint SUB_N  = BN / SG_N;
 constexpr constant uint RM8    = SUB_M >> 3u;
 constexpr constant uint CN8    = SUB_N >> 3u;
-constexpr constant bool HAS_COL_GEMV = !USE_M5_NAX && (BN == 8u) && (FMT != 3u);
+constexpr constant bool HAS_COL_GEMV = (BN == 8u) && (FMT != 3u);
 constexpr constant bool ALIAS_SH_PARAMS = HAS_COL_GEMV && (BN == 8u);
 constexpr constant uint DOWN_ROW_MUL = (HAS_COL_GEMV && MODE == 3u && BN == 8u) ? 2u : 1u;
 constexpr constant uint MAX_COL = 2u;
@@ -1436,7 +1429,7 @@ inline void run_sg1_mpp_pair(
 #endif
 #endif
 
-#if HAS_MPP_MATMUL && SPEC_2 >= 16u && SPEC_4 == 0u
+#if HAS_MPP_MATMUL && (SPEC_2 >= 16u || USE_MPP_VERIFY_TILE) && SPEC_4 == 0u
 template <uint TSUB_M, uint TSUB_N, uint THALF_SG_M>
 inline void run_moe_mpp_tile(
     uint tid, uint sg_m, uint m_off, uint n_off, bool sg_active,
@@ -1913,7 +1906,7 @@ kernel void main0(
     threadgroup half2 sh_a[SH_A_H2];
     threadgroup half2 sh_b[SH_B_H2];
     threadgroup uint  sh_p[SH_P_WORDS];
-#if SPEC_2 == 8u && !USE_M5_NAX && SPEC_1 != 3u
+#if SPEC_2 == 8u && SPEC_1 != 3u
     threadgroup uint* sh_params = reinterpret_cast<threadgroup uint*>(sh_a + BM * STRIDE2);
     threadgroup uchar sh_ksigns[1];
 #else
@@ -2269,7 +2262,7 @@ kernel void main0(
         );
     }
     continue;
-#elif HAS_MPP_MATMUL && SPEC_2 >= 16u && SPEC_4 == 0u
+#elif HAS_MPP_MATMUL && (SPEC_2 >= 16u || USE_MPP_VERIFY_TILE) && SPEC_4 == 0u
     run_moe_mpp_tile<SUB_M, SUB_N, (SG_M >> 1u)>(
         tid, sg_m, m_off, n_off, sg_active,
         eid, logical_eid, start_idx, cnt, cnt_pad8, r_base, pc.K, pc,
@@ -2278,82 +2271,7 @@ kernel void main0(
     );
     continue;
 #endif
-#if USE_M5_NAX && SPEC_4 == 0u && SPEC_0 != 4u
-    constexpr auto desc = mpp::tensor_ops::matmul2d_descriptor(
-        int(SUB_M), int(SUB_N), int(BK), false, true, false,
-        mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate
-    );
-    mpp::tensor_ops::matmul2d<desc, execution_simdgroup> op;
-    auto tA_proto = tensor<threadgroup half, dextents<int32_t, 2>, tensor_inline>(
-        sh_ah, dextents<int32_t, 2>(int(BK), int(SUB_M)), array<int32_t, 2>{1, int(STRIDE_H)}
-    );
-    auto tB_proto = tensor<threadgroup half, dextents<int32_t, 2>, tensor_inline>(
-        sh_bh, dextents<int32_t, 2>(int(BK), int(SUB_N)), array<int32_t, 2>{1, int(STRIDE_H)}
-    );
-    auto cT = op.get_destination_cooperative_tensor<decltype(tA_proto), decltype(tB_proto), float>();
-    #pragma unroll
-    for (uint16_t i = 0; i < cT.get_capacity(); ++i) {
-        if (cT.is_valid_element(i)) { cT[i] = 0.0f; }
-    }
-    for (uint b256 = 0u; b256 * 8u < n_blk32; ++b256) {
-        if (FMT <= 3u || FMT == 5u || MOE_PRELOAD) {
-            load_b256_params(tid, eid, r_base, b256, pc.M, pc.K, params, up_params, sh_p, sh_params);
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-        }
-        for (uint ib = 0u; ib < 8u && b256 * 8u + ib < n_blk32; ++ib) {
-            uint k0 = b256 * 256u + ib * 32u;
-            load_w32(tid, eid, r_base, b256, ib, pc.M, pc.K, codes, params, up_codes, up_params, tab, sh_p, sh_ksigns, iq4_lut, sh_params, sh_a);
-            load_x32(tid, start_idx, cnt, cnt_pad8, k0, pc.K, pc.k_exp, xu, sh_tok_or_slot, sh_inv_xsc, sh_b);
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            if (sg_active) {
-                auto tA = tensor<threadgroup half, dextents<int32_t, 2>, tensor_inline>(
-                    sh_ah + m_off * STRIDE_H, dextents<int32_t, 2>(int(BK), int(SUB_M)), array<int32_t, 2>{1, int(STRIDE_H)}
-                );
-                auto tB = tensor<threadgroup half, dextents<int32_t, 2>, tensor_inline>(
-                    sh_bh + n_off * STRIDE_H, dextents<int32_t, 2>(int(BK), int(SUB_N)), array<int32_t, 2>{1, int(STRIDE_H)}
-                );
-                op.run(tA, tB, cT);
-            }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-        }
-    }
-    if (!sg_active) { return; }
-    float e_ws_nax = (FMT == 3u) ? ws[logical_eid] : 1.0f;
-    device half*       oh_nax = reinterpret_cast<device half*>(out_raw);
-    device ushort*     ob_nax = reinterpret_cast<device ushort*>(out_raw);
-    device const half* ah_nax = reinterpret_cast<device const half*>(aux_raw);
-    #pragma unroll
-    for (uint16_t i = 0; i < cT.get_capacity(); ++i) {
-        if (cT.is_valid_element(i)) {
-            auto coords = cT.get_multidimensional_index(i);
-            uint n_loc = n_off + uint(coords[0]);
-            uint row   = r_base + m_off + uint(coords[1]);
-            if (n_loc < cnt && row < pc.M) {
-                uint sidx = start_idx + n_loc;
-                float val = cT[i] * e_ws_nax;
-                if (MODE == 0u) {
-                    oh_nax[sidx * pc.M + row] = half(clamp(val, -65504.0f, 65504.0f));
-                } else if (MODE == 1u) {
-                    float g_v = float(ah_nax[sidx * pc.M + row]);
-                    float mv = (g_v / (1.0f + exp(-g_v))) * val;
-                    uint u0 = as_type<uint>(mv);
-                    ob_nax[sidx * pc.M + row] = ushort((u0 + 0x7FFFu + ((u0 >> 16u) & 1u)) >> 16u);
-                } else {
-                    float w_r = af[sh_tok_or_slot[n_loc]] * sh_xsc[n_loc];
-                    uint dst_slot = (MODE == 3u) ? sh_tok_or_slot[n_loc] : sidx;
-                    if (OUT_F16 == 0u) {
-                        of[dst_slot * pc.M + row] = val * w_r;
-                    } else {
-                        oh_nax[dst_slot * pc.M + row] = half(clamp(val * w_r, -65504.0f, 65504.0f));
-                    }
-                }
-            }
-        }
-    }
-    return;
-#endif
-
-#if !USE_M5_NAX && SPEC_2 == 32u
+#if SPEC_2 == 32u
     if (cnt <= 8u) {
         run_moe_sg_tile<2u, 1u, 4u>(
             tid, lane, sg, sg, 0u, sg * 16u, 0u, cnt > 0u,

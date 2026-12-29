@@ -153,7 +153,7 @@ flowchart TB
 | Bidirectional encoder | Nemotron-3.5-Decision-8B |
 | Speech encoder-decoder and neural audio generation | Whisper and Qwen3-TTS |
 
-The engine reads GGUF files and selected native checkpoint directories. For most GGUF models, the first load builds a reusable `.qsc` weight cache beside the file. This disk cache is separate from the in-memory prompt cache.
+The engine reads GGUF files and selected native checkpoint directories. For most GGUF models on Linux, the first load builds a reusable `.qsc` weight cache beside the file, about as large as the model. On a Mac whose installed RAM exceeds the model's estimated needs by 8 GiB, the same layout is built in memory at each start and nothing is written; `--sidecar file` keeps the disk cache instead. Both are separate from the in-memory prompt cache.
 
 Depending on the model and backend, MTP, DFlash, or DSpark propose several tokens for the model to verify together. For edits, `BurstEdit` can reuse text supplied through the OpenAI `prediction` field. See the [engine layout](docs/BENCHMARKS.md#workspace-structure) and [decision batching design](AGENTS.md#core-architecture).
 
@@ -181,7 +181,7 @@ Support varies by model. For example, Qwen3-TTS GPU acceleration requires Apple 
 
 If macOS blocks a browser download, verify the archive against its published checksum before following the [first-launch instructions](AGENTS.md#the-qsc-sidecar-cache-invariant).
 
-**2. Start a model that supports tool calls.** This example uses [Qwen4-35B-A3B (UD-IQ4_XS)](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-IQ4_XS). Save **both GGUF shards** (about 32 GB total) next to the binary. Leave space for the `.qsc` weight cache. Check that the model fits before starting the server:
+**2. Start a model that supports tool calls.** This example uses [Qwen4-35B-A3B (UD-IQ4_XS)](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-IQ4_XS). Save **both GGUF shards** (about 32 GB total) next to the binary. On Linux, or on a Mac with too little RAM to [build it in memory](AGENTS.md#the-qsc-sidecar-cache-invariant), leave space for the `.qsc` weight cache. Check that the model fits before starting the server:
 
 ```bash
 model=./Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf

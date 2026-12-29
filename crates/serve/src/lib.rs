@@ -12,6 +12,8 @@ pub mod decisions;
 pub mod dory2_chat;
 pub mod http;
 pub mod inkling_chat;
+#[cfg(all(feature = "vulkan", target_os = "macos"))]
+mod lanes;
 mod logprobs;
 pub mod mistral_chat;
 pub mod qwen4_chat;
@@ -1040,6 +1042,52 @@ pub fn plan_vulkan_moe(
     if plan.draft { plan.draft_path = path; }
     if plan.vision { plan.projector = projector; }
     Ok(Some(plan))
+}
+
+/// Size of the drafter or external MTP head the engine will load beside `g`, or 0.
+#[cfg(all(target_os = "macos", feature = "vulkan"))]
+fn drafter_bytes(g: &gguf::Gguf, model: &Path, draft: Option<&Path>, n_draft: usize) -> u64 {
+    if n_draft == 0 && draft.is_none() {
+        return 0;
+    }
+    let inline_mtp = g.tensors.iter().any(|t| t.name.ends_with(".nextn.eh_proj.weight"));
+    let found = draft.map(Path::to_path_buf).or_else(|| match g.meta.get_str("general.architecture")? {
+        "qwen35" => discover_dflash(model),
+        "inkling2_loop" => discover_dspark(model),
+        "qwen4exp" => model::qwen4_dflash2_gpu::discover_qwen4_dflash2(model, None).or_else(|| {
+            let n_layer = model::qwen4::Qwen4Config::from_gguf(g).ok()?.n_layer() as usize;
+            (!inline_mtp).then(|| model::qwen4_gpu::find_external_mtp_gguf(model, n_layer))?
+        }),
+        "nemotron_h" | "nemotron_h_moe" if !inline_mtp => model::nemotron_h::discover_mtp_gguf(model),
+        "nemochonk" if !inline_mtp => model::nemochonk_config::discover_nemochonk_mtp_gguf(model),
+        _ => None,
+    });
+    found.and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len())
+}
+
+#[cfg(all(test, target_os = "macos", feature = "vulkan"))]
+#[test]
+fn drafter_bytes_finds_what_the_engine_will_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let trunk = dir.path().join("Toy-Q4_K.gguf");
+    // GGUF v3, no tensors, one string pair: general.architecture = qwen35.
+    let mut b = b"GGUF".to_vec();
+    b.extend(3u32.to_le_bytes());
+    b.extend(0u64.to_le_bytes());
+    b.extend(1u64.to_le_bytes());
+    b.extend(20u64.to_le_bytes());
+    b.extend(b"general.architecture");
+    b.extend(8u32.to_le_bytes());
+    b.extend(6u64.to_le_bytes());
+    b.extend(b"qwen35");
+    std::fs::write(&trunk, b).unwrap();
+    let g = gguf::Gguf::open(&trunk).unwrap();
+    assert_eq!(drafter_bytes(&g, &trunk, None, usize::MAX), 0);
+    std::fs::write(dir.path().join("toy-dflash.gguf"), [0u8; 700]).unwrap();
+    std::fs::write(dir.path().join("mine.gguf"), [0u8; 900]).unwrap();
+    assert_eq!(drafter_bytes(&g, &trunk, None, usize::MAX), 700);
+    assert_eq!(drafter_bytes(&g, &trunk, Some(&dir.path().join("mine.gguf")), 7), 900);
+    assert_eq!(drafter_bytes(&g, &trunk, None, 0), 0, "--no-draft");
 }
 
 /// Auto-discover a sibling `mmproj` GGUF for vision-capable models (`qwen4exp`, `inkling2_loop`, `qwen35`, `muse-glimmer`).
@@ -2341,14 +2389,19 @@ impl Engine {
                         )?;
                         if let Some(df_path) = df_cand {
                             let g_df = gguf::Gguf::open(model)?;
-                            let sc_df = sidecar::Sidecar::open(&model.with_extension("qsc"))?;
+                            let sc_df_path = if eng.moe_stream_stats().is_some() {
+                                sidecar::moe_sidecar_path(model)
+                            } else {
+                                model.with_extension("qsc")
+                            };
+                            let sc_df = sidecar::Sidecar::open(&sc_df_path)?;
                             if let Err(e) = eng.attach_dflash(&df_path, &g_df, &sc_df) {
                                 eprintln!("lunatic-local serve CUDA: DFlash2 {} skipped: {e:#}", df_path.display());
                             }
                         }
                         eng
                     } else if is_flint {
-                        let df_cand = if n_draft > 0 && tp_size == 1 {
+                        let df_cand = if n_draft > 0 && matches!(tp_size, 1 | 2) {
                             cuda::dflash::discover_dflash_gguf(model, draft_path)
                         } else {
                             None
@@ -2364,7 +2417,7 @@ impl Engine {
                         }
                         eng
                     } else if is_qwen35 {
-                        let df_cand = if n_draft > 0 && tp_size == 1 {
+                        let df_cand = if n_draft > 0 && matches!(tp_size, 1 | 2) {
                             cuda::dflash::discover_dflash_gguf(model, draft_path)
                         } else {
                             None
@@ -2380,7 +2433,12 @@ impl Engine {
                         let mut eng = cuda::CudaEngine::open_qwen35(model, ctx_usize, eff_chunk, eff_nd, tp_size, devices_spec)?;
                         if let Some(df_path) = df_cand {
                             let g_df = gguf::Gguf::open(model)?;
-                            let sc_df = sidecar::Sidecar::open(&model.with_extension("qsc"))?;
+                            let sc_df_path = if eng.moe_stream_stats().is_some() {
+                                sidecar::moe_sidecar_path(model)
+                            } else {
+                                model.with_extension("qsc")
+                            };
+                            let sc_df = sidecar::Sidecar::open(&sc_df_path)?;
                             if let Err(e) = eng.attach_dflash(&df_path, &g_df, &sc_df) {
                                 eprintln!("lunatic-local serve CUDA: DFlash {} skipped: {e:#}", df_path.display());
                             }
@@ -2565,15 +2623,26 @@ impl Engine {
                     gpu.device_local_heap_bytes(),
                 )?
             } else {
-                // Glimmer on Vulkan reads the sidecar too, but the `.qsc` CLI tools refuse
-                // Glimmer, so `serve` has to build a missing or stale sidecar itself.
-                let sc_path = model.with_extension("qsc");
-                let align: u64 = if cfg!(target_os = "macos") { 16384 } else { 4096 };
-                match sidecar::Sidecar::open(&sc_path) {
-                    Ok(s) if !s.needs_rebuild(&g) && s.header().align >= align => s,
-                    _ => {
-                        sidecar::build(&g, &sc_path, align)?;
-                        sidecar::Sidecar::open(&sc_path)?
+                #[cfg(target_os = "macos")]
+                {
+                    // NemoChonk's `kv_est` already follows its shape. `kv_est` keeps its flat 16 KiB per
+                    // token for the others, because it also decides on MoE streaming.
+                    let kv = model::weight_image::kv_bytes(&g, ctx, slots_est).unwrap_or(kv_est);
+                    let drafter = drafter_bytes(&g, model, draft_path, n_draft);
+                    model::weight_image::open_trunk(&g, &gpu, 16_384, kv, drafter)?
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    // Glimmer on Vulkan reads the sidecar too, but the `.qsc` CLI tools refuse
+                    // Glimmer, so `serve` has to build a missing or stale sidecar itself.
+                    let sc_path = model.with_extension("qsc");
+                    let align: u64 = 4096;
+                    match sidecar::Sidecar::open(&sc_path) {
+                        Ok(s) if !s.needs_rebuild(&g) && s.header().align >= align => s,
+                        _ => {
+                            sidecar::build(&g, &sc_path, align)?;
+                            sidecar::Sidecar::open(&sc_path)?
+                        }
                     }
                 }
             };
@@ -2641,6 +2710,7 @@ impl Engine {
                     .unwrap_or(1);
                 // `--slots > 1` (Linux Vulkan concurrent decode) needs the M=8 batched graph even without a drafter.
                 let batch_m = if load_mtp || slots > 1 { (eff_nd + 1).max(8) } else { 1 };
+                #[cfg(not(target_os = "macos"))]
                 let mut q4 = model::qwen4_gpu::Qwen4Gpu::new_planned(
                     &g,
                     &cfg,
@@ -2654,15 +2724,54 @@ impl Engine {
                     slots,
                     #[cfg(target_os = "linux")] plan.as_ref(),
                 )?;
+                // Several slots decode together where the GPU can (`lanes.rs`); elsewhere they are only history banks.
+                #[cfg(target_os = "macos")]
+                let mut q4 = model::qwen4_gpu::Qwen4Gpu::new_with_lanes(
+                    &g,
+                    &cfg,
+                    &sc,
+                    &gpu,
+                    ctx,
+                    batch_m,
+                    None,
+                    load_mtp,
+                    draft_path,
+                    slots,
+                    if slots > 1 { slots.min(model::qwen4_gpu::lanes::MAX_LANES) } else { 0 },
+                )?;
                 if chunk.is_some() {
                     q4.set_prefill_chunk_cap(chunk);
                 }
-                let auto_banks = slots == 1;
+                // Banks are a cache, and each lane writes in one: Macs with room get six.
+                let auto_banks = slots == 1 || cfg!(target_os = "macos");
                 #[cfg(target_os = "linux")]
                 let auto_banks = auto_banks && plan.as_ref().is_none_or(|p| p.history);
                 if auto_banks { q4.enable_auto_history_banks(&gpu, 6)?; }
                 if let Err(e) = q4.restore_kv_snapshot(&gpu) {
                     eprintln!("Qwen4: kv snapshot restore failed: {e:#}");
+                }
+                #[cfg(target_os = "macos")]
+                if q4.max_lanes() > 0 {
+                    let t_lp = std::time::Instant::now();
+                    let before = gpu.allocated.load(std::sync::atomic::Ordering::Relaxed);
+                    match q4.lanes_prepare(&gpu) {
+                        Ok(()) => {
+                            let delta_mib = gpu
+                                .allocated
+                                .load(std::sync::atomic::Ordering::Relaxed)
+                                .saturating_sub(before) as f64
+                                / (1u64 << 20) as f64;
+                            eprintln!(
+                                "Qwen4: prepared {} decode lanes in {:.0} ms (+{delta_mib:.1} MiB)",
+                                q4.max_lanes(),
+                                t_lp.elapsed().as_secs_f64() * 1e3
+                            );
+                        }
+                        Err(e) => {
+                            eprintln!("lunatic: cannot decode several requests at once, so they take turns: {e:#}");
+                            q4.give_up_lanes();
+                        }
+                    }
                 }
                 let final_nd = if q4.dflash2.is_some() {
                     q4.dflash2.as_ref().unwrap().cfg.block_size - 1
@@ -2695,16 +2804,9 @@ impl Engine {
                     None
                 };
                 let ext_mtp_loaded = if let Some(ref mp) = ext_mtp_path {
-                    let msc_path = mp.with_extension("qsc");
                     let mg = gguf::Gguf::open(mp)?;
                     let align: u64 = if cfg!(target_os = "macos") { 16384 } else { 4096 };
-                    let msc = match sidecar::Sidecar::open(&msc_path) {
-                        Ok(s) if !s.needs_rebuild(&mg) && s.header().align >= align => s,
-                        _ => {
-                            sidecar::build(&mg, &msc_path, align)?;
-                            sidecar::Sidecar::open(&msc_path)?
-                        }
-                    };
+                    let msc = model::weight_image::open(&mg, &gpu, align, sc.working_set())?;
                     Some((mg, msc))
                 } else {
                     None
@@ -3075,7 +3177,7 @@ impl Engine {
                             "plain"
                         };
                         let stream_tag = if q4.moe_stream_stats().is_some() { "+moe-stream" } else { "" };
-                        return format!("{rt} ({spec}+f16gdn{stream_tag})");
+                        return format!("{rt} ({spec}+f16gdn+kv_{}{stream_tag})", q4.kv_fmt.label());
                     }
                     if let ModelGraph::Qwen35(q35, nd) = graph {
                         if q35.moe_stream_stats().is_some() {
@@ -3228,6 +3330,16 @@ impl Engine {
             #[cfg(not(any(feature = "vulkan", feature = "cuda")))]
             _ => unreachable!(),
         }
+    }
+
+    /// Enable or disable exact multi-child tree rejection sampling on supported Qwen4 engines.
+    pub fn set_spec_reject(&mut self, enabled: bool) {
+        #[cfg(feature = "vulkan")]
+        if let Backend::Vulkan { graph: ModelGraph::Qwen4(q4, _), .. } = &mut self.backend {
+            q4.set_spec_reject(enabled);
+        }
+        #[cfg(not(feature = "vulkan"))]
+        let _ = enabled;
     }
 
     pub fn is_flint(&self) -> bool {
@@ -3398,6 +3510,16 @@ impl Engine {
             Backend::Cuda { graph: runner, .. } => runner.num_slots(),
             #[allow(unreachable_patterns)]
             _ => 1,
+        }
+    }
+
+    /// How many text requests this engine can decode together with others (`lanes.rs`); 0 if it serves one at a time.
+    pub fn lanes(&self) -> usize {
+        match &self.backend {
+            #[cfg(all(feature = "vulkan", target_os = "macos"))]
+            Backend::Vulkan { graph: ModelGraph::Qwen4(q4, _), .. } => q4.max_lanes(),
+            #[allow(unreachable_patterns)]
+            _ => 0,
         }
     }
 
@@ -4267,21 +4389,7 @@ impl Engine {
                             }
                         }
                         ModelGraph::Qwen4(q4, nd) => {
-                            let mut auto_views: Vec<Vec<u32>> = Vec::new();
-                            let eff_views: &[Vec<u32>] = if shadow_views.is_empty()
-                                && model::suffix::suffix_enabled()
-                                && ids.len() >= 32
-                            {
-                                if let Ok(txt) = self.tok.decode(ids) {
-                                    auto_views = model::suffix::build_shadow_texts(&txt)
-                                        .into_iter()
-                                        .filter_map(|s| self.tok.encode(&s).ok())
-                                        .collect();
-                                }
-                                &auto_views
-                            } else {
-                                shadow_views
-                            };
+                            let eff_views = &*shadow_views_for(&self.tok, ids, shadow_views);
                             let use_mtp = q4.dflash2.is_none() && q4.has_mtp && *nd > 0 && q4.batch_m >= 2;
                             let prefix = q4.restore_prefix_or_reset(gpu, ids, use_mtp)?;
                             cached = prefix;
@@ -4303,6 +4411,9 @@ impl Engine {
                                     "lunatic: spec drafted={} accepted={} rounds={} prefill={:.3}s draft={:.3}s verify={:.3}s inject={:.3}s prefix={}",
                                     st.drafted, st.accepted, st.rounds, st.prefill_secs, st.draft_secs, st.verify_secs, st.inject_secs, cached
                                 );
+                                if st.log.total_steps() > 0 {
+                                    eprintln!("lunatic: decode {}", st.log);
+                                }
                             }
                         }
                         #[cfg(target_os = "macos")]
@@ -4764,6 +4875,54 @@ fn exit_if_device_lost(e: &anyhow::Error) {
     let _ = e;
 }
 
+/// The text of `ids` as it would stand in JSON or a diff, for drafts by lookup, unless the request brought its own.
+#[cfg(feature = "vulkan")]
+fn shadow_views_for<'a>(tok: &Tokenizer, ids: &[u32], given: &'a [Vec<u32>]) -> std::borrow::Cow<'a, [Vec<u32>]> {
+    if !given.is_empty() || !model::suffix::suffix_enabled() || ids.len() < 32 {
+        return given.into();
+    }
+    let texts = tok.decode(ids).map(|t| model::suffix::build_shadow_texts(&t)).unwrap_or_default();
+    texts.into_iter().filter_map(|s| tok.encode(&s).ok()).collect::<Vec<_>>().into()
+}
+
+/// Requests outside the queue (decisions) that wait for the engine. While lanes run, one request or another always holds
+/// it, so they hand it over between two rounds when somebody waits here (`lanes.rs`).
+struct Aside {
+    waiting: std::sync::atomic::AtomicUsize,
+    served: std::sync::atomic::AtomicUsize,
+}
+
+static ASIDE: Aside = Aside { waiting: std::sync::atomic::AtomicUsize::new(0), served: std::sync::atomic::AtomicUsize::new(0) };
+
+impl Aside {
+    fn lock<'a>(&self, engine: &'a SharedEngine) -> std::sync::LockResult<std::sync::MutexGuard<'a, Engine>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.waiting.fetch_add(1, SeqCst);
+        let eng = engine.lock();
+        self.served.fetch_add(1, SeqCst);
+        self.waiting.fetch_sub(1, SeqCst);
+        eng
+    }
+
+    #[cfg(all(feature = "vulkan", target_os = "macos"))]
+    fn waiting(&self) -> bool {
+        self.waiting.load(std::sync::atomic::Ordering::SeqCst) > 0
+    }
+
+    /// Wait until somebody has the engine, which the caller has just let go. A mutex alone would mostly give it back to
+    /// the caller.
+    #[cfg(all(feature = "vulkan", target_os = "macos"))]
+    fn let_one_in(&self) {
+        let (served, t) = (self.served.load(std::sync::atomic::Ordering::SeqCst), std::time::Instant::now());
+        while self.waiting()
+            && self.served.load(std::sync::atomic::Ordering::SeqCst) == served
+            && t.elapsed() < std::time::Duration::from_millis(50)
+        {
+            std::thread::sleep(std::time::Duration::from_micros(50));
+        }
+    }
+}
+
 pub struct QueuedGenReq {
     pub ids: Vec<u32>,
     /// Optional multimodal prompt: `(rendered_prompt_with_sentinels, raw_image_bytes_list)`.
@@ -4792,12 +4951,60 @@ pub struct QueuedGenReq {
     /// The caller (user-agent, or the `LUNATIC_AGENT_HEADER` header), for the `done` line.
     pub agent: String,
     /// Set once the request has stepped aside mid-answer (`LUNATIC_DECODE_SLICE`): what its earlier segments did.
+    /// The same when it moved between the single path and a lane (`lanes.rs`).
     pub slice: Option<slice::SliceCarry>,
+    /// Lanes could not go on with it, so it runs alone.
+    pub alone: bool,
+    /// Already yielded mid-prefill once to a shorter chat (`lanes.rs`), so it won't starve.
+    pub short_yielded: bool,
     /// The park this request owns while its answer is parked (`LUNATIC_DECODE_SLICE`): freed when it
     /// resumes or its caller leaves. The pin lasts exactly as long as this lease is held.
     pub park: Option<prefix_cache::ParkLease>,
     /// Per-request loop count (`num_loops`, Dory 2); `None` runs at the server default.
     pub num_loops: Option<u8>,
+}
+
+impl QueuedGenReq {
+    /// This segment is over, but not the reply: what it wrote joins the prompt, and the request can be queued again.
+    /// `hold`: `SliceCarry::hold`.
+    fn step_aside(&mut self, seg: &slice::Segment, hold: bool) {
+        let carry = self.slice.get_or_insert(slice::SliceCarry {
+            prompt_len: self.ids.len(),
+            cached: seg.cached,
+            started: seg.started,
+            first_ms: None,
+            written: 0,
+            slices: 0,
+            hold: false,
+        });
+        carry.first_ms = carry.first_ms_with(seg);
+        carry.written += seg.toks.len();
+        carry.slices += 1;
+        carry.hold = hold;
+        self.ids.extend_from_slice(&seg.toks);
+        self.max_new -= seg.toks.len();
+        // A sampled answer resumes on a fresh stream of draws, not a replay of the segment before.
+        if let Some((_, seed)) = self.sample.as_mut() {
+            *seed = seed.wrapping_add(1);
+        }
+    }
+
+    /// Log the end of the reply, whose last segment is `seg`. One that stepped aside reports as one request: its own
+    /// prompt, its first segment's cache hit and first token, and everything it wrote, over the wall time from its first
+    /// segment's start. Returns its cached tokens.
+    fn log_done(&self, seg: &slice::Segment) -> usize {
+        let gone = self.tx.is_closed() || self.cancel.load(std::sync::atomic::Ordering::Acquire);
+        let n = seg.toks.len();
+        let (prompt_len, cached, first_ms, written, started) = match &self.slice {
+            Some(c) => (c.prompt_len, c.cached, c.first_ms_with(seg), c.written + n, c.started),
+            None => (self.ids.len(), seg.cached, seg.first_ms, n, seg.started),
+        };
+        if let Some(c) = &self.slice {
+            eprintln!("lunatic: sliced {} agent={} slices={}", unix_ms(), self.agent, c.slices);
+        }
+        eprintln!("{}", done_line(unix_ms(), &self.agent, prompt_len, cached, first_ms, written, started.elapsed().as_millis(), gone));
+        cached
+    }
 }
 
 /// Reserve complete KV ranges before dequeueing. Never skip an incompatible
@@ -5399,12 +5606,13 @@ fn pop_next(
     queue: &Mutex<std::collections::VecDeque<QueuedGenReq>>,
     sjf: bool,
     cold: &Mutex<std::collections::HashSet<usize>>,
+    slices: bool,
 ) -> Option<QueuedGenReq> {
     let mut q = queue.lock().unwrap();
     for line in prune_gone_lines(&mut q, unix_ms()) {
         eprintln!("{line}");
     }
-    if slice::slice_tokens() > 0 {
+    if slices {
         // Under decode slices a ready request that has not spoken goes first, then the ready request that has
         // waited longest, so writers rotate. The writer learns here which waiters cannot speak soon, so it does
         // not step aside for them. A writer that stepped aside is ready by construction: its answer is parked.
@@ -5440,9 +5648,16 @@ fn pop_next(
             return q.remove(i);
         }
     }
-    if !sjf || q.len() < 2 {
+    // Without slices, a request that has begun is at the front because it left a lane, or is to run before the others.
+    if !sjf || q.len() < 2 || (!slices && q[0].slice.is_some()) {
         return q.pop_front();
     }
+    let i = sjf_index(eng, &q)?;
+    q.remove(i)
+}
+
+/// `LUNATIC_QUEUE=sjf`: the request with the least uncached prompt, or one that has waited too long.
+fn sjf_index(eng: &Engine, q: &std::collections::VecDeque<QueuedGenReq>) -> Option<usize> {
     let now = std::time::Instant::now();
     let uncached: Vec<usize> = q
         .iter()
@@ -5452,8 +5667,63 @@ fn pop_next(
         .iter()
         .map(|r| now.saturating_duration_since(r.enqueued_at))
         .collect();
-    let i = pick_next_aged(&uncached, &waited, queue_max_wait())?;
-    q.remove(i)
+    pick_next_aged(&uncached, &waited, queue_max_wait())
+}
+
+/// The request is over: what runs next, such as a decision, must not end because this one was cancelled.
+fn clear_cancel_flag(eng: &mut Engine) {
+    #[cfg(feature = "vulkan")]
+    if let Backend::Vulkan { graph: ModelGraph::Qwen4(q4, _), .. } = &mut eng.backend {
+        q4.set_cancel_flag(None);
+    }
+    #[cfg(not(feature = "vulkan"))]
+    let _ = eng;
+}
+
+/// The engine or the worker is gone, and with it the queue. To its client, a reply that had begun must not look complete.
+fn drop_queue(queue: &Mutex<std::collections::VecDeque<QueuedGenReq>>) {
+    for r in queue.lock().unwrap_or_else(|p| p.into_inner()).drain(..).filter(|r| r.slice.is_some()) {
+        set_gen_error(&r.error_out, CUT_SHORT);
+    }
+}
+
+/// The error of a reply that ends because something else panicked.
+const CUT_SHORT: &str = "the server failed while it wrote this reply";
+
+/// Whether an idle lanes-only engine (`num_slots <= 1 && lanes > 1`) should wait briefly for
+/// simultaneous short cold requests to coalesce before starting admission.
+///
+/// Warm-prefix hits (`reusable_prefix_len > 0`), long prompts (`> 512` tokens), stepped-aside
+/// continuations, and requests that must run alone skip the sleep so their TTFT stays at 0 ms wait.
+#[cfg(all(feature = "vulkan", target_os = "macos"))]
+pub(crate) fn should_coalesce_lanes_only(
+    q: &std::collections::VecDeque<QueuedGenReq>,
+    ctx: usize,
+    mut reusable_prefix_len: impl FnMut(&[u32]) -> usize,
+) -> bool {
+    let mut saw_live = false;
+    for r in q.iter() {
+        if r.tx.is_closed() || r.cancel.load(std::sync::atomic::Ordering::Acquire) {
+            continue;
+        }
+        saw_live = true;
+        if r.slice.is_some()
+            || r.mm.is_some()
+            || r.scores.is_some()
+            || r.alone
+            || lanes::has_anchor_hints(&r.prompt_hints)
+            || r.max_new == 0
+            || r.ids.len() < 16
+            || r.ids.len() > lanes::BATCH_ADMIT_MAX_TOKENS
+            || r.ids.len() + 8 > ctx
+        {
+            return false;
+        }
+        if reusable_prefix_len(&r.ids) > 0 {
+            return false;
+        }
+    }
+    saw_live
 }
 
 /// Engine call for one step of the multi-slot continuous batcher.
@@ -5635,50 +5905,91 @@ pub fn drain_generation_queue(
 ) {
     // Waiters the last pick found far from ready (`LUNATIC_DECODE_SLICE`): a writer does not step aside for them.
     let slice_cold = Mutex::new(std::collections::HashSet::new());
+    #[cfg(all(feature = "vulkan", target_os = "macos"))]
+    let mut lanes = lanes::Lanes::default();
     loop {
         // Brief coalescing window when idle so simultaneous client bursts (c4/c8/c32) batch together
         let init_len = { queue.lock().unwrap().len() };
-        if init_len == 0 {
+        #[cfg(all(feature = "vulkan", target_os = "macos"))]
+        let in_lanes = lanes.has_pending();
+        #[cfg(not(all(feature = "vulkan", target_os = "macos")))]
+        let in_lanes = false;
+        if init_len == 0 && !in_lanes {
             break;
         }
         let mut eng = match engine.lock() {
             Ok(g) => g,
             Err(_) => {
-                queue.lock().unwrap_or_else(|p| p.into_inner()).clear();
+                drop_queue(queue);
                 return;
             }
         };
-        let max_slots = eng.num_slots();
-        if max_slots > 1 && init_len < max_slots {
-            drop(eng);
-            let mut prev_len = init_len;
-            let mut quiet_ticks = 0u32;
-            for _ in 0..20 {
-                std::thread::sleep(std::time::Duration::from_millis(2));
-                let cur_len = queue.lock().unwrap().len();
-                if cur_len >= max_slots {
-                    break;
-                }
-                if cur_len == prev_len {
-                    quiet_ticks += 1;
-                    // Give a 2nd request up to 6 ms (`3` ticks) to finish TCP accept, then stop immediately if idle
-                    let max_quiet = if cur_len <= 1 { 3 } else { 1 };
-                    if quiet_ticks >= max_quiet {
+        let coalesce_slots = eng.num_slots().max(eng.lanes());
+        if !in_lanes && coalesce_slots > 1 && init_len < coalesce_slots {
+            let is_lanes_only = eng.num_slots() <= 1;
+            #[cfg(all(feature = "vulkan", target_os = "macos"))]
+            let should_wait = if is_lanes_only {
+                let q = queue.lock().unwrap();
+                should_coalesce_lanes_only(&q, eng.max_model_len as usize, |ids| eng.reusable_prefix_len(ids))
+            } else {
+                true
+            };
+            #[cfg(not(all(feature = "vulkan", target_os = "macos")))]
+            let should_wait = true;
+            if should_wait {
+                drop(eng);
+                let mut prev_len = init_len;
+                let mut quiet_ticks = 0u32;
+                let max_iters = if is_lanes_only { 4 } else { 20 };
+                let tick_ms = if is_lanes_only { 1 } else { 2 };
+                for _ in 0..max_iters {
+                    std::thread::sleep(std::time::Duration::from_millis(tick_ms));
+                    let cur_len = queue.lock().unwrap().len();
+                    if cur_len >= coalesce_slots {
                         break;
                     }
-                } else {
-                    quiet_ticks = 0;
-                    prev_len = cur_len;
+                    if cur_len == prev_len {
+                        quiet_ticks += 1;
+                        // For Qwen4 lanes (single requests run solo), stop after 1 tick (1 ms) if nothing else arrived
+                        // so single-stream TTFT stays unaffected while simultaneous bursts coalesce directly into lanes.
+                        let max_quiet = if is_lanes_only { 1 } else if cur_len <= 1 { 3 } else { 1 };
+                        if quiet_ticks >= max_quiet {
+                            break;
+                        }
+                    } else {
+                        quiet_ticks = 0;
+                        prev_len = cur_len;
+                    }
                 }
+                eng = match engine.lock() {
+                    Ok(g) => g,
+                    Err(_) => {
+                        drop_queue(queue);
+                        return;
+                    }
+                };
             }
-            eng = match engine.lock() {
-                Ok(g) => g,
-                Err(_) => {
-                    queue.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        }
+
+        // Requests that can run together do so here. What is left for the paths below runs alone.
+        #[cfg(all(feature = "vulkan", target_os = "macos"))]
+        if eng.lanes() > 0 {
+            eng = match lanes::run(engine, eng, queue, &mut lanes, queue_policy_sjf()) {
+                Some(g) => g,
+                None => {
+                    drop_queue(queue);
                     return;
                 }
             };
         }
+        #[cfg(all(feature = "vulkan", target_os = "macos"))]
+        let mem_alone_item = lanes.take_due_mem_alone();
+        #[cfg(not(all(feature = "vulkan", target_os = "macos")))]
+        let mem_alone_item: Option<QueuedGenReq> = None;
+        // Lanes serve waiting callers sooner than decode slices do, and replace them.
+        let use_lanes = eng.lanes() > 0;
+        let slice_tokens = if use_lanes { 0 } else { slice::slice_tokens() };
+        let max_slots = eng.num_slots();
 
         #[cfg(feature = "vulkan")]
         let batch_ctx = eng.max_model_len as usize;
@@ -5794,18 +6105,19 @@ pub fn drain_generation_queue(
                     false
                 }
             };
-            // The Vulkan multi-slot arms (Inkling, Qwen4) are argmax-only; sampled requests must
-            // take the c=1 fast path that honors temperature/top_p/top_k/min_p/seed.
+            // The Vulkan multi-slot arms (Inkling, Linux Vulkan Qwen4/Qwen3.5) are argmax-only; sampled
+            // requests must take the c=1 fast path that honors temperature/top_p/top_k/min_p/seed.
+            // On macOS Metal, Qwen4 multi-lane decoding (`n_conc_slots() == 0`) handles sampled requests.
             let sampled_vulkan = {
                 #[cfg(feature = "vulkan")]
                 {
-                    matches!(
-                        &eng.backend,
-                        Backend::Vulkan {
-                            graph: ModelGraph::Inkling(..) | ModelGraph::Qwen4(..) | ModelGraph::Qwen35(..),
-                            ..
-                        }
-                    ) && q.front().is_some_and(|r| r.sample.is_some())
+                    let is_argmax_only_multislot = match &eng.backend {
+                        Backend::Vulkan { graph: ModelGraph::Inkling(..), .. } => true,
+                        Backend::Vulkan { graph: ModelGraph::Qwen4(q4, _), .. } => q4.n_conc_slots() > 1,
+                        Backend::Vulkan { graph: ModelGraph::Qwen35(q35, _), .. } => q35.n_conc_slots() > 1,
+                        _ => false,
+                    };
+                    is_argmax_only_multislot && q.front().is_some_and(|r| r.sample.is_some())
                 }
                 #[cfg(not(feature = "vulkan"))]
                 {
@@ -5814,11 +6126,28 @@ pub fn drain_generation_queue(
             };
             (q.len(), is_mm, sampled_cuda, sampled_vulkan)
         };
-        if q_len == 0 {
+        if q_len == 0 && mem_alone_item.is_none() {
+            // Another look if a client left just now, for whom lanes were waiting.
+            #[cfg(all(feature = "vulkan", target_os = "macos"))]
+            if lanes.has_pending() {
+                continue;
+            }
             break;
         }
-        if has_queued_mm || max_slots <= 1 || front_is_sampled_vulkan || (q_len == 1 && !front_is_sampled_cuda) {
-            let Some(mut item) = pop_next(&eng, queue, queue_policy_sjf() && !has_queued_mm, &slice_cold) else { continue };
+        if mem_alone_item.is_some() || has_queued_mm || max_slots <= 1 || front_is_sampled_vulkan || (q_len == 1 && !front_is_sampled_cuda) {
+            let from_mem_alone = mem_alone_item.is_some();
+            let Some(mut item) = mem_alone_item.or_else(|| {
+                pop_next(&eng, queue, queue_policy_sjf() && !has_queued_mm, &slice_cold, slice_tokens > 0)
+            }) else {
+                continue;
+            };
+            // Lanes made way for a reply in the context's last rows. If its client has just left, whoever was behind it
+            // came out of the queue, and waits its turn.
+            #[cfg(all(feature = "vulkan", target_os = "macos"))]
+            if !from_mem_alone && lanes.must_go_first(&item, eng.max_model_len as usize) {
+                queue.lock().unwrap().push_front(item);
+                continue;
+            }
             // A parked request runs (or is dropped) now: its pin may go. Only a Qwen4 engine with room to park one
             // more answer lets this request step aside (`LUNATIC_DECODE_SLICE`).
             #[cfg(feature = "vulkan")]
@@ -5952,6 +6281,7 @@ pub fn drain_generation_queue(
                     );
                     Ok(n)
                 })();
+                clear_cancel_flag(&mut eng);
                 let gone = tx.is_closed() || cancel.load(std::sync::atomic::Ordering::Acquire);
                 eprintln!(
                     "{}",
@@ -5976,15 +6306,14 @@ pub fn drain_generation_queue(
                 }
                 continue;
             }
-            let t_run = std::time::Instant::now();
-            let mut first_tok: Option<u128> = None;
-            let mut n_gen = 0usize;
             eng.set_prompt_hints(item.prompt_hints.clone());
             // Decode slices: once this segment has written a slice, step aside for a waiter that can start soon.
             // The tokens written so far join the prompt and the request rejoins the queue (below).
-            let slice_q = if can_park && !item.slice.is_some_and(|c| c.hold) { slice::slice_tokens() } else { 0 };
-            let seg_max = item.max_new;
-            let mut seg: Vec<u32> = Vec::new();
+            let slice_q = if can_park && !item.slice.is_some_and(|c| c.hold) { slice_tokens } else { 0 };
+            let ctx = eng.max_model_len as usize;
+            // Lanes: step aside as soon as another request can run beside this one.
+            let may_join = use_lanes && !item.alone && item.scores.is_none();
+            let mut seg = slice::Segment::start();
             let mut stepped_aside = false;
             let first_seg_cached_out = if item.slice.is_none() {
                 item.cached_out.as_deref()
@@ -6003,38 +6332,59 @@ pub fn drain_generation_queue(
                     if stops.contains(&t) || cancel.load(std::sync::atomic::Ordering::Acquire) {
                         return false;
                     }
-                    first_tok.get_or_insert_with(|| t_run.elapsed().as_millis());
-                    n_gen += 1;
+                    seg.wrote(t);
                     if tx.send(t).is_err() {
                         cancel.store(true, std::sync::atomic::Ordering::Release);
                         return false;
                     }
-                    if slice_q > 0 {
-                        seg.push(t);
-                        if seg.len() < seg_max
-                            && seg.len() >= slice::first_words_after(slice_q)
-                            && slice::steps_aside(seg.len(), slice_q, &slice_waiters(queue, &slice_cold))
-                        {
-                            stepped_aside = true;
-                            return false;
-                        }
+                    let n = seg.toks.len();
+                    if n >= item.max_new {
+                        return true;
                     }
-                    true
+                    stepped_aside = slice_q > 0
+                        && n >= slice::first_words_after(slice_q)
+                        && slice::steps_aside(n, slice_q, &slice_waiters(queue, &slice_cold));
+                    #[cfg(all(feature = "vulkan", target_os = "macos"))]
+                    {
+                        if from_mem_alone && !lanes.is_empty() && n >= lanes::MEM_ALONE_SLICE {
+                            stepped_aside = true;
+                        }
+                        stepped_aside |= may_join && lanes::single_steps_aside(&item, n, ctx, queue);
+                    }
+                    !stepped_aside
                 },
             );
+            #[cfg(not(all(feature = "vulkan", target_os = "macos")))]
+            let _ = (may_join, ctx, from_mem_alone);
+            clear_cancel_flag(&mut eng);
             let gone = tx.is_closed() || cancel.load(std::sync::atomic::Ordering::Acquire);
-            let cached = res.as_ref().map(|(_, c)| *c).unwrap_or(0);
-            // This segment's place in the whole request: a first-token time counted from the first segment's start.
-            let seg_first = |carry: &slice::SliceCarry| {
-                carry.first_ms.or(first_tok.map(|ms| ms + t_run.saturating_duration_since(carry.started).as_millis()))
+            seg.cached = res.as_ref().map(|(_, c)| *c).unwrap_or(0);
+            // The first segment's report is the request's: later ones find their own reply in the cache.
+            let report = (res.is_ok() && item.slice.is_none()).then(|| eng.last_prefix_report(item.ids.len()));
+            let publish_report = |item: &QueuedGenReq| {
+                if let Some(report) = report {
+                    publish_prefix_report(&eng.tok, report, &item.prefix_report_out);
+                }
             };
             if stepped_aside && res.is_ok() && !gone {
+                publish_report(&item);
+                #[cfg(all(feature = "vulkan", target_os = "macos"))]
+                if from_mem_alone {
+                    item.step_aside(&seg, false);
+                    lanes.return_mem_alone(item);
+                    continue;
+                }
+                if use_lanes {
+                    // It runs next, before the state it left is replaced.
+                    item.step_aside(&seg, false);
+                    queue.lock().unwrap().push_front(item);
+                    continue;
+                }
                 // Park it: the engine pins the answer so far. Without that acknowledgement the request runs next,
                 // while the state it left is still in place.
                 #[cfg(feature = "vulkan")]
                 let parked = match &mut eng.backend {
                     Backend::Vulkan { graph: ModelGraph::Qwen4(q4, _), .. } => {
-                        q4.set_cancel_flag(None);
                         item.park = q4.park_turn_end();
                         item.park.is_some()
                     }
@@ -6042,35 +6392,10 @@ pub fn drain_generation_queue(
                 };
                 #[cfg(not(feature = "vulkan"))]
                 let parked = false;
-                let prompt_len = item.ids.len();
-                let carry = item.slice.get_or_insert(slice::SliceCarry {
-                    prompt_len,
-                    cached,
-                    started: t_run,
-                    first_ms: None,
-                    written: 0,
-                    slices: 0,
-                    hold: false,
-                });
-                carry.first_ms = seg_first(carry);
-                carry.written += n_gen;
-                carry.slices += 1;
-                carry.hold = !parked;
-                item.ids.extend_from_slice(&seg);
-                item.max_new -= seg.len();
-                // A sampled answer resumes on a fresh stream of draws, not a replay of the segment before.
-                if let Some((_, seed)) = item.sample.as_mut() {
-                    *seed = seed.wrapping_add(1);
-                }
+                item.step_aside(&seg, !parked);
                 queue.lock().unwrap().push_back(item);
                 continue;
             }
-            // A sliced request reports as one: its own prompt, its first segment's cache hit and first token, and
-            // everything it wrote, over the wall time from its first segment's start.
-            let (prompt_len, cached, first_ms, written, total_ms) = match &item.slice {
-                Some(c) => (c.prompt_len, c.cached, seg_first(c), c.written + n_gen, c.started.elapsed().as_millis()),
-                None => (item.ids.len(), cached, first_tok, n_gen, t_run.elapsed().as_millis()),
-            };
             if let Err(ref e) = res {
                 if !gone {
                     eprintln!("chat generation error: {e:#}");
@@ -6078,25 +6403,10 @@ pub fn drain_generation_queue(
                 exit_if_device_lost(e);
                 set_gen_error(&item.error_out, &format!("{e:#}"));
             }
-            if let Some(c) = &item.slice {
-                eprintln!("lunatic: sliced {} agent={} slices={}", unix_ms(), item.agent, c.slices);
-            }
-            eprintln!("{}", done_line(unix_ms(), &item.agent, prompt_len, cached, first_ms, written, total_ms, gone));
+            let cached = item.log_done(&seg);
             if res.is_ok() {
-                if let Some(ref c_out) = item.cached_out {
-                    c_out.store(cached, std::sync::atomic::Ordering::Release);
-                }
-                let report = eng.last_prefix_report(prompt_len);
-                if log_prefix_enabled() {
-                    let tok = &eng.tok;
-                    eprintln!(
-                        "{}",
-                        report.format_log_line(|ids| tok.decode(ids).unwrap_or_default())
-                    );
-                }
-                if let Some(ref rep_out) = item.prefix_report_out {
-                    *rep_out.lock().unwrap() = Some(report);
-                }
+                publish_cached_out(item.cached_out.as_deref(), cached);
+                publish_report(&item);
             }
             continue;
         }
@@ -6489,10 +6799,36 @@ mod queue_order_tests {
             tx,
             agent: agent.into(),
             slice: None,
+            alone: false,
+            short_yielded: false,
             park: None,
             num_loops: None,
         };
         (r, rx)
+    }
+
+    #[test]
+    fn a_reply_in_segments_reports_as_one() {
+        let seg = |toks: &[u32], cached, after_ms: u64| crate::slice::Segment {
+            toks: toks.to_vec(),
+            cached,
+            started: std::time::Instant::now() + Duration::from_millis(after_ms),
+            first_ms: Some(20),
+        };
+        let (mut r, _rx) = req("a", 5);
+        (r.max_new, r.sample) = (10, Some((model::sample::SampleCfg { temp: 1.0, top_k: 0, top_p: 1.0, min_p: 0.0 }, 7)));
+        r.step_aside(&seg(&[8, 9], 3, 0), false);
+        r.step_aside(&seg(&[4], 7, 500), true);
+        assert_eq!((&r.ids[..], r.max_new, r.sample.as_ref().unwrap().1), (&[1, 1, 1, 1, 1, 8, 9, 4][..], 7, 9));
+        let c = r.slice.unwrap();
+        assert_eq!((c.prompt_len, c.cached, c.first_ms, c.written, c.slices, c.hold), (5, 3, Some(20), 3, 2, true));
+        assert_eq!(r.log_done(&seg(&[2], 8, 900)), 3);
+
+        // The first segment ended before its first token.
+        let (mut r, _rx) = req("a", 5);
+        r.step_aside(&crate::slice::Segment { first_ms: None, ..seg(&[], 3, 0) }, false);
+        let first = r.slice.unwrap().first_ms_with(&seg(&[2], 5, 500)).unwrap();
+        assert!((519..=521).contains(&first), "{first}");
     }
 
     #[test]

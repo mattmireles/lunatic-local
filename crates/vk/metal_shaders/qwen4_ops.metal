@@ -556,52 +556,60 @@ kernel void main0(
         uint m_lim         = ((rmode & 0xFFu) > 0u) ? min(BATCH_M, rmode & 0xFFu) : BATCH_M;
         uint so  = c * 9u;
         uint sso = src_slot * pc.a1 + so;
-        float h0 = b2f[sso + 0u], h1 = b2f[sso + 1u], h2 = b2f[sso + 2u];
-        float h3 = b2f[sso + 3u], h4 = b2f[sso + 4u], h5 = b2f[sso + 5u];
-        float h6 = b2f[sso + 6u], h7 = b2f[sso + 7u], h8 = b2f[sso + 8u];
         uint wo = c * 4u;
         float w0 = b1f[wo], w1 = b1f[wo + 1u], w2 = b1f[wo + 2u], w3 = b1f[wo + 3u];
         if (tree_mode && ro_verify) {
-            float ih[9] = {h0, h1, h2, h3, h4, h5, h6, h7, h8};
-            float xs[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-            uint parents = b5u[8];
-            uint depths  = b5u[9];
+            if (state_only) return;
+            uint p0 = b5u[8], p1 = (BATCH_M > 8u) ? b5u[13] : 0u;
+            uint d0 = b5u[9], d1 = (BATCH_M > 8u) ? b5u[14] : 0u;
+            #define Q4_NIB(lo, hi, idx) ((BATCH_M <= 8u) ? (((lo) >> ((idx) * 4u)) & 7u) : (((((idx) < 8u) ? (lo) : (hi)) >> (((idx) & 7u) * 4u)) & 15u))
             for (uint m = 0u; m < BATCH_M; ++m) {
                 if (m < m_lim) {
                     float x = b0f[m * ch + c];
-                    xs[m] = x;
-                    if (!state_only) {
-                        uint d = (depths >> (m * 4u)) & 7u;
-                        float t0 = ih[d];
-                        float t1;
-                        if (d < 6u) {
-                            t1 = ih[d + 3u];
-                        } else {
-                            uint a = m;
-                            for (uint st = 0u; st < 6u; ++st) { a = (parents >> (a * 4u)) & 7u; }
-                            t1 = xs[a];
-                        }
-                        float t2;
-                        if (d < 3u) {
-                            t2 = ih[d + 6u];
-                        } else {
-                            uint a = m;
-                            for (uint st = 0u; st < 3u; ++st) { a = (parents >> (a * 4u)) & 7u; }
-                            t2 = xs[a];
-                        }
-                        float acc = t0 * w0 + t1 * w1 + t2 * w2 + x * w3;
-                        float co = acc / (1.0f + exp(-acc));
-                        b4f[m * ch + c] += b3f[m * ch + c] + co;
+                    uint d = Q4_NIB(d0, d1, m);
+                    float t0;
+                    if (d < 9u) {
+                        t0 = b2f[sso + d];
+                    } else {
+                        uint a = m;
+                        for (uint st = 0u; st < 9u; ++st) { a = Q4_NIB(p0, p1, a); }
+                        t0 = b0f[a * ch + c];
                     }
+                    float t1;
+                    if (d < 6u) {
+                        t1 = b2f[sso + d + 3u];
+                    } else {
+                        uint a = m;
+                        for (uint st = 0u; st < 6u; ++st) { a = Q4_NIB(p0, p1, a); }
+                        t1 = b0f[a * ch + c];
+                    }
+                    float t2;
+                    if (d < 3u) {
+                        t2 = b2f[sso + d + 6u];
+                    } else {
+                        uint a = m;
+                        for (uint st = 0u; st < 3u; ++st) { a = Q4_NIB(p0, p1, a); }
+                        t2 = b0f[a * ch + c];
+                    }
+                    float acc = t0 * w0 + t1 * w1 + t2 * w2 + x * w3;
+                    float co = acc / (1.0f + exp(-acc));
+                    b4f[m * ch + c] += b3f[m * ch + c] + co;
                 }
             }
+            #undef Q4_NIB
             return;
         }
-        uint path_pack = (tree_mode && replay_commit) ? b5u[12] : 0u;
+        float h0 = b2f[sso + 0u], h1 = b2f[sso + 1u], h2 = b2f[sso + 2u];
+        float h3 = b2f[sso + 3u], h4 = b2f[sso + 4u], h5 = b2f[sso + 5u];
+        float h6 = b2f[sso + 6u], h7 = b2f[sso + 7u], h8 = b2f[sso + 8u];
+        uint path_lo = (tree_mode && replay_commit) ? b5u[12] : 0u;
+        uint path_hi = (tree_mode && replay_commit && BATCH_M > 8u) ? b5u[15] : 0u;
         #pragma unroll
         for (uint m = 0u; m < BATCH_M; ++m) {
             if (m < m_lim) {
-                uint src_m = (tree_mode && replay_commit) ? ((path_pack >> (m * 4u)) & 7u) : m;
+                uint src_m = (tree_mode && replay_commit)
+                    ? ((BATCH_M <= 8u) ? ((path_lo >> (m * 4u)) & 7u) : (((m < 8u ? path_lo : path_hi) >> ((m & 7u) * 4u)) & 15u))
+                    : m;
                 float x = b0f[src_m * ch + c];
                 if (!state_only) {
                     float acc = h0 * w0 + h3 * w1 + h6 * w2 + x * w3;
@@ -643,50 +651,48 @@ kernel void main0(
         uint wo = c * 4u;
         float w0 = b1f[wo], w1 = b1f[wo + 1u], w2 = b1f[wo + 2u], w3 = b1f[wo + 3u];
         if (tree_mode && ro_verify) {
-            float xs[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-            uint parents = b5u[8];
-            uint depths  = b5u[9];
-            for (uint m = 0u; m < BATCH_M; ++m) {
-                if (m < m_lim) {
-                    float x = b0f[m * pc.a2 + c];
-                    xs[m] = x;
-                    uint d = (depths >> (m * 4u)) & 7u;
-                    float p0, p1, p2;
-                    if (d == 0u) {
-                        p0 = h0; p1 = h1; p2 = h2;
-                    } else if (d == 1u) {
-                        uint a1 = (parents >> (m * 4u)) & 7u;
-                        p0 = h1; p1 = h2; p2 = xs[a1];
-                    } else if (d == 2u) {
-                        uint a1 = (parents >> (m * 4u)) & 7u;
-                        uint a2 = (parents >> (a1 * 4u)) & 7u;
-                        p0 = h2; p1 = xs[a2]; p2 = xs[a1];
-                    } else {
-                        uint a1 = (parents >> (m * 4u)) & 7u;
-                        uint a2 = (parents >> (a1 * 4u)) & 7u;
-                        uint a3 = (parents >> (a2 * 4u)) & 7u;
-                        p0 = xs[a3]; p1 = xs[a2]; p2 = xs[a1];
-                    }
-                    float y = p0 * w0 + p1 * w1 + p2 * w2 + x * w3;
-                    b3f[m * ch + c] = y / (1.0f + exp(-y));
+            uint p0 = b5u[8], p1 = (BATCH_M > 8u) ? b5u[13] : 0u;
+            uint d0 = b5u[9], d1 = (BATCH_M > 8u) ? b5u[14] : 0u;
+            #define Q4_NIB(lo, hi, idx) ((BATCH_M <= 8u) ? (((lo) >> ((idx) * 4u)) & 7u) : (((((idx) < 8u) ? (lo) : (hi)) >> (((idx) & 7u) * 4u)) & 15u))
+            for (uint m = 0u; m < m_lim; ++m) {
+                float x = b0f[m * pc.a2 + c];
+                uint d = Q4_NIB(d0, d1, m);
+                float p0v, p1v, p2v;
+                if (d == 0u) {
+                    p0v = h0; p1v = h1; p2v = h2;
+                } else if (d == 1u) {
+                    uint a1 = Q4_NIB(p0, p1, m);
+                    p0v = h1; p1v = h2; p2v = b0f[a1 * pc.a2 + c];
+                } else if (d == 2u) {
+                    uint a1 = Q4_NIB(p0, p1, m);
+                    uint a2 = Q4_NIB(p0, p1, a1);
+                    p0v = h2; p1v = b0f[a2 * pc.a2 + c]; p2v = b0f[a1 * pc.a2 + c];
+                } else {
+                    uint a1 = Q4_NIB(p0, p1, m);
+                    uint a2 = Q4_NIB(p0, p1, a1);
+                    uint a3 = Q4_NIB(p0, p1, a2);
+                    p0v = b0f[a3 * pc.a2 + c]; p1v = b0f[a2 * pc.a2 + c]; p2v = b0f[a1 * pc.a2 + c];
                 }
+                float y = p0v * w0 + p1v * w1 + p2v * w2 + x * w3;
+                b3f[m * ch + c] = y / (1.0f + exp(-y));
             }
+            #undef Q4_NIB
             return;
         }
-        uint path_pack = (tree_mode && replay_commit) ? b5u[12] : 0u;
-        #pragma unroll
-        for (uint m = 0u; m < BATCH_M; ++m) {
-            if (m < m_lim) {
-                uint src_m = (tree_mode && replay_commit) ? ((path_pack >> (m * 4u)) & 7u) : m;
-                float x = b0f[src_m * pc.a2 + c];
-                float y = h0 * w0 + h1 * w1 + h2 * w2 + x * w3;
-                b3f[m * ch + c] = y / (1.0f + exp(-y));
-                h0 = h1; h1 = h2; h2 = x;
-                if (!ro_verify && !replay_commit) {
-                    uint dst_slot = (BATCH_M == 1u) ? src_slot : ((src_slot + m + 1u) % n_slots);
-                    uint dso = dst_slot * pc.a3 + so;
-                    b2f[dso] = h0; b2f[dso + 1u] = h1; b2f[dso + 2u] = h2;
-                }
+        uint path_lo = (tree_mode && replay_commit) ? b5u[12] : 0u;
+        uint path_hi = (tree_mode && replay_commit && BATCH_M > 8u) ? b5u[15] : 0u;
+        for (uint m = 0u; m < m_lim; ++m) {
+            uint src_m = (tree_mode && replay_commit)
+                ? ((BATCH_M <= 8u) ? ((path_lo >> (m * 4u)) & 7u) : (((m < 8u ? path_lo : path_hi) >> ((m & 7u) * 4u)) & 15u))
+                : m;
+            float x = b0f[src_m * pc.a2 + c];
+            float y = h0 * w0 + h1 * w1 + h2 * w2 + x * w3;
+            b3f[m * ch + c] = y / (1.0f + exp(-y));
+            h0 = h1; h1 = h2; h2 = x;
+            if (!ro_verify && !replay_commit) {
+                uint dst_slot = (BATCH_M == 1u) ? src_slot : ((src_slot + m + 1u) % n_slots);
+                uint dso = dst_slot * pc.a3 + so;
+                b2f[dso] = h0; b2f[dso + 1u] = h1; b2f[dso + 2u] = h2;
             }
         }
         if (replay_commit) {
@@ -704,7 +710,9 @@ kernel void main0(
             uint m_lim = ((rmode & 0xFFu) > 0u) ? min(BATCH_M, rmode & 0xFFu) : BATCH_M;
             if (tok_m >= m_lim) return;
             if ((rmode & (0x40000000u | Q4_RMODE_TREE)) == (0x40000000u | Q4_RMODE_TREE)) {
-                ba_tok = (b5u[12] >> (tok_m * 4u)) & 7u;
+                ba_tok = (BATCH_M <= 8u)
+                    ? ((b5u[12] >> (tok_m * 4u)) & 7u)
+                    : (((tok_m < 8u ? b5u[12] : b5u[15]) >> ((tok_m & 7u) * 4u)) & 15u);
             }
         }
         if (wg < 2u * nk) {
@@ -1573,13 +1581,16 @@ kernel void main0(
         uint rmode = b5u[6];
         if ((rmode & (0x40000000u | Q4_RMODE_TREE)) != (0x40000000u | Q4_RMODE_TREE)) return;
         uint n_kept = rmode & 0xFFu;
-        uint path = b5u[12];
+        uint path_lo = b5u[12];
+        uint path_hi = (BATCH_M > 8u) ? b5u[15] : 0u;
         uint wg = wg_id.x;
         if (wg < pc.a0) {
             uint pos0 = b5u[0];
             uint layer_base = wg * pc.a1 * pc.a2;
             for (uint k = 1u; k < n_kept; ++k) {
-                uint src_s = (path >> (k * 4u)) & 7u;
+                uint src_s = (BATCH_M <= 8u)
+                    ? ((path_lo >> (k * 4u)) & 7u)
+                    : (((k < 8u ? path_lo : path_hi) >> ((k & 7u) * 4u)) & 15u);
                 if (src_s != k) {
                     uint dst_off = layer_base + (pos0 + k) * pc.a2;
                     uint src_off = layer_base + (pos0 + src_s) * pc.a2;
@@ -1591,7 +1602,9 @@ kernel void main0(
             }
         } else if (wg == pc.a0 && pc.a3 != 0u) {
             for (uint k = 1u; k < n_kept; ++k) {
-                uint src_s = (path >> (k * 4u)) & 7u;
+                uint src_s = (BATCH_M <= 8u)
+                    ? ((path_lo >> (k * 4u)) & 7u)
+                    : (((k < 8u ? path_lo : path_hi) >> ((k & 7u) * 4u)) & 15u);
                 if (src_s != k) {
                     uint dst_off = k * pc.a3;
                     uint src_off = src_s * pc.a3;
