@@ -1164,8 +1164,8 @@ impl VisionEncoder {
         let cfg = VisionConfig::from_gguf(&g)?;
         let is_glimmer = cfg.arch == VisionArch::MuseGlimmer;
         if is_glimmer {
-            // Windowed attention only exists in the Wave32 WMMA kernel (`encoderAttention` pc.a4).
-            anyhow::ensure!(use_vit_wmma(gpu), "MuseGlimmer vision on Vulkan requires AMD RDNA Wave32 WMMA");
+            // Windowed attention: Wave32 WMMA `encoderAttention` (pc.a4) on RDNA, or the generic
+            // `vit_ops` op 2 (`pc.a3` + `b4` bounds) elsewhere (Metal, XMX).
         }
         let e = cfg.n_embd;
         let nh = cfg.n_head;
@@ -1175,6 +1175,13 @@ impl VisionEncoder {
             crate::cohere_asr_gpu::check_asr_device(gpu)?;
             anyhow::ensure!((64..=96).contains(&dh) && dh % 4 == 0 && e == nh*dh,
                 "unsupported Wave32 vision head layout: {nh} heads of width {dh}");
+        }
+        if !use_vit_wmma(gpu) {
+            // Generic `VIT_OP_ATTN_BIDIR_F16` covers `d_head <= 96` (`ATTN_SD`) and packs F16 pairs.
+            anyhow::ensure!(
+                dh >= 2 && dh <= 96 && dh % 2 == 0 && e == nh * dh,
+                "unsupported vision head layout: {nh} heads of width {dh} (generic attention needs an even d_head <= 96)"
+            );
         }
         let ff_pad = cfg.n_ff_pad;
         let m_dim = e * cfg.n_merge * cfg.n_merge;
@@ -1329,6 +1336,9 @@ impl VisionEncoder {
                 let dummy = &keep[i_dummy];
                 pipe_cohere_op_spec(gpu, COHERE_OP_ENC_ATTN, dh.next_multiple_of(32) as u32, 64,
                     &keep[i_q], &keep[i_k], &keep[i_v], &keep[i_mid_f16], dummy, dummy, dummy)?
+            } else if is_glimmer {
+                // D=96 + window bounds (`pc.a3`, `b4`) are outside `vit_fa_xmx` (D_PAD 80, no windows).
+                pipe_vit_op(gpu, VIT_OP_ATTN_BIDIR_F16, &keep[i_q], &keep[i_k], &keep[i_v], &keep[i_mid_f16], &keep[i_seg], &keep[i_dummy], &keep[i_dummy], &keep[i_dummy])?
             } else if gpu.coopmat.supported {
                 pipe_vit_fa_xmx(gpu, &keep[i_q], &keep[i_k], &keep[i_v], &keep[i_mid_f16])?
             } else {
@@ -1336,15 +1346,19 @@ impl VisionEncoder {
                 pipe_vit_op(gpu, VIT_OP_ATTN_BIDIR_F16, &keep[i_q], &keep[i_k], &keep[i_v], &keep[i_mid_f16], &keep[i_seg], &keep[i_dummy], &keep[i_dummy], &keep[i_dummy])?
             },
         );
-        // MuseGlimmer: same WMMA attention with per-row `[seg_start, seg_end)` window bounds in b4.
+        // MuseGlimmer: same attention with per-row `[seg_start, seg_end)` window bounds in b4.
         let p_attn_win = if is_glimmer {
-            use kernels::cohere_asr::{pipe_cohere_op_spec, COHERE_OP_ENC_ATTN};
-            let dummy = &keep[i_dummy];
-            Some(push_p(
-                &mut pipes,
-                pipe_cohere_op_spec(gpu, COHERE_OP_ENC_ATTN, dh.next_multiple_of(32) as u32, 64,
-                    &keep[i_q], &keep[i_k], &keep[i_v], &keep[i_mid_f16], &keep[i_seg], dummy, dummy)?,
-            ))
+            if use_vit_wmma(gpu) {
+                use kernels::cohere_asr::{pipe_cohere_op_spec, COHERE_OP_ENC_ATTN};
+                let dummy = &keep[i_dummy];
+                Some(push_p(
+                    &mut pipes,
+                    pipe_cohere_op_spec(gpu, COHERE_OP_ENC_ATTN, dh.next_multiple_of(32) as u32, 64,
+                        &keep[i_q], &keep[i_k], &keep[i_v], &keep[i_mid_f16], &keep[i_seg], dummy, dummy)?,
+                ))
+            } else {
+                Some(p_attn)
+            }
         } else {
             None
         };
@@ -1746,6 +1760,9 @@ impl VisionEncoder {
                 let win = u32::from(windowed.is_some());
                 (windowed.map_or(self.p_attn, |gl| gl.p_attn_win),
                     kernels::cohere_asr::cohere_push(n32, nh, dh, 0, win, 0, attn_scale, 0.0), 32)
+            } else if self.glimmer.is_some() {
+                // `vit_fa_xmx` is D_PAD 80 without windows; the generic op 2 covers D=96 + `pc.a3`.
+                (self.p_attn, q4_op_push(VIT_OP_ATTN_BIDIR_F16, n32, nh, dh, u32::from(windowed.is_some()), 0, attn_scale, 0.0), 8)
             } else {
                 (self.p_attn, q4_op_push(VIT_OP_ATTN_BIDIR_F16, n32, nh, dh, u32::from(windowed.is_some()), 0, attn_scale, 0.0),
                     if gpu.coopmat.supported { 64 } else { 8 })
@@ -1983,7 +2000,12 @@ impl VisionEncoder {
         let p_area = ps * ps;
         let kp = self.k_patch_pad;
         let align_corners = self.cfg.arch == VisionArch::Qwen3Vl;
-        let pos_grid = self.interp_pos_embd(nx_p, ny_p, align_corners);
+        // MuseGlimmer builds its own window-ordered `pos_init` below; skip the 4096-square table.
+        let pos_grid = if self.cfg.arch == VisionArch::MuseGlimmer {
+            Vec::new()
+        } else {
+            self.interp_pos_embd(nx_p, ny_p, align_corners)
+        };
         let pack_one = |yp: usize, xp: usize, dst: &mut [u16]| {
             for py in 0..ps {
                 let row_off = (yp * ps + py) * img_w + xp * ps;
