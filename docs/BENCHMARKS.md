@@ -706,6 +706,11 @@ Net on `sparky2`: `pp4096` `2,960 -> 3,284`, `pp8192` `2,887 -> 3,232`, `pp16384
 
 ---
 
+
+### GGUF `--slots N` Batched Decode on GB10 (`sparky2`, `UD-IQ4_XS`, `TP = 1`)
+
+`serve <qwen4 gguf> --slots N` batches up to `N` concurrent requests in one trunk pass (per-slot KV / GDN / conv / indexer / PLE arenas through the kernels' `row_slot` per-row paths; serial per-slot prefill; lone requests keep the single-slot speculative path). Aggregate greedy throughput, 128-token requests, 3 interleaved rounds (`ctx 32768`, `--slots 16`): `C = 1` `91.1 tok/s`, `C = 2` `124.0`, `C = 4` `192.3`, `C = 8` `285.7`, `C = 16` **`344.6 tok/s`** (`Q8_0`, `ctx 8192`: `74.5 → 285.7`). `info --slots 16` 42.6 GiB vs 43.9 GiB engine VRAM; sampled rows reproducible by seed; batched rows equal lone plain decode until the first near-tie token (`M = B` reduction order), deterministic across runs. Single-slot path unchanged (`24/24` llama.cpp parity on `UD-IQ4_XS`, `12K` NIAH PASS). Details: recipe §4c.
+
 ## Benchmarks (NVIDIA DGX Spark — `GB10`, 128 GB LPDDR5x, `sm_121a` CUDA: Qwen 3.x Family & `NVFP4` Multi-Model Sweep)
 
 Measured on the same **`sparky1`** (`1× NVIDIA GB10`, `sm_121a`, `48 SMs`, `121.69 GiB` LPDDR5x @ `~273 GB/s` spec / `233.5 GB/s` measured 48-SM streaming read, CUDA `13.0`, `0` `ptxas` spills) with `TP = 1`, `ctx = 32,768`, `256` output tokens (`perf_qwen35 --ctx 32768 --iters 256`; plain `M=1` runs set `LUNATIC_NO_BURST=1`). `pp4096` is `--prompt-len 4096`. `MTP-2` is `--n-draft 1` (inline `blk.N.nextn.*` or auto-discovered external `mtp-*.gguf`); `DFlash-2` is `--dflash` (`B = 16` for the 4B/9B/35B 6L drafters, `B = 8` for the 27B 5L `dflash-Qwen3.8-27B-*.gguf` drafter). `JSON / Code / Math` are the three `--verify-dflash-parity` / `--verify-mtp-parity` prompts at `T = 0` and `T = 0.6, top_k = 20, top_p = 0.95`. Full recipe, quick-start commands, live HTTP checks and per-step byte accounting: [`recipes/qwen35-qwen36/qwen35-qwen36-dgx-spark.md`](../recipes/qwen35-qwen36/qwen35-qwen36-dgx-spark.md).
@@ -1783,6 +1788,22 @@ Paired A–B–B–A process medians (`perf_diar --warmup 2 --runs 11 --json`; `
 Model load fell from 285–314 ms (496 ms uncached) to **245–263 ms**. `profile_step(684)` dropped from **15.08 ms to 13.24 ms (-12.2%)**: `attn` 4.14 ms, `fc1_gemm` 2.51 ms (was 2.85), `fc2_gemm` 2.24 ms (was 2.33), `qkv_gemm` 2.16 ms (was 2.37), `ln` 1.05 ms, `o_gemm` 0.84 ms, `rope_split` 0.28 ms, tail ops < 0.35 ms.
 
 Tried and rejected on Xe3 XMX: hoisting `cache_b[2]` into registers in `qwen4_mm.comp`'s XMX loop (+16 GRFs crossed IGC's 128-GRF Small-GRF threshold, halving XVE thread occupancy and slowing `profile_step(684)` from 15.1 to 25.6 ms); switching XMX from `128×128` (`split_k = 2`) to `64×128` (`split_k = 1`) with `DIAR_RESIDUAL` (halved `RM` from 4 to 2 XMX accumulators/subgroup: `fc2` 2.33 → 2.96 ms, step 16.4 ms); fusing `DIAR_QKV_ROPE` into the `128×128` XMX GEMM on long steps (helped 10 s clips, +3.7 ms slower across 5 steps on 120 s due to epilogue barriers; kept as a tested XMX kernel in `nemotron3_diar_ops`); a divergent `if (next > peak)` predicate around accumulator rescaling in SIMD16 `asr_attn_xmx.comp` (each SIMD16 lane is an independent query, stalling systolic DPAS: 120 s `steps` 65.5 → 70.1 ms); 4-subgroup SLM-staged K/V attention (1.4 MiB K+V already fits B390's 16 MiB L2, and `2 × barrier()` per 16 keys serialized subgroups: 4.18 → 4.53 ms); and a persistent spinning CPU worker pool for log-mel chunks (post-job spin contended with the integrated Xe3 GPU for shared APU package TDP).
+
+### Muse Glimmer 1.5 30B Vulkan `mmproj` vision on Arc B390
+
+The 50-layer `muse_glimmer_vision` tower runs on Intel XMX through the generic `VIT_OP_ATTN_BIDIR_F16` attention (d_head 96, window bounds) and `pipe_q4_mm_acc` ViT GEMMs. Measured with `models/Muse-Glimmer-1.5-30B-GGUF/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` + `mmproj-Muse-Glimmer-1.5-30B-INT4.gguf` (`--ctx 8192`, 15.70 GiB trunk + ~1.6 GiB projector, 23.16 GiB heap), `temperature: 0`, `reasoning_effort: "none"`, `--no-draft`, 640×488 `llama.cpp/tools/mtmd/test-1.jpeg` (300 vision tokens):
+
+| Check | Result |
+|---|---|
+| OCR / comprehension | headline `MEN WALK ON MOON`, date `NEW YORK, MONDAY, JULY 21, 1969`, sub-headline `ASTRONAUTS LAND ON PLAIN; COLLECT ROCKS, PLANT FLAG` — all exact |
+| Flipped copy of the image | "An upside-down front page of The New York Times newspaper." (digest isolation, no leakage) |
+| `/v1/systemone` (`noul` + `choice` + `box`) | `has_text 0.9998`, `nytimes 0.9995`, `box [0.03..0.97] × [0.22..0.42]` |
+| `/v1/decisions` (`input_image`) | `is_newspaper 0.9999`, `nytimes 0.9996` |
+| Prefix reuse (repeat) | `cached_tokens` 463/464 (chat) and 454/455 (decisions); 3.6 s vs 7.9 s cold |
+
+- **ViT encode ~3.5 s per 640×488 image** — re-encoded on every request (no embedding cache); first image request after startup ~8.9–11.2 s (lazy ~1.6 GiB projector materialisation).
+- Text on the same server: prefill ~90–140 tok/s, decode ~155 ms/tok ≈ 6.4 tok/s plain. With DFlash-2 attached (default) repeated image prompts reuse nothing (`reusable_prefix_len_with_draft` rule); `--no-draft` uses the image-digest prefix.
+- Catalog / probe list `vision: true` for `muse-glimmer-1.5-30b` on `intel-arc` (`GLIMMER_VISION_VK_HW`); trunk quants stay K-quant `Q2_K`..`Q6_K` (`Q8_0`/`IQ4_XS` need RDNA int8 WMMA).
 
 ### Nemotron 3.5 Transcribe 30B-A4B on Intel Arc B390 (XMX, Vulkan)
 

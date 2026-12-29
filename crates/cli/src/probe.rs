@@ -281,11 +281,12 @@ pub fn evaluate_fit(host: &HostInfo, opts: &ProbeOptions) -> Vec<FitEntry> {
                     continue;
                 }
                 // Qwen35/Qwen36 batch `--slots 1..64` on CUDA `TP = 1`; every other target is single-slot.
+                // Qwen35/Qwen36 and the Qwen4 GGUF CUDA engine batch `--slots 1..64` on CUDA `TP = 1` only;
+                // Qwen4 GGUF rows on other targets (Metal M5+, Vulkan) keep their own slot accounting.
+                let batches_here = model.batches_slots_on(target_id, 1);
                 if opts.slots > 1
-                    && matches!(model.arch, "qwen35" | "qwen35moe")
-                    && !(opts.slots as usize <= QWEN35_MAX_SLOTS
-                        && tp_degrees.contains(&1)
-                        && model.batches_slots_on(target_id, 1))
+                    && (matches!(model.arch, "qwen35" | "qwen35moe") || (model.arch == "qwen4exp" && batches_here))
+                    && !(opts.slots as usize <= QWEN35_MAX_SLOTS && tp_degrees.contains(&1) && batches_here)
                 {
                     continue;
                 }
@@ -304,9 +305,9 @@ pub fn evaluate_fit(host: &HostInfo, opts: &ProbeOptions) -> Vec<FitEntry> {
                     let mut best: Option<FitEntry> = None;
                     for &tp in &tp_degrees {
                         let supported = if model.arch == "qwen4exp" && quant.name == "MXFP8" {
-                            matches!(tp, 1 | 2)
+                            matches!(tp, 1 | 2) && !(opts.slots > 1 && is_cuda && tp > 1)
                         } else if model.arch == "qwen4exp" {
-                            matches!(tp, 1 | 2 | 4)
+                            matches!(tp, 1 | 2 | 4) && !(opts.slots > 1 && is_cuda && tp > 1)
                         } else if model.arch == "muse-glimmer" {
                             if opts.slots > 1 {
                                 tp == 1
@@ -348,6 +349,8 @@ pub fn evaluate_fit(host: &HostInfo, opts: &ProbeOptions) -> Vec<FitEntry> {
                         } else if tp == 1
                             && (target_id == "apple-silicon" || uma || is_cuda)
                             && matches!(model.arch, "qwen4exp" | "qwen35moe" | "nemochonk")
+                            // `--slots > 1` cannot combine with NVMe expert streaming (load error on CUDA).
+                            && !(model.arch == "qwen4exp" && is_cuda && opts.slots > 1)
                             && !matches!(quant.name, "MXFP8" | "MXFP4+MXFP8")
                             && !(model.arch == "nemochonk" && target_id != "apple-silicon")
                         {
@@ -498,6 +501,8 @@ fn build_hint(
     if model.arch == "muse-glimmer" {
         if target_id == "apple-silicon" && model.supports_vision_on(target_id) {
             parts.push("single slot; Metal mmproj vision (50L ViT, lazy ~1.6 GiB Q8_0 + ~1.45 GiB scratch on first image); excludes optional DFlash-2 (~1.88 GiB)".into());
+        } else if target_id == "intel-arc" && model.supports_vision_on(target_id) {
+            parts.push("single slot; Vulkan mmproj vision on Intel Arc XMX (50L ViT, ~1.6 GiB Q8_0 resident from startup, generic d_head-96 attention, ~3.5 s ViT encode per 640x488 image; trunk stays K-quant GGUF); excludes optional DFlash-2 (~1.88 GiB)".into());
         } else if model.supports_vision_on(target_id) && tp == 1 && !target_id.starts_with("amd-rdna") {
             parts.push("1..64 slots (paged Global KV + batched DFlash-2); lazy CUDA vision (HF/mmproj, 0 MiB idle, +~3.65 GiB on first image); excludes optional DFlash-2 (~1.88 GiB)".into());
         } else if target_id.starts_with("amd-rdna") && model.supports_vision_on(target_id) {
@@ -512,7 +517,7 @@ fn build_hint(
             parts.push("estimated fit; full checkpoint unverified".into());
         }
     }
-    if matches!(model.arch, "qwen35" | "qwen35moe") {
+    if matches!(model.arch, "qwen35" | "qwen35moe" | "qwen4exp") && (model.arch != "qwen4exp" || model.batches_slots_on(target_id, tp)) {
         if model.batches_slots_on(target_id, tp) {
             parts.push(format!(
                 "CUDA TP=1 --slots 1..{QWEN35_MAX_SLOTS} (batched decode, serial prefill)"
@@ -1580,6 +1585,28 @@ fn read_amd_ttm_limit_gib() -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qwen4exp_cuda_rows_with_slots_are_tp1_only_and_never_streaming() {
+        let pair = mock_cuda_pair("NVIDIA GeForce RTX 3090", 24.0, (8, 6), "nvidia-ampere", 2);
+        let opts = ProbeOptions { ctx: 4096, slots: 8, show_all: true, ..Default::default() };
+        let rows: Vec<_> = evaluate_fit(&pair, &opts).into_iter().filter(|e| e.model.arch == "qwen4exp").collect();
+        assert!(rows.iter().all(|e| e.tp == 1), "TP>1 rows must be dropped for --slots > 1: {:?}", rows.iter().map(|e| e.tp).collect::<Vec<_>>());
+        // An oversized Q8_0 on a 16 GB card would stream at slots=1; with slots>1 it is a load error instead.
+        let small = mock_cuda_pair("NVIDIA GeForce RTX 5060 Ti", 16.0, (12, 0), "nvidia-blackwell", 1);
+        let one = ProbeOptions { ctx: 4096, slots: 1, show_all: true, ..Default::default() };
+        assert!(evaluate_fit(&small, &one).iter().any(|e| e.model.arch == "qwen4exp" && e.status == FitStatus::StreamingMoe));
+        assert!(!evaluate_fit(&small, &opts).iter().any(|e| e.model.arch == "qwen4exp" && e.status == FitStatus::StreamingMoe));
+    }
+
+    #[test]
+    fn qwen4exp_cuda_rows_follow_the_batched_slot_cap() {
+        let spark = mock_sm121_host("NVIDIA GB10", 128.0, 115.2, "nvidia-dgx-spark");
+        let ok = ProbeOptions { ctx: 8192, slots: 8, show_all: true, ..Default::default() };
+        assert!(evaluate_fit(&spark, &ok).iter().any(|e| e.model.arch == "qwen4exp"), "8 slots batch on GB10");
+        let too_many = ProbeOptions { ctx: 8192, slots: 65, show_all: true, ..Default::default() };
+        assert!(!evaluate_fit(&spark, &too_many).iter().any(|e| e.model.arch == "qwen4exp"), "65 slots is a load error, not a fit row");
+    }
 
     fn mock_mac(total_gib: f64, ws_gib: f64) -> HostInfo {
         HostInfo {
@@ -3181,8 +3208,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(mac_cat["hardware"][0]["models"]["llm"][0]["vision"], true);
-        // Vulkan mmproj vision is Wave32 WMMA (AMD RDNA) only; Intel XMX Glimmer stays text-only.
-        for (target, vision) in [("amd-rdna-apu", true), ("amd-rdna-dgpu", true), ("intel-arc", false)] {
+        // Vulkan mmproj vision: AMD RDNA Wave32 WMMA or Intel Arc XMX (generic d_head-96 attention).
+        for (target, vision) in [("amd-rdna-apu", true), ("amd-rdna-dgpu", true), ("intel-arc", true)] {
             let cat: Value = serde_json::from_str(&crate::catalog::render_catalog(&crate::catalog::CatalogFilter {
                 hardware: Some(target.into()),
                 kind: Some(ModelKind::Llm),

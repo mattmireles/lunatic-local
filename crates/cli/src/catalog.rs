@@ -289,7 +289,11 @@ const NEMO_CONSOLIDATED_HW: &[&str] = &[
 ];
 
 // Muse Glimmer `mmproj` vision on Vulkan needs the Wave32 WMMA windowed-attention kernel.
-const GLIMMER_VISION_VK_HW: &[&str] = &["amd-rdna-apu", "amd-rdna-dgpu"];
+// Muse Glimmer Vulkan mmproj vision: AMD RDNA 3/3.5 Wave32 WMMA (windowed attention in the
+// Cohere encoder kernel) and Intel Arc XMX via the generic `VIT_OP_ATTN_BIDIR_F16` d_head-96
+// path (verified on Arc B390: INT4-Q4_K + `mmproj-Muse-Glimmer-1.5-30B-INT4.gguf`, chat /
+// `/v1/decisions` / `/v1/systemone`, ~3.5 s ViT encode per 640x488 image).
+const GLIMMER_VISION_VK_HW: &[&str] = &["amd-rdna-apu", "amd-rdna-dgpu", "intel-arc"];
 
 const DIAR_HW: &[&str] = &["apple-silicon", "amd-rdna-apu", "amd-rdna-dgpu", "intel-arc", "nvidia-blackwell", "nvidia-ampere", "nvidia-dgx-spark", "nvidia-n1x"];
 
@@ -475,9 +479,10 @@ impl ModelSpec {
     }
 
     /// True when `serve --slots 2..` batches `self` on hardware target `hw_id` at TP degree `tp`:
-    /// `Qwen35Cuda` at CUDA `TP = 1` only (Metal, Vulkan and `TP = 2` stay single-slot).
+    /// `Qwen35Cuda` and the Qwen4 GGUF CUDA engine at CUDA `TP = 1` only (`TP = 2` stays single-slot;
+    /// Metal/Vulkan Qwen4 slots are gated elsewhere).
     pub fn batches_slots_on(&self, hw_id: &str, tp: u32) -> bool {
-        matches!(self.arch, "qwen35" | "qwen35moe") && tp == 1 && CUDA_HW.contains(&hw_id)
+        matches!(self.arch, "qwen35" | "qwen35moe" | "qwen4exp") && tp == 1 && CUDA_HW.contains(&hw_id)
     }
 
     /// False for the speaker diariser and the speaker embedder, which produce no text.
@@ -1007,7 +1012,7 @@ pub const MODELS: &[ModelSpec] = &[
         replicated_weight_frac: 0.0,
         supports_vision: false,
         supports_tp: true,
-        features: "HF/GGUF NVFP4 (CUDA Blackwell TP=1|2 & DGX Spark GB10 up to 1M ctx, TP=1 1..64 slots w/ 256-tok paged Global KV & T>=0 batched DFlash-2), native CUDA TP=1 and macOS Metal multimodal vision (HF vision_config & GGUF mmproj, lazy 0 MiB idle), Q4_K/K-quant TP=1|2|4, Metal and Vulkan RDNA 3.5/XMX; SWA-2048 + Global NoPE, tree-verified & T>=0 on-GPU DFlash-2, BurstEdit",
+        features: "HF/GGUF NVFP4 (CUDA Blackwell TP=1|2 & DGX Spark GB10 up to 1M ctx, TP=1 1..64 slots w/ 256-tok paged Global KV & T>=0 batched DFlash-2), native CUDA TP=1 and macOS Metal multimodal vision (HF vision_config & GGUF mmproj, lazy 0 MiB idle) plus Vulkan mmproj vision on AMD RDNA 3.5 and Intel Arc XMX (generic d_head-96 attention), Q4_K/K-quant TP=1|2|4, Metal and Vulkan RDNA 3.5/XMX; SWA-2048 + Global NoPE, tree-verified & T>=0 on-GPU DFlash-2, BurstEdit",
         quants: &[glimmer_profile("IQ2_XXS", 7.41), QuantEntry {
             name: "IQ2_XS",
             weights_gib: 8.12,
@@ -1946,6 +1951,15 @@ pub fn render_catalog(filter: &CatalogFilter) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qwen4exp_batches_slots_on_cuda_tp1_only() {
+        let m = MODELS.iter().find(|m| m.arch == "qwen4exp").unwrap();
+        assert!(m.batches_slots_on("nvidia-dgx-spark", 1));
+        assert!(m.batches_slots_on("nvidia-ampere", 1));
+        assert!(!m.batches_slots_on("nvidia-dgx-spark", 2), "TP=2 stays single-slot");
+        assert!(!m.batches_slots_on("apple-silicon", 1), "catalog slot gating is the CUDA batched arena");
+    }
 
     #[test]
     fn caramel2_catalog_row_lists_apple_silicon_and_cuda() {
