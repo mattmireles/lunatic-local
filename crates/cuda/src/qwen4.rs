@@ -3191,6 +3191,72 @@ fn dflash_head_slice_range(
     }
 }
 
+/// DFS-ordered draft tree for tree verification (`parent[i] < i`, root `-1`).
+#[derive(Clone, Debug)]
+pub struct TreeFrame {
+    pub tokens: Vec<u32>,
+    pub parent: [i32; 16],
+    pub depth: [u32; 16],
+    pub anc_mask: [u32; 16],
+    pub save_mask: u32,
+}
+
+impl TreeFrame {
+    pub fn new(tokens: &[u32]) -> Self {
+        let mut t = TreeFrame { tokens: tokens.to_vec(), parent: [-1; 16], depth: [0; 16], anc_mask: [0; 16], save_mask: 0 };
+        t.parent[0] = -1;
+        t.anc_mask[0] = 1;
+        t
+    }
+    pub fn len(&self) -> usize {
+        self.tokens.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.tokens.is_empty()
+    }
+    pub fn max_depth(&self) -> usize {
+        (0..self.len()).map(|i| self.depth[i] as usize).max().unwrap_or(0)
+    }
+    pub fn from_draft_tree(d: &crate::draft_tree::DraftTree) -> Self {
+        TreeFrame { tokens: d.tokens.clone(), parent: d.parent, depth: d.depth, anc_mask: d.anc_mask, save_mask: d.save_mask }
+    }
+}
+
+/// Per-node rows saved during a tree verify for the commit-time replay (works with or without a drafter).
+struct TreeReplay {
+    qkvz: DeviceBuffer,     // [n_gdn][16][qkvz_row_bytes]
+    ba: DeviceBuffer,       // [n_gdn][16][ba_row_bytes]
+    ple_norm: DeviceBuffer, // [16][hc_dim] f32
+    idx_k: DeviceBuffer,     // [n_qsa][16][idx_hd] f32
+    path: DeviceBuffer,     // i32[16]
+    qkvz_row_bytes: usize,
+    ba_row_bytes: usize,
+}
+
+/// Greedy acceptance walk over a verified tree: from the anchor, follow the child whose token equals the
+/// target's argmax at the current node; the argmax at the last visited node is emitted as the bonus token.
+/// Returns `(path, accepted)`: `path` = visited node indices (tokens with verified KV rows, `path[0] == 0`),
+/// `accepted` = emitted tokens (`path.len() + 1`, the last being the bonus).
+pub fn accept_tree_path(tree: &TreeFrame, preds: &[u32]) -> (Vec<usize>, Vec<u32>) {
+    let n = tree.len();
+    assert_eq!(preds.len(), n, "preds must cover every node");
+    let mut path = vec![0usize];
+    let mut accepted = vec![tree.tokens[0]];
+    let mut cur = 0usize;
+    loop {
+        let want = preds[cur];
+        let child = (cur + 1..n).find(|&c| tree.parent[c] == cur as i32 && tree.tokens[c] == want);
+        accepted.push(want);
+        match child {
+            Some(c) => {
+                path.push(c);
+                cur = c;
+            }
+            None => return (path, accepted),
+        }
+    }
+}
+
 struct Q4DFlashState {
     dflash: Option<crate::dflash::DFlashCuda>,
     dflash_w_out: Option<QscLinear>,
@@ -3206,6 +3272,8 @@ struct Q4DFlashState {
     ba_row_bytes: usize,
     verify_warmed_mask: u32,
     verify_graphs: std::collections::HashMap<usize, GraphExec>,
+    verify_tree_warmed_mask: u32,
+    verify_tree_graphs: std::collections::HashMap<usize, GraphExec>,
     verify_sample_warmed_mask: u32,
     verify_sample_graphs: std::collections::HashMap<usize, GraphExec>,
 }
@@ -3288,12 +3356,18 @@ pub struct Qwen4Cuda {
     tok_hist: Vec<u32>,
     /// Batched `--slots N` decode arena; `None` on the single-slot path.
     batch: Option<crate::qwen4_slots::BatchArena>,
+    /// Tokens reused from the batched slot's prefix snapshot on the most recent `prefill_slot`.
+    last_batch_prefix_hit: usize,
     /// Request slot whose state the next single-sequence launch (prefill) addresses; `None` = the single-slot arena.
     active_slot: Option<usize>,
     /// Rows every `[max_m, …]` scratch buffer holds (`max(chunk, ring_m, slots).max(16)`); bounds a batched step.
     scratch_rows: usize,
     /// Rows the head / sampling scratch holds (`scratch_row_caps(..).0`).
     max_logit_rows: usize,
+    /// `[16, n_v_heads, 128, 128]` GDN branch-point scratch for tree verification (lazy).
+    tree_scratch: Option<DeviceBuffer>,
+    /// Per-node replay rows saved by the last tree verify (lazy).
+    tree_replay: Option<TreeReplay>,
     mtp_kv_len: usize,
     // Optional external GGUF DFlash / DFlash 2 block drafter (`0 MiB` when None!)
     dflash: Option<Q4DFlashState>,
@@ -4781,7 +4855,8 @@ impl Qwen4Cuda {
                 idx_head_dim: idx_hd,
                 ple_hist: full_cfg.ple_conv_hist().max(1) as usize,
             };
-            Some(BatchArena::allocate(&ctx, &dims, ctx_aligned, n_slots, kv_q8, gdn_fp16)?)
+            let batch_prefix_cache = !env_flag("LUNATIC_NO_BATCH_PREFIX");
+            Some(BatchArena::allocate(&ctx, &dims, ctx_aligned, n_slots, kv_q8, gdn_fp16, batch_prefix_cache)?)
         } else {
             None
         };
@@ -4956,9 +5031,12 @@ impl Qwen4Cuda {
             kv_snapshot: None,
             tok_hist: Vec::new(),
             batch,
+            last_batch_prefix_hit: 0,
             active_slot: None,
             scratch_rows: max_rows.max(16),
             max_logit_rows: scratch_row_caps(max_rows, n_slots).0,
+            tree_scratch: None,
+            tree_replay: None,
             mrope_delta: 0,
             mtp_kv_len: 0,
             dflash: None,
@@ -5384,6 +5462,8 @@ impl Qwen4Cuda {
             ba_row_bytes,
             verify_warmed_mask: 0,
             verify_graphs: std::collections::HashMap::new(),
+            verify_tree_warmed_mask: 0,
+            verify_tree_graphs: std::collections::HashMap::new(),
             verify_sample_warmed_mask: 0,
             verify_sample_graphs: std::collections::HashMap::new(),
         });
@@ -5405,21 +5485,31 @@ impl Qwen4Cuda {
     }
 
     pub fn attach_dflash(&mut self, draft_path: &Path, g_tgt: &Gguf, sc_tgt: &Sidecar) -> Result<()> {
+        self.attach_dflash_inner(draft_path, g_tgt, sc_tgt, crate::draft_tree::tree_enabled())
+    }
+
+    /// [`Self::attach_dflash`] with calibrated best-first tree proposals enabled on the drafter
+    /// (`LUNATIC_Q4_TREE=0` keeps tree rounds off at the driver regardless).
+    pub fn attach_dflash_with_tree(&mut self, draft_path: &Path, g_tgt: &Gguf, sc_tgt: &Sidecar, tree: bool) -> Result<()> {
+        self.attach_dflash_inner(draft_path, g_tgt, sc_tgt, tree)
+    }
+
+    fn attach_dflash_inner(&mut self, draft_path: &Path, g_tgt: &Gguf, sc_tgt: &Sidecar, tree: bool) -> Result<()> {
         ensure!(self.pp.pp_stages == 1, "Qwen4Cuda DFlash requires PP=1");
         self.ctx.bind()?;
         // Yield optional 1-layer prefill staging VRAM while loading DFlash so tight cards never OOM,
         // then re-allocate from actual remaining free VRAM afterward.
         self.d_kv_stage = None;
         self.kv_stage_tok_cap = 0;
-        let dflash = crate::dflash::DFlashCuda::open_from_path(
-            &self.ctx,
-            draft_path,
-            g_tgt,
-            sc_tgt,
-            self.full_cfg.vocab_size as usize,
-            self.ctx_cap,
-            self.chunk.max(16),
-        )?;
+        let dflash = if tree {
+            crate::dflash::DFlashCuda::open_from_path_with_tree(
+                &self.ctx, draft_path, g_tgt, sc_tgt, self.full_cfg.vocab_size as usize, self.ctx_cap, self.chunk.max(16), Some(0.85),
+            )?
+        } else {
+            crate::dflash::DFlashCuda::open_from_path(
+                &self.ctx, draft_path, g_tgt, sc_tgt, self.full_cfg.vocab_size as usize, self.ctx_cap, self.chunk.max(16),
+            )?
+        };
         ensure!(
             dflash.cfg.n_embd == self.full_cfg.n_embd as usize,
             "DFlash H={} != Qwen4 H={}",
@@ -6696,10 +6786,14 @@ impl Qwen4Cuda {
         use_tp: bool,
     ) -> Result<()> {
         let sp = self.single_slot_ptrs();
-        self.launch_block_timed(il, blk, m, res_ptr, frame_ptr, b_cfg, kv_cache_ptr, kv_layer_idx, kv_only, use_tp, false, 0, None, false, false, &sp, None)
+        self.launch_block_timed(il, blk, m, res_ptr, frame_ptr, b_cfg, kv_cache_ptr, kv_layer_idx, kv_only, use_tp, false, 0, None, false, false, &sp, None, None)
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn weights_qsa_idx(&self, il: usize) -> i32 {
+        self.weights.blocks[..il].iter().filter(|b| matches!(b.mixer, DevMixer::Qsa { .. })).count() as i32
+    }
+
     fn launch_block_timed(
         &self,
         il: usize,
@@ -6719,6 +6813,7 @@ impl Qwen4Cuda {
         save_replay: bool,
         sp: &crate::qwen4_slots::SlotPtrs,
         batch: Option<&crate::qwen4_slots::BatchRows>,
+        tree: Option<&TreeFrame>,
     ) -> Result<()> {
         let e = self.full_cfg.n_embd as usize;
         let hc = self.full_cfg.hc_mult as usize;
@@ -6896,9 +6991,15 @@ impl Qwen4Cuda {
                 if let Some(df) = &self.dflash {
                     copy_dtod_async(df.d_replay_ple_norm.ptr(), self.scratch.d_ple_normed.ptr(), m * hc_dim * 4, &self.stream)?;
                 }
+                if tree.is_some() {
+                    let tr = self.tree_replay.as_ref().context("tree replay buffers missing")?;
+                    copy_dtod_async(tr.ple_norm.ptr(), self.scratch.d_ple_normed.ptr(), m * hc_dim * 4, &self.stream)?;
+                }
             }
             unsafe {
-                if let Some(b) = batch {
+                if let Some(_) = tree {
+                    self.kernels.launch("q4_qsc_ple_conv_add_tree", &LaunchConfig::new([(hc_dim as u32).div_ceil(256), 1, 1], [256, 1, 1], &self.stream), &mut pa)?;
+                } else if let Some(b) = batch {
                     // One sequence per row: advance each row's own conv history against its slot.
                     for bi in 0..b.b {
                         let mut pr = pa;
@@ -7022,6 +7123,12 @@ impl Qwen4Cuda {
                             &self.stream,
                         )?;
                     }
+                if save_replay && tree.is_some() {
+                    let tr = self.tree_replay.as_ref().context("tree replay buffers missing")?;
+                    let gi = *gdn_idx as usize;
+                    copy_dtod_async(tr.qkvz.ptr() + (gi * 16 * tr.qkvz_row_bytes) as u64, self.scratch.d_qkvz.ptr(), m * tr.qkvz_row_bytes, &self.stream)?;
+                    copy_dtod_async(tr.ba.ptr() + (gi * 16 * tr.ba_row_bytes) as u64, self.scratch.d_ba.ptr(), m * tr.ba_row_bytes, &self.stream)?;
+                }
                 }
                 let nk = b_cfg.n_group as i32;
                 let nv = b_cfg.dt_rank as i32;
@@ -7060,6 +7167,20 @@ impl Qwen4Cuda {
                     ga.row_slot = b.row_slot;
                     ga.row_pos = b.row_pos;
                 }
+                if let Some(t) = tree {
+                    // Read-only tree-aware GDN: conv1d along each node's parent chain, per-node state in the
+                    // tree scratch (branch points saved for replay), Qwen4's sigmoid gate (positive `eps`).
+                    ensure!(ds == 128 && m == t.len() && m <= 16, "tree verify needs d_state 128 and 2..=16 rows");
+                    let scratch = self.tree_scratch.as_ref().context("tree scratch missing")?.ptr();
+                    unsafe {
+                        self.kernels.launch("q4_gdn_conv_silu_tree", &LaunchConfig::new([(conv_dim as u32).div_ceil(256), 1, 1], [256, 1, 1], &self.stream), &mut ga)?;
+                        self.kernels.launch("q4_gdn_qk_norm_gb", &LaunchConfig::new([(2 * nk + 1) as u32, m as u32, 1], [128, 1, 1], &self.stream), &mut ga)?;
+                        ga.row_slot = scratch;
+                        self.kernels.launch("q4_gdn_state_step_tree", &LaunchConfig::new([nv as u32, 16, 1], [128, 1, 1], &self.stream), &mut ga)?;
+                        ga.row_slot = 0;
+                        self.kernels.launch("q4_gdn_norm_gate_q8", &LaunchConfig::new([nv as u32, m as u32, 1], [128, 1, 1], &self.stream), &mut ga)?;
+                    }
+                } else
                 // Batched rows always take the per-row `m = 1` kernels with `grid.y = m` (`row_slot` per row).
                 if (m == 1 || batch.is_some()) && ds == 128 {
                     unsafe {
@@ -7217,6 +7338,21 @@ impl Qwen4Cuda {
                     0,
                     aux_sk,
                 )?;
+                if save_replay && tree.is_some() {
+                    // Keep this layer's raw `idx_k` rows for the commit-time indexer repair.
+                    if let Some(tr) = self.tree_replay.as_ref() {
+                        let idx_hd = self.full_cfg.idx_head_dim as usize;
+                        let l = tr.idx_k.len() / (16 * idx_hd * 4);
+                        let qi = self.weights_qsa_idx(il);
+                        if (qi as usize) < l {
+                            if use_mixer_aux {
+                                self.ev_join.record(&self.stream_aux)?;
+                                self.ev_join.wait_on(&self.stream)?;
+                            }
+                            copy_dtod_async(tr.idx_k.ptr() + ((qi as usize) * 16 * idx_hd * 4) as u64, self.scratch.d_idx_k.ptr(), m * idx_hd * 4, &self.stream)?;
+                        }
+                    }
+                }
                 if !kv_only {
                     w_idx_q.launch_prequant_ex(
                         &self.kernels,
@@ -7352,9 +7488,11 @@ impl Qwen4Cuda {
                         qa_row.idx_pool = spi.idx_pool;
                         qa_row.m = 1;
                     }
-                    // Indexer prep writes the row's raw key ring slot and pool block at `frame[0]`: per row here.
+                    // `q4_qsa_idx_prep_par` only writes the trailing 4 `idx_raw` slots (`m >= a.m - 4`),
+                    // so speculative verifies (`save_replay` or `m <= 16` MTP/BurstEdit) must use serial
+                    // `q4_qsa_idx_prep` so any partial prefix `0..eff_keep` keeps intact raw keys for pooling.
                     unsafe {
-                        if batch.is_none() && (8..=2048).contains(&m) && idx_hd == 128 && !use_par_topk {
+                        if batch.is_none() && !save_replay && (17..=2048).contains(&m) && idx_hd == 128 && !use_par_topk {
                             self.kernels.launch("q4_qsa_idx_prep_par", &self.lcfg([m as u32, (idx_h + 1) as u32, 1], [128, 1, 1], &self.stream, m), &mut qa_row)?;
                         } else {
                             self.kernels.launch("q4_qsa_idx_prep", &self.lcfg([(idx_h + 1) as u32, 1, 1], [128, 1, 1], &self.stream, mr), &mut qa_row)?;
@@ -7472,7 +7610,7 @@ impl Qwen4Cuda {
                         };
                         self.kernels.launch(sparse_k, &LaunchConfig::new([nkv as u32, m as u32, 1], [128, 1, 1], &self.stream), &mut qa_attn)?;
                     } else if gqa_rep <= 8 {
-                        let qsa_k = if batch.is_some() || std::env::var("LUNATIC_QSA_ATTN_V3").ok().as_deref() != Some("0") {
+                        let qsa_k = if batch.is_some() || tree.is_some() || std::env::var("LUNATIC_QSA_ATTN_V3").ok().as_deref() != Some("0") {
                             "q4_qsa_decode_gqa_part_v3"
                         } else {
                             "q4_qsa_decode_gqa_part"
@@ -8153,6 +8291,7 @@ impl Qwen4Cuda {
                 false,
                 &sp,
                 None,
+                None,
             )?;
         }
         if let Some(ref pp_out) = self.pp.pp_out {
@@ -8196,7 +8335,7 @@ impl Qwen4Cuda {
     }
 
     fn launch_trunk_body_inner(&self, m: usize, compute_head_tail_rows: usize, allow_dma: bool, skip_ple_scatter: bool, skip_embed: bool) -> Result<()> {
-        self.launch_trunk_body_dflash(m, compute_head_tail_rows, allow_dma, skip_ple_scatter, skip_embed, self.has_dflash(), false)
+        self.launch_trunk_body_dflash(m, compute_head_tail_rows, allow_dma, skip_ple_scatter, skip_embed, self.has_dflash(), false, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -8209,6 +8348,7 @@ impl Qwen4Cuda {
         skip_embed: bool,
         capture_taps: bool,
         save_replay: bool,
+        tree: Option<&TreeFrame>,
     ) -> Result<()> {
         let sp = self.single_slot_ptrs();
         if let Some(ep) = &self.tp_ep {
@@ -8247,6 +8387,7 @@ impl Qwen4Cuda {
                 save_replay,
                 &sp,
                 None,
+                tree,
             )?;
         }
 
@@ -8302,6 +8443,7 @@ impl Qwen4Cuda {
                 false,
                 &sp,
                 None,
+                None,
             )?;
         }
         if let Some(ref pp_out) = self.pp.pp_out {
@@ -8350,6 +8492,7 @@ impl Qwen4Cuda {
                 false,
                 false,
                 &sp,
+                None,
                 None,
             )?;
         }
@@ -8783,6 +8926,7 @@ impl Qwen4Cuda {
             false,
             false,
                 &sp,
+                None,
                 None,
         )?;
 
@@ -10688,6 +10832,7 @@ impl Qwen4Cuda {
                 false,
                 &sp,
                 Some(&rows),
+                None,
             )?;
         }
         let any_sampled = samples.iter().any(|s| s.as_ref().is_some_and(|(c, _)| c.temp > 0.0));
@@ -10882,7 +11027,20 @@ impl Qwen4Cuda {
         self.batch.as_ref().map_or(0, |b| b.slots[slot].pos)
     }
 
-    /// Clears batched request `slot` (admission / cancellation).
+    /// Tokens reused from a batched slot's prefix snapshot on the most recent `prefill_slot`.
+    pub fn last_batch_prefix_hit(&self) -> usize {
+        self.last_batch_prefix_hit
+    }
+
+    /// Free batched slot in `candidates` whose cached prompt is the longest strict proper prefix of `ids`
+    /// (`>= Q4_BATCH_PREFIX_MIN` tokens).
+    pub fn batched_slot_hint(&self, ids: &[u32], candidates: &[usize]) -> Option<usize> {
+        self.batch.as_ref()?.batched_slot_hint(ids, candidates)
+    }
+
+    /// Clears batched request `slot`'s live working recurrent state (admission / cancellation).
+    /// Leaves KV, indexer pool/raw, and the slot's prefix snapshot intact so a follow-up prefill
+    /// extending the cached prompt can reuse it (matching `Qwen35Cuda::reset_seq_slot`).
     pub fn reset_seq_slot(&mut self, slot: usize) -> Result<()> {
         if self.batch.is_none() {
             ensure!(slot == 0, "slot {slot} out of range (1)");
@@ -10890,7 +11048,7 @@ impl Qwen4Cuda {
         }
         let b = self.batch.as_mut().unwrap();
         ensure!(slot < b.n_slots, "slot {slot} out of range ({})", b.n_slots);
-        crate::qwen4_slots::reset_slot_all(b, slot, &self.stream)?;
+        b.reset_slot_recurrent(slot, &self.stream)?;
         self.stream.synchronize()?;
         b.slots[slot] = Default::default();
         Ok(())
@@ -10929,22 +11087,52 @@ impl Qwen4Cuda {
         let hist_len = self.batch.as_ref().unwrap().slots[slot].pos;
         ensure!(hist_len + ids.len() <= self.ctx_cap, "prompt len {} at pos {hist_len} exceeds ctx {}", ids.len(), self.ctx_cap);
         self.ctx.bind()?;
+        // Check per-slot prefix snapshot when starting a fresh prompt on `slot` (`hist_len == 0`).
+        // Clear the cached tag before touching the arena so a mid-prefill error never leaves a stale tag.
+        let reuse = if hist_len == 0 {
+            let b = self.batch.as_mut().unwrap();
+            let hit = b.prefix_snaps.get(slot).and_then(|s| {
+                (s.tokens.len() >= crate::qwen4_slots::Q4_BATCH_PREFIX_MIN
+                    && ids.len() > s.tokens.len()
+                    && ids.starts_with(&s.tokens))
+                    .then_some(s.tokens.len())
+            });
+            if let Some(s) = b.prefix_snaps.get_mut(slot) {
+                s.tokens.clear();
+            }
+            if let Some(pos0) = hit {
+                b.restore_prefix_snap(slot, pos0, &self.stream)?;
+                b.slots[slot].tok_hist.clear();
+                b.slots[slot].tok_hist.extend_from_slice(&ids[..pos0]);
+                b.slots[slot].pos = pos0;
+            } else {
+                b.reset_slot_recurrent(slot, &self.stream)?;
+            }
+            hit.unwrap_or(0)
+        } else {
+            if let Some(s) = self.batch.as_mut().unwrap().prefix_snaps.get_mut(slot) {
+                s.tokens.clear();
+            }
+            0
+        };
+        self.last_batch_prefix_hit = reuse;
         let (saved_live, saved_banks, saved_mrope) = (self.live_slot, self.n_state_slots, self.mrope_delta);
         self.active_slot = Some(slot);
         // Slots have no rollback ring: frame[1]/[2] = bank 0 of 1.
         self.live_slot = 0;
         self.n_state_slots = 1;
         self.mrope_delta = 0;
-        let mut pos = hist_len;
-        let mut off = 0usize;
+        let mut pos = hist_len + reuse;
+        let mut off = reuse;
         let mut last_pred = 0u32;
         let res = (|| -> Result<()> {
             while off < ids.len() {
+                cancel::check_single_rank(false)?;
                 let take = next_prefill_chunk_take(pos, ids.len() - off, self.chunk, &[], 0);
                 let slice = &ids[off..off + take];
                 let is_last = off + take == ids.len();
                 self.stage_trunk_inputs_ex(slice, pos, false, false)?;
-                self.launch_trunk_body_dflash(take, usize::from(is_last), false, false, false, false, false)?;
+                self.launch_trunk_body_dflash(take, usize::from(is_last), false, false, false, false, false, None)?;
                 // Later chunks' PLE rows need the tokens of earlier chunks in the slot history.
                 self.batch.as_mut().unwrap().slots[slot].tok_hist.extend_from_slice(slice);
                 pos += take;
@@ -10970,6 +11158,13 @@ impl Qwen4Cuda {
             b.slots[slot].pos = hist_len;
             return Err(e);
         }
+        {
+            let b = self.batch.as_mut().unwrap();
+            b.slots[slot].pos = pos;
+            if hist_len == 0 {
+                b.save_prefix_snap(slot, ids, &self.stream)?;
+            }
+        }
         if let Some((cfg, seed)) = sample.filter(|(c, _)| c.temp > 0.0) {
             // The greedy head left the last row's mixed hidden in `d_cur_*`; project it and sample.
             let head = self.weights.head.as_ref().context("output head missing")?;
@@ -10979,8 +11174,6 @@ impl Qwen4Cuda {
             self.scratch.d_argmax.read(0, &mut id_bytes)?;
             last_pred = i32::from_le_bytes(id_bytes) as u32;
         }
-        let b = self.batch.as_mut().unwrap();
-        b.slots[slot].pos = pos;
         Ok(last_pred)
     }
 
@@ -11566,17 +11759,17 @@ impl Qwen4Cuda {
                 if let Some(ge) = self.dflash.as_ref().unwrap().verify_sample_graphs.get(&m) {
                     ge.launch(&self.stream)?;
                 } else if !warmed {
-                    self.launch_trunk_body_dflash(m, 0, false, false, false, cap_taps, true)?;
+                    self.launch_trunk_body_dflash(m, 0, false, false, false, cap_taps, true, None)?;
                     self.launch_output_logits_dflash(m, res_ptr)?;
                     self.dflash.as_mut().unwrap().verify_sample_warmed_mask |= bit;
                 } else if let Some(ge) = try_capture_graph(&self.stream, || {
-                    self.launch_trunk_body_dflash(m, 0, false, false, false, cap_taps, true)?;
+                    self.launch_trunk_body_dflash(m, 0, false, false, false, cap_taps, true, None)?;
                     self.launch_output_logits_dflash(m, res_ptr)
                 })? {
                     self.dflash.as_mut().unwrap().verify_sample_graphs.insert(m, ge);
                 }
             } else {
-                self.launch_trunk_body_dflash(m, 0, false, false, false, cap_taps, true)?;
+                self.launch_trunk_body_dflash(m, 0, false, false, false, cap_taps, true, None)?;
                 self.launch_output_logits_dflash(m, res_ptr)?;
             }
         } else if use_graph {
@@ -11585,15 +11778,15 @@ impl Qwen4Cuda {
             if let Some(ge) = self.dflash.as_ref().unwrap().verify_graphs.get(&m) {
                 ge.launch(&self.stream)?;
             } else if !warmed {
-                self.launch_trunk_body_dflash(m, m, false, false, false, cap_taps, true)?;
+                self.launch_trunk_body_dflash(m, m, false, false, false, cap_taps, true, None)?;
                 self.dflash.as_mut().unwrap().verify_warmed_mask |= bit;
             } else if let Some(ge) = try_capture_graph(&self.stream, || {
-                self.launch_trunk_body_dflash(m, m, false, false, false, cap_taps, true)
+                self.launch_trunk_body_dflash(m, m, false, false, false, cap_taps, true, None)
             })? {
                 self.dflash.as_mut().unwrap().verify_graphs.insert(m, ge);
             }
         } else {
-            self.launch_trunk_body_dflash(m, m, false, false, false, cap_taps, true)?;
+            self.launch_trunk_body_dflash(m, m, false, false, false, cap_taps, true, None)?;
         }
         let use_df_head = m > self.ext_m.max(4) || (m > 1 && self.batch_m <= 1);
         if let Some((cfg, seed, start_out_idx)) = row_sample {
@@ -11612,6 +11805,408 @@ impl Qwen4Cuda {
         let mut out_i32 = vec![0i32; m];
         if use_df_head {
             let df = self.dflash.as_ref().unwrap();
+            df.d_argmax.read(0, bytemuck::cast_slice_mut(&mut out_i32))?;
+        } else {
+            self.scratch.d_argmax.read(0, bytemuck::cast_slice_mut(&mut out_i32))?;
+        }
+        Ok(out_i32.into_iter().map(|x| x as u32).collect())
+    }
+
+    /// Per-node input staging for tree verification: tokens, the 56-word tree frame, and each node's
+    /// PLE n-gram rows computed from its own ancestor token path (not a chain ring).
+    fn stage_trunk_inputs_tree(&mut self, tree: &TreeFrame, pos0: usize) -> Result<()> {
+        let m = tree.len();
+        ensure!((2..=16).contains(&m), "tree verify needs 2..=16 nodes (got {m})");
+        self.stage_trunk_inputs_ex(&tree.tokens, pos0, false, true)?;
+        if let Some(ref ple) = self.ple {
+            let prev_need = self.full_cfg.ple_ngram_size.saturating_sub(1) as usize;
+            let full_heads = self.full_cfg.ple_n_heads as usize;
+            self.scratch.tmp_ple_rows.resize(m * full_heads, 0);
+            let mut ring = [0u32; 16];
+            let rlen = self.hist().len().min(prev_need);
+            let hist = self.hist();
+            ring[..rlen].copy_from_slice(&hist[hist.len() - rlen..]);
+            for mi in 0..m {
+                // Chronological (oldest first): prompt tail, then the node's ancestors nearest-last.
+                let mut anc: Vec<u32> = Vec::with_capacity(prev_need);
+                let mut cur = tree.parent[mi];
+                while cur >= 0 && anc.len() < prev_need {
+                    anc.push(tree.tokens[cur as usize]);
+                    cur = tree.parent[cur as usize];
+                }
+                anc.reverse();
+                let mut tail: Vec<u32> = Vec::with_capacity(prev_need);
+                let need_hist = prev_need.saturating_sub(anc.len()).min(rlen);
+                tail.extend_from_slice(&ring[rlen - need_hist..rlen]);
+                tail.extend_from_slice(&anc);
+                self.full_cfg.ple_row_indices_into(
+                    tree.tokens[mi],
+                    &tail,
+                    &mut self.scratch.tmp_ple_rows[mi * full_heads..(mi + 1) * full_heads],
+                );
+            }
+            let all_rows = &self.scratch.tmp_ple_rows[..m * full_heads];
+            match ple {
+                CudaPleStore::VramSharded { head_start, local_heads, .. } => {
+                    let n_loc = m * *local_heads;
+                    let dst = bytemuck::cast_slice_mut::<u8, i32>(&mut self.scratch.h_ple_rows.as_mut_slice()[..n_loc * 4]);
+                    for mi in 0..m {
+                        let base = mi * full_heads + *head_start;
+                        for h_i in 0..*local_heads {
+                            dst[mi * *local_heads + h_i] = all_rows[base + h_i] as i32;
+                        }
+                    }
+                    unsafe {
+                        self.scratch.d_ple_rows.write_from_ptr_async(0, self.scratch.h_ple_rows.as_ptr(), n_loc * 4, &self.stream)?;
+                    }
+                }
+                CudaPleStore::HostMmap { table } => {
+                    let t_io = std::time::Instant::now();
+                    let pe_dim = self.full_cfg.ple_emb_dim() as usize;
+                    let n_bytes = m * pe_dim * 2;
+                    let dst = bytemuck::cast_slice_mut::<u8, u16>(&mut self.scratch.h_ple_bf16.as_mut_slice()[..n_bytes]);
+                    table.gather_into_bf16(all_rows, dst)?;
+                    self.ple_io_secs += t_io.elapsed().as_secs_f64();
+                    unsafe {
+                        self.scratch.d_ple_emb_bf16.write_from_ptr_async(0, self.scratch.h_ple_bf16.as_ptr(), n_bytes, &self.stream)?;
+                    }
+                }
+                CudaPleStore::HostPread { table } => {
+                    let t_io = std::time::Instant::now();
+                    let pe_dim = self.full_cfg.ple_emb_dim() as usize;
+                    let n_bytes = m * pe_dim * 2;
+                    let dst = bytemuck::cast_slice_mut::<u8, u16>(&mut self.scratch.h_ple_bf16.as_mut_slice()[..n_bytes]);
+                    table.lock().unwrap().gather_into_bf16(all_rows, dst)?;
+                    self.ple_io_secs += t_io.elapsed().as_secs_f64();
+                    unsafe {
+                        self.scratch.d_ple_emb_bf16.write_from_ptr_async(0, self.scratch.h_ple_bf16.as_ptr(), n_bytes, &self.stream)?;
+                    }
+                }
+            }
+        }
+        let mut fr = [0u32; 56];
+        fr[0] = pos0 as u32;
+        fr[1] = self.live_slot as u32;
+        fr[2] = self.n_state_slots as u32;
+        fr[3] = 2 | 8; // commit-ring bit kept for K/V staging parity; bit 3 = tree mode
+        for i in 0..16 {
+            fr[4 + i] = tree.parent[i] as u32;
+            fr[20 + i] = if i < m { tree.depth[i] } else { 0 };
+            fr[36 + i] = if i < m { tree.anc_mask[i] } else { 0 };
+        }
+        fr[52] = tree.save_mask;
+        self.scratch.h_frame.as_mut_slice()[..224].copy_from_slice(bytemuck::cast_slice(&fr));
+        unsafe {
+            self.scratch.d_frame.write_from_ptr_async(0, self.scratch.h_frame.as_ptr(), 224, &self.stream)?;
+        }
+        self.ev_stage_dma.record(&self.stream)?;
+        self.stage_dma_pending = true;
+        Ok(())
+    }
+
+    fn ensure_tree_scratch(&mut self) -> Result<()> {
+        if self.tree_scratch.is_none() {
+            let nv = self.local_cfg.dt_rank as usize;
+            let bytes = 16 * nv * 128 * 128 * 4;
+            self.tree_scratch = Some(DeviceBuffer::alloc(&self.ctx, bytes)?);
+        }
+        if self.tree_replay.is_none() {
+            let nv = self.local_cfg.dt_rank as usize;
+            let ds = self.local_cfg.d_state as usize;
+            let qkvz_row_bytes = (self.local_cfg.conv_dim() as usize + nv * ds) * 4;
+            let ba_row_bytes = 2 * nv * 4;
+            let n_gdn = self.n_gdn_local;
+            let n_qsa = self.weights.blocks.iter().filter(|b| matches!(b.mixer, DevMixer::Qsa { .. })).count().max(1);
+            let idx_hd = self.full_cfg.idx_head_dim as usize;
+            let hc_dim = self.full_cfg.hc_dim() as usize;
+            self.tree_replay = Some(TreeReplay {
+                qkvz: DeviceBuffer::alloc(&self.ctx, n_gdn * 16 * qkvz_row_bytes)?,
+                ba: DeviceBuffer::alloc(&self.ctx, n_gdn * 16 * ba_row_bytes)?,
+                ple_norm: DeviceBuffer::alloc(&self.ctx, 16 * hc_dim * 4)?,
+                idx_k: DeviceBuffer::alloc(&self.ctx, n_qsa * 16 * idx_hd * 4)?,
+                path: DeviceBuffer::alloc(&self.ctx, 256)?,
+                qkvz_row_bytes,
+                ba_row_bytes,
+            });
+        }
+        Ok(())
+    }
+
+    /// Number of QSA (full-attention) layers.
+    pub fn num_qsa_layers(&self) -> usize {
+        self.weights.blocks.iter().filter(|b| matches!(b.mixer, DevMixer::Qsa { .. })).count()
+    }
+
+    #[doc(hidden)]
+    pub fn debug_live_slot(&self) -> usize {
+        self.live_slot
+    }
+
+    /// Raw KV bytes of `layer` for positions `[0, n_pos)` of the live slot (tests).
+    #[doc(hidden)]
+    pub fn debug_read_kv_layer(&self, layer: usize, n_pos: usize) -> Result<Vec<u8>> {
+        self.ctx.bind()?;
+        let head_u32 = if self.kv_q8 { 68 } else { self.full_cfg.head_dim as usize / 2 };
+        let tok_bytes = 2 * self.full_cfg.head_count_kv as usize * head_u32 * 4;
+        let mut buf = vec![0u8; n_pos * tok_bytes];
+        unsafe {
+            crate::runtime::copy_dtoh_raw_async(buf.as_mut_ptr(), self.d_kv_cache.ptr() + (layer * self.ctx_cap * tok_bytes) as u64, buf.len(), &self.stream)?;
+        }
+        self.stream.synchronize()?;
+        Ok(buf)
+    }
+
+    /// Commit an accepted tree path: compact KV, replay GDN/conv/PLE state in place along the path
+    /// (`live_slot` is never advanced), repair the indexer raw keys / pool blocks, commit DFlash taps.
+    pub fn commit_dflash_tree_path(&mut self, pos0: usize, path: &[usize], accepted_toks: &[u32]) -> Result<()> {
+        let k = path.len();
+        ensure!(k >= 1 && path[0] == 0, "invalid tree commit path");
+        ensure!(path.windows(2).all(|w| w[0] < w[1]), "tree commit path must strictly increase");
+        ensure!(accepted_toks.len() == k + 1 || (k == 1 && accepted_toks.len() == 2), "accepted tokens must be path + bonus");
+        ensure!(pos0 + k <= self.ctx_cap, "tree commit exceeds ctx_cap");
+        self.ctx.bind()?;
+        self.ensure_tree_scratch()?;
+        let e = self.full_cfg.n_embd as usize;
+        let hc = self.full_cfg.hc_mult as usize;
+        let hc_dim = self.full_cfg.hc_dim() as usize;
+        let idx_hd = self.full_cfg.idx_head_dim as usize;
+        let eps = self.full_cfg.rms_eps;
+        let fp16_flag = if self.gdn_fp16 { 0x20000 } else { 0 };
+        let mut path_i32 = [0i32; 16];
+        for (r, &n) in path.iter().enumerate() {
+            path_i32[r] = n as i32;
+        }
+        {
+            let tr = self.tree_replay.as_ref().unwrap();
+            tr.path.write(0, bytemuck::cast_slice(&path_i32))?;
+        }
+        let frame = [pos0 as u32, self.live_slot as u32, self.n_state_slots as u32, 0u32, 0u32, 0u32, 0u32, 0u32];
+        self.scratch.h_frame.as_mut_slice()[..32].copy_from_slice(bytemuck::cast_slice(&frame));
+        unsafe {
+            self.scratch.d_frame.write_from_ptr_async(0, self.scratch.h_frame.as_ptr(), 32, &self.stream)?;
+        }
+        let need_compact = k > 1 && path.iter().enumerate().any(|(r, &n)| r != n);
+        let n_qsa = self.num_qsa_layers() as i32;
+        if need_compact {
+            let tr = self.tree_replay.as_ref().unwrap();
+            let mut qa = Q4QsaArgs {
+                kv_cache: self.d_kv_cache.ptr(),
+                frame: self.scratch.d_frame.ptr(),
+                m: k as i32,
+                layer: n_qsa,
+                ctx: self.ctx_cap as i32,
+                n_kv: self.full_cfg.head_count_kv as i32,
+                split_k_and_flags: if self.kv_q8 { 0x10000 } else { 0 },
+                row_slot: tr.path.ptr(),
+                ..Default::default()
+            };
+            unsafe {
+                self.kernels.launch("q4_qsa_commit_tree_kv", &LaunchConfig::new([n_qsa as u32, 1, 1], [256, 1, 1], &self.stream), &mut qa)?;
+            }
+        }
+        // Indexer repair: re-store the kept nodes' raw keys at `pos0 + r` and rebuild completed pool blocks.
+        if n_qsa > 0 && need_compact {
+            let tr = self.tree_replay.as_ref().unwrap();
+            let row = idx_hd * 4;
+            for qi in 0..n_qsa as usize {
+                for (r, &node) in path.iter().enumerate() {
+                    copy_dtod_async(self.scratch.d_idx_k.ptr() + (r * row) as u64, tr.idx_k.ptr() + ((qi * 16 + node) * row) as u64, row, &self.stream)?;
+                }
+                let mut qa = Q4QsaArgs {
+                    idx_k_in: self.scratch.d_idx_k.ptr(),
+                    idx_raw: self.d_idx_raw.ptr(),
+                    idx_pool: self.d_idx_pool.ptr(),
+                    frame: self.scratch.d_frame.ptr(),
+                    m: k as i32,
+                    layer: qi as i32,
+                    ctx: self.ctx_cap as i32,
+                    split_k_and_flags: 0x20000,
+                    ..Default::default()
+                };
+                unsafe {
+                    self.kernels.launch("q4_qsa_idx_prep", &LaunchConfig::new([(self.full_cfg.idx_n_head + 1) as u32, 1, 1], [128, 1, 1], &self.stream), &mut qa)?;
+                }
+            }
+        }
+        // GDN + conv + PLE replay along the path, in place in the live ring bank.
+        let tr = self.tree_replay.as_ref().unwrap();
+        for blk in &self.weights.blocks {
+            if let Some(ple_w) = &blk.ple {
+                let row = hc_dim * 4;
+                for (r, &node) in path.iter().enumerate() {
+                    copy_dtod_async(self.scratch.d_ple_normed.ptr() + (r * row) as u64, tr.ple_norm.ptr() + (node * row) as u64, row, &self.stream)?;
+                }
+                let mut pa = Q4QscPleArgs {
+                    ple_key: 0,
+                    ple_val: 0,
+                    res_hc: 0,
+                    norms_cat: ple_w.norms_cat.ptr(),
+                    conv_w: ple_w.conv_w.ptr(),
+                    conv_state: self.d_ple_conv.ptr(),
+                    gated: 0,
+                    normed: self.scratch.d_ple_normed.ptr(),
+                    frame: self.scratch.d_frame.ptr(),
+                    m: k as i32,
+                    n_embd: e as i32,
+                    hc: hc as i32,
+                    fmt_and_flags: 0,
+                    eps,
+                    ..Default::default()
+                };
+                unsafe {
+                    self.kernels.launch("q4_qsc_ple_conv_add", &LaunchConfig::new([(hc_dim as u32).div_ceil(256), 1, 1], [256, 1, 1], &self.stream), &mut pa)?;
+                }
+            }
+            if let DevMixer::Gdn { gdn_idx, conv_w, ssm_dt, ssm_a, ssm_norm, .. } = &blk.mixer {
+                let gi = *gdn_idx as usize;
+                let nk = self.local_cfg.n_group as i32;
+                let nv = self.local_cfg.dt_rank as i32;
+                let ds = self.local_cfg.d_state as i32;
+                let qkvz_src = tr.qkvz.ptr() + (gi * 16 * tr.qkvz_row_bytes) as u64;
+                let ba_src = tr.ba.ptr() + (gi * 16 * tr.ba_row_bytes) as u64;
+                let mut gath = Q4GdnArgs {
+                    qkvz: qkvz_src,
+                    qkv_silu: self.scratch.d_qkvz.ptr(),
+                    ba: ba_src,
+                    gb: self.scratch.d_ba.ptr(),
+                    m: k as i32,
+                    gdn_idx: 16,
+                    n_v_heads: nv,
+                    d_state: (tr.qkvz_row_bytes / 4) as i32,
+                    row_slot: tr.path.ptr(),
+                    ..Default::default()
+                };
+                unsafe {
+                    self.kernels.launch("q4_gdn_gather_replay_path", &LaunchConfig::new([k as u32, 1, 1], [256, 1, 1], &self.stream), &mut gath)?;
+                }
+                let mut ga = Q4GdnArgs {
+                    qkvz: self.scratch.d_qkvz.ptr(),
+                    ba: self.scratch.d_ba.ptr(),
+                    conv_w: conv_w.ptr(),
+                    conv_state: self.d_gdn_conv.ptr(),
+                    ssm_dt: ssm_dt.ptr(),
+                    ssm_a: ssm_a.ptr(),
+                    ssm_norm: ssm_norm.ptr(),
+                    qkv_silu: self.scratch.d_qkv_silu.ptr(),
+                    gb: self.scratch.d_gb.ptr(),
+                    gdn_state: self.d_gdn_state.ptr(),
+                    delta_out: self.scratch.d_delta_out.ptr(),
+                    out_bf16: self.scratch.d_attn_bf16.ptr(),
+                    out_q8: self.scratch.d_attn_q8.ptr(),
+                    out_ds: self.scratch.d_attn_ds.ptr(),
+                    frame: self.scratch.d_frame.ptr(),
+                    m: k as i32,
+                    gdn_idx: *gdn_idx as i32,
+                    n_gdn: self.n_gdn_local as i32,
+                    n_k_heads: nk,
+                    n_v_heads: nv,
+                    d_state: ds | fp16_flag,
+                    flags: 1,
+                    eps,
+                    ..Default::default()
+                };
+                unsafe {
+                    self.kernels.launch("q4_gdn_prep_m4", &LaunchConfig::new([(2 * nk + nv + 1) as u32, 1, 1], [128, 1, 1], &self.stream), &mut ga)?;
+                    self.kernels.launch("q4_gdn_state_step_256", &LaunchConfig::new([nv as u32, 16, 1], [128, 1, 1], &self.stream), &mut ga)?;
+                }
+            }
+        }
+        // DFlash taps / shortlist for the accepted tokens (drafter present).
+        if let Some(df) = &mut self.dflash {
+            if let Some(d) = &mut df.dflash {
+                let w_out = df.dflash_w_out.as_ref().or_else(|| self.weights.head.as_ref().map(|h| &h.w_output));
+                if let Some(w) = w_out {
+                    d.ensure_shortlist_tokens_async(&self.kernels, &self.stream, w, accepted_toks)?;
+                }
+                if need_compact {
+                    for (r, &node) in path.iter().enumerate() {
+                        d.commit_taps_async(&self.kernels, &self.stream, pos0 + r, node, 1)?;
+                    }
+                } else {
+                    d.commit_taps_async(&self.kernels, &self.stream, pos0, 0, k)?;
+                }
+            }
+        }
+        self.record_kv_written(pos0, &accepted_toks[..k], false);
+        for (j, &t) in accepted_toks[..k].iter().enumerate() {
+            let p = pos0 + j;
+            if self.tok_hist.len() <= p {
+                self.tok_hist.resize(p + 1, 0);
+            }
+            self.tok_hist[p] = t;
+        }
+        self.suffix.push_tokens(&accepted_toks[..k]);
+        self.stream.synchronize()?;
+        self.stage_dma_pending = false;
+        Ok(())
+    }
+
+    /// Whether a tree round may run at `pos0` with `rows` nodes: single-slot TP=1/PP=1, plain RoPE,
+    /// `d_state == 128`, `gqa_rep <= 16`, and the dense attention range (`pos0 + max_depth <= top_blk * 4`).
+    pub fn tree_round_allowed(&self, pos0: usize, max_depth: usize, burst_round: bool) -> bool {
+        let top_blk = (self.full_cfg.idx_top_k / self.full_cfg.idx_kpool) as usize;
+        self.tp_ep.is_none()
+            && self.pp.pp_stages <= 1
+            && self.mrope_delta == 0
+            && self.local_cfg.d_state == 128
+            && self.local_cfg.dt_rank <= 128
+            && (self.local_cfg.head_count / self.local_cfg.head_count_kv.max(1)) <= 16
+            && !burst_round
+            && pos0 + max_depth <= top_blk * 4
+    }
+
+    /// Per-node full logits of the last tree verify (plain head path; tests).
+    #[doc(hidden)]
+    pub fn tree_logits(&self, m: usize) -> Result<Vec<Vec<f32>>> {
+        let v = self.weights.local_vocab;
+        let mut buf = vec![0f32; m * v];
+        self.scratch.d_logits.read(0, bytemuck::cast_slice_mut(&mut buf))?;
+        Ok((0..m).map(|r| buf[r * v..(r + 1) * v].to_vec()).collect())
+    }
+
+    /// Read-only greedy verification of a draft tree: returns the target's greedy argmax for every node
+    /// (exact per-ancestor GDN + conv1d + RoPE + KV masks; dense-range attention). Never touches live
+    /// state; the frame is fully re-staged, so later chain/plain steps are unaffected.
+    pub fn verify_dflash_tree(&mut self, tree: &TreeFrame, pos0: usize) -> Result<Vec<u32>> {
+        let m = tree.len();
+        ensure!((2..=16).contains(&m), "verify_dflash_tree m={m} out of 2..=16");
+        ensure!(pos0 + m <= self.ctx_cap, "verify_dflash_tree exceeds ctx_cap");
+        ensure!(self.tree_round_allowed(pos0, tree.max_depth(), false), "tree verify outside the dense range or on a TP/PP/multimodal path");
+        for i in 0..m {
+            ensure!(tree.parent[i] < i as i32, "tree node {i} must follow its parent (DFS order)");
+            ensure!(tree.anc_mask[i] & (1 << i) != 0, "tree node {i} must attend itself");
+        }
+        self.ctx.bind()?;
+        self.ensure_tree_scratch()?;
+        self.stage_trunk_inputs_tree(tree, pos0)?;
+        let cap_taps = self.has_dflash();
+        let use_graph = self.dflash.is_some()
+            && !env_flag("QWEN4_NO_GRAPH")
+            && self.moe_stream.is_none()
+            && self.pp.pp_stages == 1;
+        if use_graph {
+            let bit = 1u32 << m;
+            let warmed = (self.dflash.as_ref().unwrap().verify_tree_warmed_mask & bit) != 0;
+            if let Some(ge) = self.dflash.as_ref().unwrap().verify_tree_graphs.get(&m) {
+                ge.launch(&self.stream)?;
+            } else if !warmed {
+                self.launch_trunk_body_dflash(m, m, false, false, false, cap_taps, true, Some(tree))?;
+                self.dflash.as_mut().unwrap().verify_tree_warmed_mask |= bit;
+            } else if let Some(ge) = try_capture_graph(&self.stream, || {
+                self.launch_trunk_body_dflash(m, m, false, false, false, cap_taps, true, Some(tree))
+            })? {
+                self.dflash.as_mut().unwrap().verify_tree_graphs.insert(m, ge);
+            }
+        } else {
+            self.launch_trunk_body_dflash(m, m, false, false, false, cap_taps, true, Some(tree))?;
+        }
+        self.stream.synchronize()?;
+        self.stage_dma_pending = false;
+        self.mtp_dma_pending = false;
+        // Same buffer choice as `launch_output_head` (which never redirects without a drafter).
+        let use_df_head = self.dflash.is_some() && (m > self.ext_m.max(4) || (m > 1 && self.batch_m <= 1));
+        let mut out_i32 = vec![0i32; m];
+        if let Some(df) = self.dflash.as_ref().filter(|_| use_df_head) {
             df.d_argmax.read(0, bytemuck::cast_slice_mut(&mut out_i32))?;
         } else {
             self.scratch.d_argmax.read(0, bytemuck::cast_slice_mut(&mut out_i32))?;
@@ -11876,6 +12471,93 @@ impl Qwen4Cuda {
             let mut suf_bypass = false;
             let mut suf_wide = false;
             let use_pred_burst = burst_ok && self.suffix.has_prediction_seed && burst_cooldown == 0 && block_len >= 4;
+            // Best-first tree round: greedy, TP=1, no BurstEdit round, drafter returns >= 2 nodes, dense range.
+            let block_size = self.dflash.as_ref().and_then(|d| d.dflash.as_ref().map(|x| x.cfg.block_size)).unwrap_or(8);
+            let req_tree_nodes = crate::draft_tree::tree_max_nodes().min(rem_ctx).min(rem_gen + 1);
+            if row_sample.is_none()
+                && draft_sync.is_none()
+                && !use_pred_burst
+                && req_tree_nodes >= 2
+                && crate::draft_tree::tree_enabled()
+                && self.tree_round_allowed(pos, block_size.saturating_sub(1), false)
+            {
+                let td = std::time::Instant::now();
+                let e_embd = self.full_cfg.n_embd as u64;
+                let anc_ptr = self.weights.embed_w.ptr() + (next_tok as u64) * e_embd * 2;
+                let head_wo = &self.weights.head.as_ref().context("missing head")?.w_output;
+                let df_state = self.dflash.as_mut().unwrap();
+                let w_out = df_state.dflash_w_out.as_ref().unwrap_or(head_wo);
+                let (prop, parents) = df_state.dflash.as_mut().unwrap().propose_block_tree(
+                    &self.kernels, &self.stream, None, w_out, next_tok, Some((anc_ptr, true)), pos, req_tree_nodes,
+                )?;
+                stats.draft_secs += td.elapsed().as_secs_f64();
+                let tree = parents.filter(|p| !prop.tokens.is_empty() && p[1] != u32::MAX).map(|p| {
+                    let d = crate::draft_tree::build_q35_tree_from_selector_parents(next_tok, &prop.tokens, &p, req_tree_nodes);
+                    TreeFrame::from_draft_tree(&d)
+                });
+                if let Some(tree) = tree.filter(|t| t.len() >= 2) {
+                    let tv = std::time::Instant::now();
+                    let is_linear = tree.save_mask == 0;
+                    let preds = if is_linear {
+                        self.verify_dflash(&tree.tokens, pos)?
+                    } else {
+                        self.verify_dflash_tree(&tree, pos)?
+                    };
+                    let (path, acc) = accept_tree_path(&tree, &preds);
+                    let n_acc = path.len() - 1;
+                    let bonus = acc[path.len()];
+                    let mut stopped_at: Option<usize> = None;
+                    for (j, &dt) in acc[1..1 + n_acc].iter().enumerate() {
+                        emitted += 1;
+                        if !sink(dt) || emitted >= max_new {
+                            stopped_at = Some(j + 1);
+                            break;
+                        }
+                    }
+                    let eff_keep = stopped_at.unwrap_or(path.len());
+                    if is_linear {
+                        if eff_keep == tree.len() {
+                            self.live_slot = (self.live_slot + 1) % self.n_state_slots;
+                        } else {
+                            self.replay_state_accepted(pos, eff_keep)?;
+                        }
+                        if let Some(df) = &mut self.dflash {
+                            if let Some(ref mut d) = df.dflash {
+                                let wo = df.dflash_w_out.as_ref().or_else(|| self.weights.head.as_ref().map(|h| &h.w_output));
+                                if let Some(w) = wo {
+                                    d.ensure_shortlist_tokens_async(&self.kernels, &self.stream, w, &acc[..eff_keep])?;
+                                }
+                                d.commit_taps_async(&self.kernels, &self.stream, pos, 0, eff_keep)?;
+                            }
+                        }
+                        self.record_kv_written(pos, &acc[..eff_keep], false);
+                        for (j, &t) in acc[..eff_keep].iter().enumerate() {
+                            let p = pos + j;
+                            if self.tok_hist.len() <= p {
+                                self.tok_hist.resize(p + 1, 0);
+                            }
+                            self.tok_hist[p] = t;
+                        }
+                        self.suffix.push_tokens(&acc[..eff_keep]);
+                    } else {
+                        self.commit_dflash_tree_path(pos, &path[..eff_keep], &acc[..=eff_keep])?;
+                    }
+                    stats.verify_secs += tv.elapsed().as_secs_f64();
+                    stats.rounds += 1;
+                    stats.drafted += tree.len() - 1;
+                    stats.accepted += eff_keep - 1;
+                    pos += eff_keep;
+                    if stopped_at.is_some() || emitted >= max_new {
+                        break;
+                    }
+                    emitted += 1;
+                    next_tok = bonus;
+                    if !sink(bonus) {
+                        break;
+                    }
+                    continue;
+                }
+            }
             let (batch, d_use) = if use_pred_burst {
                 let mut suf_out = [0u32; 15];
                 let want_wide = wide_cap == 16;

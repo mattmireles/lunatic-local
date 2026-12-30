@@ -138,6 +138,10 @@ Measured on the 640×488 `llama.cpp/tools/mtmd/test-1.jpeg` (NYT "MEN WALK ON MO
 | `/v1/decisions` (`input_image`) | `is_newspaper 0.9999`, `nytimes 0.9996` |
 | Prefix reuse (same image again) | chat `cached_tokens 463/464`, decisions `454/455`; warm image request first token `1.46 s` (was `3.56 s`) |
 
+- Multi-window images: the FP32-oracle parity test also runs a 12-window case (`pos 2×3`, partial
+  windows; `cos 0.999968`) and the real 50-layer model answers upscaled copies of the NYT front page
+  exactly — `784×560` (4 windows, 561 image tokens) and `1120×840` (6 windows, 1200 image tokens),
+  cold first token `8.9` / `17.4 s` incl. the lazy projector load and prefill.
 - **ViT is re-encoded on every image request** (`mm_rows` / `generate_stream_mm` take fresh
   embeddings): ~**1.3 s** per 640×488 image on the Arc after the XMX attention change (was ~3.5 s;
   GEMMs now dominate — `up_mm` 19 ms/layer at 1200 tokens); expect ~5.8 s for the first image
@@ -149,5 +153,30 @@ Measured on the 640×488 `llama.cpp/tools/mtmd/test-1.jpeg` (NYT "MEN WALK ON MO
   attached (the default) `reusable_prefix_len_with_draft` returns 0 unless the prefix equals
   `df_prefix_len`, so repeated image prompts get no reuse — the engine's documented DFlash rule.
 - Text on the same server: prefill ~90–140 tok/s, decode ~155 ms/tok ≈ 6.4 tok/s plain.
-- Trunk quants with Vulkan Rust support on Intel Arc are still the K-quants `Q2_K`..`Q6_K`
-  (`Q8_0`/`IQ4_XS` need RDNA int8 WMMA); the INT4-Q4_K file is the right one here.
+- Trunk quants on Intel Arc: K-quants `Q2_K`..`Q6_K` (dp4a prefill) **and `Q8_0` / `IQ4_XS`** via
+  the XMX int8 coopmat GEMM (`gemm_kq_xmx.comp`, `8×16×32 S8×S8→S32`; kernel parity vs the quantized
+  CPU reference: `max_rel` `7e-6` Q8_0, `1.3e-3` IQ4_XS). Verified end to end with
+  `AtomicChat/Muse-Glimmer-1.5-30B-GGUF:Muse-Glimmer-1.5-30B-IQ4_XS.gguf` (`14.17 GiB` weights,
+  `--ctx 4096`, `--no-draft`): loads and answers coherently ("the fox", "Paris … Rome"), 624-token
+  prefill **`98 tok/s`** (`first_ms 6.39 s`) and `6.6 tok/s` decode — parity with `INT4-Q4_K`
+  (`100 tok/s` / `6.5 tok/s`, K-quant dp4a). Caveats: `unsloth`'s **`UD-IQ4_XS` is refused** (its
+  dynamic mix has `IQ3_S` tensors; `GlimmerGpu` takes `Q2_K..Q6_K`, `Q8_0` or `IQ4_XS` only), and
+  `Q8_0` (`27.6 GiB` weights) does not fit this laptop's `23.16 GiB` heap.
+- XMX int8 `gemm_kq_xmx` (Q8_0) vs the F16 XMX `qwen4_mm` GEMM at Glimmer / ViT shapes
+  (`cargo test -p kernels --test gemm_kq_q8 gemm_kq_xmx_q8_vs_f16_bench -- --ignored --nocapture`,
+  20 iterations/shape, Arc B390, 3 runs — iGPU noise is ±15 %):
+
+| rows × K × tokens | Q8_0 int8 XMX | F16 XMX | ratio (3 runs) |
+|---|---:|---:|---:|
+| 6144 × 1536 × 512 | 4.9 ms (1.9 TFLOP/s) | 5.4 ms (1.8) | 1.03–1.15× |
+| 6144 × 1536 × 2048 | 16.2 ms (2.4) | 18.8 ms (2.0) | **1.13–1.16×** |
+| 1536 × 6144 × 512 | 1.5–1.7 ms (~5.9) | 1.5–1.8 ms (~5.3) | 0.90–1.29× (noise) |
+| 8960 × 1536 × 512 | 6.0 ms (2.3) | 5.5–7.1 ms (~2.5) | 0.92–1.20× (noise) |
+
+  So the int8 kernel is **parity to ~1.16× over F16**, shape-dependent and noisy — it is not a
+  uniform win; the reliable edge is at the larger token count (2048). For the ViT W8A8 path it is
+  slower than Q8_0 weights + F16 activations on the real `mmproj` (1120×840 warm encode 4.04 s vs
+  3.43 s), so W8A8 stays RDNA-only.
+- ViT W8A8 (`LUNATIC_VISION_Q8=8`, int8 activations) stays **RDNA-only**: on Intel XMX it measured
+  *slower* than Q8_0-weights/F16-activations for the real mmproj (1120×840 warm encode `4.04 s` vs
+  `3.43 s`), so Intel keeps W8A16.

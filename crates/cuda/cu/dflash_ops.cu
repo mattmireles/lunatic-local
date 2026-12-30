@@ -720,6 +720,7 @@ __device__ __forceinline__ void df_select(const AsrOpArgs& a) {
     __shared__ uint32_t depth[16];
     __shared__ float path_score[16], cutoff[16];
     __shared__ int best_col[16];
+    __shared__ bool invalid;
     __shared__ float warp_val[8];
     __shared__ int warp_idx[8];
     float frontier = -INFINITY;
@@ -727,6 +728,9 @@ __device__ __forceinline__ void df_select(const AsrOpArgs& a) {
     uint32_t tid = threadIdx.x, wid = tid >> 5, lane = tid & 31;
     bool has_calib = (a.a1 & 0x80000000u) != 0u;
     uint32_t steps = a.a1 & 0xffffu;
+    // Tree walks: bits 16..23 = max_depth (0 = uncapped); nodes at that depth are never expanded
+    // (their `h_proj`/`top_i` row is the unwritten last chain row on `block_size`-deep drafters).
+    uint32_t max_depth = (a.a1 >> 16) & 0xffu;
     uint32_t K = a.a2 & 0xffffu;
     uint32_t rank = a.a3 & 0xffffu;
     float beta0 = has_calib ? __half2float(__ushort_as_half((uint16_t)(a.a2 >> 16))) : 1.0f;
@@ -745,62 +749,71 @@ __device__ __forceinline__ void df_select(const AsrOpArgs& a) {
         uint32_t anchor = (ra_ptr != 0ULL) ? ((const uint32_t*)ra_ptr)[0] : a.a0;
         s_pred_tok = (int32_t)anchor;
         out_toks[0] = (int32_t)anchor;
-        if (Tree) { depth[0] = 0; path_score[0] = 0.f; }
+        if (Tree) { depth[0] = 0; path_score[0] = 0.f; invalid = false; }
     }
     __syncthreads();
 
     for (uint32_t node = 0u; node < steps; ++node) {
         uint32_t s = Tree ? depth[node] : node;
         int32_t pred = s_pred_tok;
-        if (tid < rank) {
-            float pv = lf_bf(__ldg(pred_book + (int64_t)pred * rank + tid));
-            float hv = h_proj[(int64_t)s * rank + tid];
-            s_pred_h[tid] = pv * hv;
+        if (Tree && invalid) {
+            // Frontier exhausted earlier: every remaining node is invalid (parent = 0xFFFFFFFF).
+            if (tid == 0u) { ((uint32_t*)a.b6)[node] = 0xFFFFFFFFu; depth[1u + node] = 0u; }
+            __syncthreads();
+            continue;
         }
-        __syncthreads();
+        bool capped = Tree && max_depth != 0u && s >= max_depth;
+        if (!capped) {
+            if (tid < rank) {
+                float pv = lf_bf(__ldg(pred_book + (int64_t)pred * rank + tid));
+                float hv = h_proj[(int64_t)s * rank + tid];
+                s_pred_h[tid] = pv * hv;
+            }
+            __syncthreads();
 
-        for (uint32_t pass = 0u; pass < 2u; ++pass) {
-            uint32_t k = wid + pass * 8u;
-            if (k < K) {
-                int32_t cand = top_i[(int64_t)s * K + k];
-                const uint4* sb = (const uint4*)(succ_book + (int64_t)cand * rank);
-                uint4 su = __ldg(sb + lane); // 32 lanes * 8 = 256!
-                const bf16_t* sbp = (const bf16_t*)&su;
-                float dot = 0.f;
-                uint32_t r0 = lane * 8u;
+            for (uint32_t pass = 0u; pass < 2u; ++pass) {
+                uint32_t k = wid + pass * 8u;
+                if (k < K) {
+                    int32_t cand = top_i[(int64_t)s * K + k];
+                    const uint4* sb = (const uint4*)(succ_book + (int64_t)cand * rank);
+                    uint4 su = __ldg(sb + lane); // 32 lanes * 8 = 256!
+                    const bf16_t* sbp = (const bf16_t*)&su;
+                    float dot = 0.f;
+                    uint32_t r0 = lane * 8u;
 #pragma unroll
-                for (int j = 0; j < 8; ++j) dot = fmaf(s_pred_h[r0 + j], lf_bf(sbp[j]), dot);
-                dot = lf_warp_sum(dot);
-                if (lane == 0u) {
-                    float beta = (s == 0u) ? beta0 : beta_deep;
-                    s_scores[k] = top_v[(int64_t)s * K + k] + beta * dot;
+                    for (int j = 0; j < 8; ++j) dot = fmaf(s_pred_h[r0 + j], lf_bf(sbp[j]), dot);
+                    dot = lf_warp_sum(dot);
+                    if (lane == 0u) {
+                        float beta = (s == 0u) ? beta0 : beta_deep;
+                        s_scores[k] = top_v[(int64_t)s * K + k] + beta * dot;
+                    }
                 }
             }
-        }
-        __syncthreads();
+            __syncthreads();
 
-        if (tid == 0u) {
-            float bs = -FLT_MAX;
-            uint32_t bk = 0u;
-            for (uint32_t k = 0u; k < K; ++k) {
-                if (s_scores[k] > bs) { bs = s_scores[k]; bk = k; }
-            }
-            if (Tree) {
-                best_col[node] = bk;
-                float mass = 0.f;
-                // Flatten the selector scores for ranking draft paths only.
-                // Target verification is still greedy over the full vocabulary.
-                for (uint32_t k = 0; k < K; ++k) mass += __expf((s_scores[k] - bs) * a.f0);
-                cutoff[node] = path_score[node] - __logf(mass) + log_gamma;
-            } else if (out_p1) {
-                float mass = 0.f;
-                for (uint32_t k = 0u; k < K; ++k) mass += __expf(s_scores[k] - bs);
-                out_p1[s] = (mass > 0.f) ? (1.f / mass) : 0.f;
-            }
-            if (!Tree) {
-                int32_t chosen = top_i[(int64_t)s * K + bk];
-                s_pred_tok = chosen;
-                out_toks[1u + s] = chosen;
+            if (tid == 0u) {
+                float bs = -FLT_MAX;
+                uint32_t bk = 0u;
+                for (uint32_t k = 0u; k < K; ++k) {
+                    if (s_scores[k] > bs) { bs = s_scores[k]; bk = k; }
+                }
+                if (Tree) {
+                    best_col[node] = bk;
+                    float mass = 0.f;
+                    // Flatten the selector scores for ranking draft paths only.
+                    // Target verification is still greedy over the full vocabulary.
+                    for (uint32_t k = 0; k < K; ++k) mass += __expf((s_scores[k] - bs) * a.f0);
+                    cutoff[node] = path_score[node] - __logf(mass) + log_gamma;
+                } else if (out_p1) {
+                    float mass = 0.f;
+                    for (uint32_t k = 0u; k < K; ++k) mass += __expf(s_scores[k] - bs);
+                    out_p1[s] = (mass > 0.f) ? (1.f / mass) : 0.f;
+                }
+                if (!Tree) {
+                    int32_t chosen = top_i[(int64_t)s * K + bk];
+                    s_pred_tok = chosen;
+                    out_toks[1u + s] = chosen;
+                }
             }
         }
         __syncthreads();
@@ -810,9 +823,13 @@ __device__ __forceinline__ void df_select(const AsrOpArgs& a) {
             // logits for every parent at a given depth, not physical row.
             uint32_t k = tid & 15u;
             if ((tid >> 4) == node && k < K) {
-                int bk = best_col[node];
-                frontier = cutoff[node] + (s_scores[k] - s_scores[bk]) * a.f0;
-                if (!isfinite(frontier)) frontier = -FLT_MAX;
+                if (capped) {
+                    frontier = -INFINITY;
+                } else {
+                    int bk = best_col[node];
+                    frontier = cutoff[node] + (s_scores[k] - s_scores[bk]) * a.f0;
+                    if (!isfinite(frontier)) frontier = -FLT_MAX;
+                }
             }
             float value = frontier;
             int win = tid;
@@ -829,13 +846,22 @@ __device__ __forceinline__ void df_select(const AsrOpArgs& a) {
             for (int i = 1; i < 8; ++i) if (warp_val[i] > warp_val[w]) w = i;
             int edge = warp_idx[w];
             if (tid == edge) {
-                int parent = edge >> 4;
-                uint32_t d = depth[parent];
-                s_pred_tok = top_i[d * K + k];
-                out_toks[1 + node] = s_pred_tok;
-                ((uint32_t*)a.b6)[node] = parent;
-                depth[1 + node] = d + 1;
-                path_score[1 + node] = frontier;
+                if (!(warp_val[w] > -FLT_MAX)) {
+                    // Frontier exhausted (every pending edge is -inf/-FLT_MAX): no valid node left to add.
+                    invalid = true;
+                    ((uint32_t*)a.b6)[node] = 0xFFFFFFFFu;
+                    out_toks[1 + node] = 0;
+                    depth[1 + node] = 0u;
+                    path_score[1 + node] = -FLT_MAX;
+                } else {
+                    int parent = edge >> 4;
+                    uint32_t d = depth[parent];
+                    s_pred_tok = top_i[d * K + k];
+                    out_toks[1 + node] = s_pred_tok;
+                    ((uint32_t*)a.b6)[node] = parent;
+                    depth[1 + node] = d + 1;
+                    path_score[1 + node] = frontier;
+                }
                 frontier = -INFINITY;
             }
             __syncthreads();

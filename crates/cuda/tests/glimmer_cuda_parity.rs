@@ -120,147 +120,9 @@ fn write_glimmer_dflash2_gguf(
     target_layers: &[u32],
     canon: Canonical,
 ) -> Result<()> {
-    const ALIGN: u64 = 32;
-    let rank = 256u32;
-    let group_sz = 16u32;
-    let kern = 2u32;
-    let dyn_dim = 2 * kern * (n_embd / group_sz);
-    let mask_id = vocab - 1;
-
-    let mut kv = Vec::new();
-    let mut n_kv_entries = 0u64;
-    put_kv_u32(&mut kv, "general.alignment", ALIGN as u32);
-    n_kv_entries += 1;
-    put_kv_str(&mut kv, "general.architecture", "dflash");
-    n_kv_entries += 1;
-    put_kv_u32(&mut kv, "dflash.block_count", n_layer);
-    n_kv_entries += 1;
-    put_kv_u32(&mut kv, "dflash.context_length", 8192);
-    n_kv_entries += 1;
-    put_kv_u32(&mut kv, "dflash.embedding_length", n_embd);
-    n_kv_entries += 1;
-    put_kv_u32(&mut kv, "dflash.feed_forward_length", n_ff);
-    n_kv_entries += 1;
-    put_kv_u32(&mut kv, "dflash.attention.head_count", n_head);
-    n_kv_entries += 1;
-    put_kv_u32(&mut kv, "dflash.attention.head_count_kv", n_kv);
-    n_kv_entries += 1;
-    put_kv_u32(&mut kv, "dflash.attention.key_length", head_dim);
-    n_kv_entries += 1;
-    put_kv_u32(&mut kv, "dflash.attention.value_length", head_dim);
-    n_kv_entries += 1;
-    put_kv_bool(&mut kv, "dflash.attention.causal", false);
-    n_kv_entries += 1;
-    put_kv_f32(&mut kv, "dflash.rope.freq_base", 500_000.0);
-    n_kv_entries += 1;
-    put_kv_f32(&mut kv, "dflash.attention.layer_norm_rms_epsilon", 1e-5);
-    n_kv_entries += 1;
-    put_kv_u32(&mut kv, "dflash.block_size", 16);
-    n_kv_entries += 1;
-    put_kv_u32(&mut kv, "dflash.conv_kernel_size", kern);
-    n_kv_entries += 1;
-    put_kv_u32(&mut kv, "dflash.conv_group_size", group_sz);
-    n_kv_entries += 1;
-    put_kv_u32(&mut kv, "dflash.selector_rank", rank);
-    n_kv_entries += 1;
-    put_kv_u32(&mut kv, "dflash.selector_top_k", 16);
-    n_kv_entries += 1;
-    put_kv_u32(&mut kv, "dflash.attention.sliding_window", n_swa);
-    n_kv_entries += 1;
-    put_kv_u32_arr(&mut kv, "dflash.target_layers", target_layers);
-    n_kv_entries += 1;
-    put_kv_u32(&mut kv, "tokenizer.ggml.mask_token_id", mask_id);
-    n_kv_entries += 1;
-
-    let mut tensors: Vec<(String, Vec<u64>, u32, Vec<u8>)> = Vec::new();
-    let push_q = |tensors: &mut Vec<(String, Vec<u64>, u32, Vec<u8>)>,
-                  name: &str,
-                  cols: u32,
-                  rows: u32,
-                  c: Canonical,
-                  scale: Option<f32>,
-                  seed: u64| {
-        let be = c.block_elems() as usize;
-        let nb = (cols as usize / be) * rows as usize;
-        tensors.push((
-            format!("{name}.weight"),
-            vec![cols as u64, rows as u64],
-            ggml_type_id(c),
-            realistic_quant_blocks(c, nb, seed),
-        ));
-        if let Some(sc) = scale {
-            tensors.push((format!("{name}.scale"), vec![1], 0, sc.to_le_bytes().to_vec()));
-        }
-    };
-
-    tensors.push(("selector_hidden.weight".into(), vec![n_embd as u64, rank as u64], 30, bf16_bytes((n_embd * rank) as usize, 701, 0.05)));
-    tensors.push(("selector_predecessor.weight".into(), vec![rank as u64, vocab as u64], 30, bf16_bytes((rank * vocab) as usize, 702, 0.05)));
-    tensors.push(("selector_successor.weight".into(), vec![rank as u64, vocab as u64], 30, bf16_bytes((rank * vocab) as usize, 703, 0.05)));
-    let fc_sc = if canon == Canonical::Nvfp4 { Some(1.2e-4) } else { None };
-    push_q(&mut tensors, "fc", n_embd * target_layers.len() as u32, n_embd, canon, fc_sc, 704);
-    tensors.push(("enc.output_norm.weight".into(), vec![n_embd as u64], 0, f32_bytes(n_embd as usize, 705, 1.0, 0.1)));
-    tensors.push(("output_norm.weight".into(), vec![n_embd as u64], 0, f32_bytes(n_embd as usize, 706, 1.0, 0.1)));
-
-    let q_dim = n_head * head_dim;
-    let kv_dim = n_kv * head_dim;
-    for l in 0..n_layer {
-        let p = format!("blk.{l}");
-        let sl = (l as u64 + 1) * 5000;
-        let asc = if canon == Canonical::Nvfp4 { Some(1.7e-4) } else { None };
-        let fsc = if canon == Canonical::Nvfp4 { Some(2.0e-4) } else { None };
-        tensors.push((format!("{p}.attn_norm.weight"), vec![n_embd as u64], 0, f32_bytes(n_embd as usize, sl + 1, 1.0, 0.1)));
-        tensors.push((format!("{p}.ffn_norm.weight"), vec![n_embd as u64], 0, f32_bytes(n_embd as usize, sl + 2, 1.0, 0.1)));
-        tensors.push((format!("{p}.attn_q_norm.weight"), vec![head_dim as u64], 0, f32_bytes(head_dim as usize, sl + 3, 1.0, 0.1)));
-        tensors.push((format!("{p}.attn_k_norm.weight"), vec![head_dim as u64], 0, f32_bytes(head_dim as usize, sl + 4, 1.0, 0.1)));
-        tensors.push((format!("{p}.attn_conv_base"), vec![n_embd as u64, 2, 2], 0, f32_bytes((n_embd * 4) as usize, sl + 5, 0.25, 0.1)));
-        tensors.push((format!("{p}.attn_conv_proj.weight"), vec![n_embd as u64, dyn_dim as u64], 30, bf16_bytes((n_embd * dyn_dim) as usize, sl + 6, 0.05)));
-        tensors.push((format!("{p}.ffn_conv_base"), vec![n_embd as u64, 2, 2], 0, f32_bytes((n_embd * 4) as usize, sl + 7, 0.25, 0.1)));
-        tensors.push((format!("{p}.ffn_conv_proj.weight"), vec![n_embd as u64, dyn_dim as u64], 30, bf16_bytes((n_embd * dyn_dim) as usize, sl + 8, 0.05)));
-
-        push_q(&mut tensors, &format!("{p}.attn_q"), n_embd, q_dim, canon, asc, sl + 10);
-        push_q(&mut tensors, &format!("{p}.attn_k"), n_embd, kv_dim, canon, asc, sl + 11);
-        push_q(&mut tensors, &format!("{p}.attn_v"), n_embd, kv_dim, canon, asc, sl + 12);
-        push_q(&mut tensors, &format!("{p}.attn_output"), q_dim, n_embd, canon, asc, sl + 13);
-        push_q(&mut tensors, &format!("{p}.ffn_gate"), n_embd, n_ff, canon, fsc, sl + 14);
-        push_q(&mut tensors, &format!("{p}.ffn_up"), n_embd, n_ff, canon, fsc, sl + 15);
-        push_q(&mut tensors, &format!("{p}.ffn_down"), n_ff, n_embd, canon, fsc, sl + 16);
-    }
-
-    let mut offs = Vec::with_capacity(tensors.len());
-    let mut off = 0u64;
-    for (_, _, _, data) in &tensors {
-        offs.push(off);
-        off = (off + data.len() as u64).div_ceil(ALIGN) * ALIGN;
-    }
-
-    let mut buf = Vec::new();
-    buf.extend_from_slice(b"GGUF");
-    buf.extend_from_slice(&3u32.to_le_bytes());
-    buf.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
-    buf.extend_from_slice(&n_kv_entries.to_le_bytes());
-    buf.extend_from_slice(&kv);
-    for ((name, dims, ty, _), o) in tensors.iter().zip(&offs) {
-        put_str(&mut buf, name);
-        buf.extend_from_slice(&(dims.len() as u32).to_le_bytes());
-        for d in dims {
-            buf.extend_from_slice(&d.to_le_bytes());
-        }
-        buf.extend_from_slice(&ty.to_le_bytes());
-        buf.extend_from_slice(&o.to_le_bytes());
-    }
-    while buf.len() as u64 % ALIGN != 0 {
-        buf.push(0);
-    }
-    let data_start = buf.len() as u64;
-    for ((_, _, _, data), o) in tensors.iter().zip(&offs) {
-        while buf.len() as u64 - data_start < *o {
-            buf.push(0);
-        }
-        buf.extend_from_slice(data);
-    }
-    std::fs::write(path, buf)?;
-    Ok(())
+    common::write_toy_dflash2_selector(path, n_layer, n_embd, n_ff, n_head, n_kv, head_dim, n_swa, vocab, target_layers, canon, 16, 16)
 }
+
 
 fn f32_bytes(n: usize, seed: u64, base: f32, amp: f32) -> Vec<u8> {
     let mut out = Vec::with_capacity(n * 4);
@@ -7098,5 +6960,77 @@ fn gl_commit_path_glob_q8_and_paged_match_cpu_oracle() -> Result<()> {
     d_pglob.read(0, bytemuck::cast_slice_mut(&mut hp_glob))?;
     assert_eq!(hp_swa, exp_p_swa, "paged SWA compaction mismatch");
     assert_eq!(hp_glob, exp_p_glob, "paged Q8_0 global KV compaction across page boundary mismatch");
+    Ok(())
+}
+
+fn open_toy_dflash(kernels: &Kernels, ctx: &Context, tmp: &std::path::Path, block_size: u32, top_k: u32) -> Result<(DFlashCuda, QscLinear, Gguf)> {
+    let tgt_p = tmp.join("tgt.gguf");
+    write_glimmer_gguf(&tgt_p, 8, 256, 512, 32, 2, 128, 64, 512, Canonical::Nvfp4, false)?;
+    let df_p = tmp.join("df.gguf");
+    common::write_toy_dflash2_selector(&df_p, 5, 256, 512, 32, 8, 128, 64, 512, &[1, 3, 5, 7, 8], Canonical::Nvfp4, block_size, top_k)?;
+    let tgt_qsc = tmp.join("tgt.qsc");
+    let g_tgt = Gguf::open(&tgt_p)?;
+    sidecar::build(&g_tgt, &tgt_qsc, 4096)?;
+    let sc_tgt = sidecar::Sidecar::open(&tgt_qsc)?;
+    let g_df = Gguf::open(&df_p)?;
+    let df_qsc = tmp.join("df.qsc");
+    sidecar::build(&g_df, &df_qsc, 4096)?;
+    let lm_head = cuda::qsc_cuda::QscLinear::upload_full(ctx, &sc_tgt, "output.weight", None, false)?;
+    let df = DFlashCuda::open_from_path_with_tree(ctx, &df_p, &g_tgt, &sc_tgt, 512, 1024, 64, None)?;
+    let _ = kernels;
+    Ok((df, lm_head, g_tgt))
+}
+
+#[test]
+fn selector_tree_emits_up_to_16_nodes_within_depth_cap() -> Result<()> {
+    if !has_cuda_gpu() {
+        return Ok(());
+    }
+    let tmp = tempfile::tempdir()?;
+    let dev = Device::get(0)?;
+    let ctx = Context::primary(&dev)?;
+    let stream = Stream::new(&ctx, 0)?;
+    let kernels = Kernels::load_auto(&ctx, Sm::from_cc(dev.compute_capability()?))?;
+    let (mut df, lm_head, g_tgt) = open_toy_dflash(&kernels, &ctx, tmp.path(), 8, 16)?;
+    let (prop8, par8) = df.propose_block_tree(&kernels, &stream, Some(&g_tgt), &lm_head, 7, None, 0, 8)?;
+    assert_eq!(prop8.tokens.len() + 1, 8, "requesting 8 tree nodes yields 8 nodes");
+    let _ = par8.expect("selector drafter returns parents");
+    let (prop, parents) = df.propose_block_tree(&kernels, &stream, Some(&g_tgt), &lm_head, 7, None, 0, 16)?;
+    let parents = parents.expect("selector drafter returns parents");
+    let n = prop.tokens.len() + 1;
+    assert!(n == 16, "a block_size-8 selector tree with top_k 16 fills 16 nodes (got {n})");
+    let mut depth = [0u32; 16];
+    let mut max_d = 0u32;
+    for i in 1..n {
+        let p = parents[i] as usize;
+        assert!(p < i, "node {i} parent {p} must precede it (DFS order)");
+        depth[i] = depth[p] + 1;
+        max_d = max_d.max(depth[i]);
+        assert!(depth[i] <= 7, "depth {} exceeds block_size - 1", depth[i]);
+    }
+    assert!(prop.tokens.iter().any(|&t| t != 0), "nodes 8..15 must not be stale zero tokens");
+    assert!(max_d >= 2, "tree should grow past depth 1 (got max_d={max_d})");
+    Ok(())
+}
+
+#[test]
+fn selector_tree_exhaustion_yields_fewer_valid_nodes() -> Result<()> {
+    if !has_cuda_gpu() {
+        return Ok(());
+    }
+    let tmp = tempfile::tempdir()?;
+    let dev = Device::get(0)?;
+    let ctx = Context::primary(&dev)?;
+    let stream = Stream::new(&ctx, 0)?;
+    let kernels = Kernels::load_auto(&ctx, Sm::from_cc(dev.compute_capability()?))?;
+    let (mut df, lm_head, g_tgt) = open_toy_dflash(&kernels, &ctx, tmp.path(), 8, 2)?;
+    let (prop, parents) = df.propose_block_tree(&kernels, &stream, Some(&g_tgt), &lm_head, 7, None, 0, 16)?;
+    let parents = parents.expect("selector drafter returns parents");
+    let n = prop.tokens.len() + 1;
+    assert!((2..=16).contains(&n), "nodes {n}");
+    for i in 1..n {
+        let p = parents[i] as usize;
+        assert!(p < i, "node {i}: parent {p} must be a valid earlier node (no garbage nodes after frontier exhaustion)");
+    }
     Ok(())
 }

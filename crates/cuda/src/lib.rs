@@ -19,6 +19,8 @@ pub mod cohere_asr;
 #[cfg(feature = "cuda")]
 pub mod dflash;
 #[cfg(feature = "cuda")]
+pub mod draft_tree;
+#[cfg(feature = "cuda")]
 pub mod dory2;
 #[cfg(feature = "cuda")]
 pub mod engine;
