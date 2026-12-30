@@ -1,6 +1,6 @@
 # `lunatic-local` — Agent & Automation Guide (`AGENTS.md`)
 
-For fork contributions, see the [contributor workspace](README/README.md) for research, plans, measurements and the upstream pull request workflow.
+Develop on `mattmireles/lunatic-local` (`origin`). Keep LunaRoute (`upstream`) fetch-only. See the [contributor workspace](README/README.md) for research, plans, measurements and fork setup.
 
 This document is a self-contained operational guide for AI agents, tool-calling orchestrators, and automated scripts operating a `lunatic-local` release archive (`lunatic-local-vX.Y.Z-<target>.tar.gz`).
 

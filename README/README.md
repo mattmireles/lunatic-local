@@ -11,13 +11,24 @@ Start with the [project README](../README.md), [hardware recipes](../recipes/), 
 - [Templates](Templates/): starting points for guides, notes, research briefs and plans.
 - [Coordination ledger](../COORD.md): completed work and evidence.
 
-## Contributing upstream
+## Working on the fork
 
-Start each contribution from LunaRoute’s current `main`. Push the topic branch to your fork and open a pull request against `lunaroute/lunatic-local:main`. Keep fork-only workspace files out of upstream patches.
+Develop on [mattmireles/lunatic-local](https://github.com/mattmireles/lunatic-local). Local `main` tracks `origin/main`. Pushes and GitHub CLI operations default to the fork. No upstream pull request is needed.
+
+Keep [LunaRoute](https://github.com/lunaroute/lunatic-local) as a fetch-only remote. To configure a fresh clone of the fork:
+
+```sh
+git remote add upstream https://github.com/lunaroute/lunatic-local.git
+git remote set-url --push upstream /dev/null
+git config remote.pushDefault origin
+gh repo set-default mattmireles/lunatic-local
+```
+
+Review upstream changes separately. Fetching does not merge them into `main`.
 
 ```sh
 git fetch upstream
-git switch -c perf/short-description upstream/main --no-track
+git log --oneline main..upstream/main
 ```
 
 On macOS, check the Metal build and test targets with `cargo check --workspace --tests --locked --features metal`. Run the affected tests separately. For performance changes, compare the same checkpoint, hardware, prompt, sampling settings and cache state. Report time to first token separately from decode throughput and check output quality.
