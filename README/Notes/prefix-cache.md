@@ -8,6 +8,12 @@ Evicting A from `[A, B, C]` moves pinned B from 1 to 0. Clamping 1 still selects
 
 The safe copy boundary is the last row restored or successfully copied to this bank. Even an unchanged token run can produce different floating-point state after a different prefill split. If a shorter prompt recomputes the interior of a longer bank, preserve the bank and skip the interior save. Retain its identity and only the rows already proven equal. The next save must copy every row after that boundary. Combining fresh recurrent state with old KV can publish a checkpoint no evaluation produced.
 
+### Growth under pressure
+
+[PR #392](https://github.com/lunaroute/lunatic-local/pull/392) still has a growth problem. A test using the host cache fixtures at `edd9fe9` kept two 192-byte banks in a 576-byte budget. Adding token 17 required doubling the pinned bank’s KV capacity. The reservation refused before the first allocator call because the two old banks and a new 256-byte KV block total 640 bytes. Removing the unpinned LRU first made the same reservation succeed at a peak of 512 bytes. That includes the old pinned bank (192), new KV (256) and new recurrent pair (64).
+
+Test the complete reservation path. A test that calls the eviction loop directly misses the earlier refusal. A fix also has to handle a failed allocation after reclaiming space, when evicting the only recoverable copy of another conversation may be irreversible. Count old KV, new KV and fresh recurrent storage together while they coexist.
+
 ## Separating prefill shape from restore errors
 
 On Apple M4 Max with Qwen3.5-0.8B Q4_K_M, a 229-token chat (`seed=947`, `T=0.6`, `top_k=40`, `top_p=0.95`, 16 outputs, no draft model) produced different output hashes depending on the initial prefill boundary. The first mismatch also appeared at output cap 6. Greedy and top-1 agreed. M2 Ultra showed no output split for this prompt. Both the original and the first candidate reproduced their respective chip’s behavior in opposite arm orders.
