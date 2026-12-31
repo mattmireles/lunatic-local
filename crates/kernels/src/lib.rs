@@ -758,39 +758,16 @@ pub fn matvec_with_metal_tiles(
     gpu: &Gpu, sc: &Sidecar, plan: &Plan, x: &Buf, q8: &Buf, sa: &Buf, out: &Buf,
     hy_mt3: bool,
 ) -> Result<(Pipe, MatvecMeta)> {
-    matvec_with_metal_tiles_opts(gpu, sc, plan, x, q8, sa, out, hy_mt3, hy_mt3)
+    matvec_with_metal_tiles_opts(gpu, sc, plan, x, q8, sa, out, hy_mt3, hy_mt3, false)
 }
 
-/// `LUNATIC_MV_TWO_ROWS=0|1` selects the two-rows-per-simdgroup tile of the
-/// decode matvecs; unset takes each kernel's measured default. The K-quant matvec
-/// (`gemv_kq`) defaults to one row per simdgroup: in isolated runs on an M1, an
-/// M2 Ultra and an M4 Max the Qwen3.5 0.8B and 4B decode tokens were 9.0 and 7.1
-/// percent shorter on the M2 Ultra and no slower elsewhere, with identical
-/// greedy output (README/Notes/decode-roofline.md). Hy-MT3 keeps two rows. The
-/// `gemv_id_misc` formats keep two rows until they are measured.
-static MV_TWO_ROWS: std::sync::LazyLock<Option<bool>> = std::sync::LazyLock::new(|| {
-    std::env::var("LUNATIC_MV_TWO_ROWS").ok().and_then(|v| match v.as_str() {
-        "0" => Some(false),
-        "1" => Some(true),
-        _ => None,
-    })
-});
-
-/// `LUNATIC_MV_WG=64..=1024` (a multiple of 32) overrides the threadgroup size of
-/// the K-quant matvec; the default is 256. With one row per simdgroup a smaller
-/// group means more and shorter threadgroups, which shortens the drain at a barrier.
-static MV_WG: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
-    std::env::var("LUNATIC_MV_WG")
-        .ok()
-        .and_then(|v| v.parse::<u32>().ok())
-        .filter(|w| (64..=1024).contains(w) && w % 32 == 0)
-        .unwrap_or(256)
-});
-
+/// `prefer_one_row` gives the K-quant matvec (`gemv_kq`) one output row per
+/// simdgroup instead of two. The threadgroups are then twice as many and half as
+/// long, so less of a matvec drains before the next dependent dispatch starts.
 #[allow(clippy::too_many_arguments)]
 pub fn matvec_with_metal_tiles_opts(
     gpu: &Gpu, sc: &Sidecar, plan: &Plan, x: &Buf, q8: &Buf, sa: &Buf, out: &Buf,
-    hy_mt3: bool, allow_metal_2row: bool,
+    hy_mt3: bool, allow_metal_2row: bool, prefer_one_row: bool,
 ) -> Result<(Pipe, MatvecMeta)> {
     let e = sc
         .tensor(&plan.name)
@@ -828,7 +805,7 @@ pub fn matvec_with_metal_tiles_opts(
         let hy_q6_512 = cfg!(target_os = "macos") && hy_mt3 && matches!(k, 2048 | 6144) && fmt == 7;
         let nb1_q6 = cfg!(target_os = "macos") && allow_metal_2row && fmt == 7 && k == 256;
         let two_rows = cfg!(target_os = "macos")
-            && MV_TWO_ROWS.unwrap_or(hy_mt3 || k >= 4096)
+            && !prefer_one_row
             && ((hy_mt3 && matches!(k, 2048 | 6144) && fmt == 5)
                 || (allow_metal_2row && matches!(fmt, 5 | 6) && plan.rows >= 512 && k % 256 == 0));
         let spec5 = if nb1_q6 {
@@ -869,7 +846,6 @@ pub fn matvec_with_metal_tiles_opts(
             (p, bytemuck::bytes_of(&pc).to_vec())
         }
         Canonical::Q3K | Canonical::Q4K | Canonical::Q5K | Canonical::Q6K => {
-            let wg = *MV_WG;
             let (fmt, cb, pb) = match plan.canonical {
                 Canonical::Q3K => (3, 96, 14),
                 Canonical::Q4K => (5, 128, 16),
@@ -878,7 +854,7 @@ pub fn matvec_with_metal_tiles_opts(
             };
             let nb1_q6 = cfg!(target_os = "macos") && allow_metal_2row && fmt == 7 && k == 256;
             let two_rows = cfg!(target_os = "macos")
-            && MV_TWO_ROWS.unwrap_or(hy_mt3 || k >= 4096)
+                && !prefer_one_row
                 && allow_metal_2row
                 && matches!(fmt, 5 | 6)
                 && plan.rows >= 512
@@ -896,11 +872,7 @@ pub fn matvec_with_metal_tiles_opts(
                 0
             };
             if nb1_q6 || two_rows {
-                // two rows per simdgroup: `wg / 16` rows leave in each threadgroup
-                groups = plan.rows.div_ceil(wg / 16);
-            } else if wg != 256 {
-                // one row per warp: `wg / 32` rows leave in each threadgroup
-                groups = plan.rows.div_ceil(wg / 32);
+                groups = plan.rows.div_ceil(16);
             }
             let specs = [(0, fmt), (1, cb), (2, pb), (5, spec5), (6, two_rows as u32)];
             let use_specs = nb1_q6 || two_rows || spec5 > 0;
@@ -908,7 +880,7 @@ pub fn matvec_with_metal_tiles_opts(
                 KQ_SPV,
                 &[&codes, &params, q8, sa, out],
                 8,
-                wg,
+                256,
                 if use_specs { &specs } else { &specs[..3] },
             )?;
             let pc = PcL4t { n_rows: plan.rows, n_blocks: (k / 256) as u32 };
@@ -999,7 +971,6 @@ pub fn matvec_with_metal_tiles_opts(
             let o_rw = gpu.alloc(4)?;
             gpu.write_buf(&o_rw, bytemuck::bytes_of(&1.0f32))?;
             let two_rows = cfg!(target_os = "macos")
-            && MV_TWO_ROWS.unwrap_or(true)
                 && allow_metal_2row
                 && plan.rows >= 128
                 && matches!(
