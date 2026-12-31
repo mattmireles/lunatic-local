@@ -46,6 +46,29 @@ A second run of the same arms two minutes later gave 5.74, 3.05, 4.89 and 6.78 m
 
 A 4B token has 436 dispatches, 249 of them matvecs. A 0.8B token has 328. Each barrier between dependent matvecs costs about 10 us for the 4B shapes and 5 us for the 0.8B shapes.
 
+### Scoreboard by chip
+
+Isolated Botnet runs of the stock engine on the same two models, three repetitions each, medians. The M5 Ultra row is the local run above and is the least reliable. The floor is the weight bytes divided by the best uint4 streaming read measured on the same chip in the same job (`memstream`, 4 GiB).
+
+| Chip | Streaming read | Model | Token ms | Matvecs ms (share, GB/s) | Bubbles ms | Small ms | Floor ms | Token over floor |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| M1 (8 cores) | 60 GB/s | 0.8B | 12.13 | 10.18 (84 percent, 52) | 0.89 | 1.07 | 8.8 | 1.38 |
+| | | 4B | 54.5 | 50.6 (93 percent, 54) | 1.5 | 2.4 | 45.4 | 1.20 |
+| M2 Ultra | 758 GB/s | 0.8B | 3.60 | 1.39 (39 percent, 383) | 1.20 | 1.01 | 0.70 | 5.1 |
+| | | 4B | 10.29 | 6.26 (61 percent, 438) | 2.44 | 1.59 | 3.62 | 2.85 |
+| M4 Max | 387 GB/s | 0.8B | 2.96 | 1.69 (57 percent, 315) | 0.64 | 0.63 | 1.38 | 2.15 |
+| | | 4B | 10.57 | 8.09 (76 percent, 339) | 1.43 | 1.06 | 7.09 | 1.49 |
+| M5 Ultra | about 1,070 GB/s | 0.8B | 2.72 | 0.85 (31 percent, 620) | 0.88 | 0.92 | 0.49 | 5.5 |
+| | | 4B | 5.80 | 2.97 (51 percent, 920) | 1.76 | 0.95 | 2.55 | 2.3 |
+
+Three readings:
+
+- **Small chips are near the roof.** On the M1 the matvec kernels stream at 87 to 90 percent of the measured read bandwidth and everything that is not a matvec is 16 percent of the 0.8B token and 7 percent of the 4B token. A faster decode there needs fewer weight bytes, not fewer dispatches.
+- **Ultra and Max chips leave most of the token outside the matvecs.** Bubbles and small kernels are 43 to 66 percent of a 0.8B token and 24 to 47 percent of a 4B token on the M2 Ultra, the M4 Max and the M5 Ultra.
+- **The M2 Ultra also streams slowly inside the matvecs**: 383 to 438 GB/s against 758 GB/s measured at the same time, 51 to 58 percent. The M4 Max reaches 81 to 88 percent and the M5 Ultra 86 percent on the 4B shapes.
+
+The ordering cost agrees with the Qween measurement for its own decoder: about 5.1 us per dependent dispatch on an M2 Ultra and 2.5 to 4.3 us on a base M2 (Qween `README/guides/apple-silicon/dependent-dispatch-chain-cost-large-apple-gpus.md`). That engine reaches its floor when the same dispatches run unordered, so ordering is its limiter. Lunatic's M2 Ultra matvecs do not, so the K-quant matvec kernel has a second problem there.
+
 ### Root cause
 
 - **Barrier bubbles.** Metal must finish every threadgroup of one kernel before it starts the next. The last threadgroups of a matvec finish well after the rest, and nothing else runs meanwhile. With no barrier the next matvec's first threadgroups use those idle cores. The bubble is the tail of the first kernel plus the launch of the second. Halving the rows per threadgroup (`LUNATIC_MV_TWO_ROWS=0`, one row per simdgroup) cut the 4B bubbles from 1.84 to 1.31 ms but made the overlapped matvecs 4 percent slower (3.05 to 3.18 ms): the whole token improved 3.4 percent (5.74 to 5.55 ms).
@@ -77,7 +100,10 @@ cargo build --release --locked --features metal --bin perf_graph --bin chain_ben
 ### Next steps
 
 1. Measure the same arms on each chip in the fleet. The pinned Botnet jobs `roofline-r1-{m1,m1-air,m2,m2-ultra,m4,m5,m6}` run the stock tool on the 0.8B and 4B models.
-2. Remove barrier bubbles without changing arithmetic. A kernel that waits for the previous kernel's completion inside its own threads (a device atomic counter, relaxed order, since Metal on this SDK rejects any other memory order) would let its first weight loads overlap the previous kernel's tail. `tmp/membench/spinchain` in the roofline worktree tests whether that handshake is faster and correct.
+2. Remove barrier bubbles without changing arithmetic. Two routes were tested on the M5 Ultra and neither is the answer:
+   - A consumer kernel that spins on the previous kernel's completion flag deadlocks the GPU when the consumer's threadgroups take the slots the producer still needs (`spinchain` in [the receipts](receipts/plan-001/decode-roofline/README.md), killed twice). Metal guarantees no progress across threadgroups.
+   - A grid barrier inside a persistent kernel costs 2.2 to 2.4 us on this chip for 8 to 64 resident threadgroups (`gridbar` in the same receipts), about what a dispatch boundary costs, and it still waits for the slowest threadgroup. It removes launches, not tails.
+   What remains is to shorten the tail of each matvec (threadgroup size and rows per threadgroup per chip, the `geom-r1` Botnet sweep with `LUNATIC_MV_WG` and `LUNATIC_MV_TWO_ROWS`; one row per simdgroup took the 0.8B token from 2.37 to 2.17 ms in five of five pairs on the M5 Ultra) and to remove dependent dispatches (item 3).
 3. Remove small dispatches. Options in order of expected gain per site: fuse the three gated-deltanet kernels between the input and output projections of each linear layer (`CONV_AB`, `RMS_NORM`, `GATED_NORM_QUANT`: 24 layers), then the per-norm small kernels.
 4. Keep bit-identical arithmetic: each removed or fused kernel must leave greedy outputs and seeded draws unchanged against the stock build.
 

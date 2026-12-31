@@ -1,0 +1,14 @@
+# Decode roofline microbenchmarks
+
+Standalone Metal programs behind the claims in [decode roofline](../../decode-roofline.md). Each builds with `xcrun clang++ -x objective-c++ -framework Metal -framework Foundation -O2 NAME.mm -o NAME` and takes a Metal source file next to the executable where it has one. Run them on an idle GPU.
+
+| Program | Measures |
+| --- | --- |
+| `memstream 4 256 4096` | uint4 streaming read in GB/s over 4 GiB; the per-chip roof |
+| `chain 2560 2000 512 bar` | cost of one dependent dispatch of a single-threadgroup kernel |
+| `widechain 600 wide 256` and `widechain 600 n256 256` | a matvec-sized read alone and with one norm kernel after it |
+| `normvar2 normvar.metal cur 256 1000 check` against `cur_fix` | the norm kernel's generic loop and the unrolled path: time and bit-identical outputs |
+| `gridbar x 64 1024 2000` | one grid barrier inside a persistent kernel, all threadgroups resident |
+| `spinchain 320 2867 256 8 5` | a consumer that spins on the previous kernel's flag: hangs when the consumer fills the slots the producer needs, so run it under a timeout |
+
+Measured on the M5 Ultra on 2026-12-31: streaming read 1.03 to 1.12 TB/s; one dependent dispatch 2.7 us at 512 threads; a grid barrier 2.2 to 2.4 us; the norm kernel 7.9 us with the generic loop and 3.1 us unrolled with identical outputs. The Metal compiler on macOS 27.3.1 rejects every atomic memory order except `memory_order_relaxed`.
