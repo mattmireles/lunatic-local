@@ -11869,6 +11869,10 @@ impl Qwen4Cuda {
         self.batch.as_ref()?.batched_slot_hint(ids, candidates)
     }
 
+    pub fn batched_slot_victim(&self, candidates: &[usize]) -> Option<usize> {
+        self.batch.as_ref()?.batched_slot_victim(candidates)
+    }
+
     /// Clears batched request `slot`'s live working recurrent state (admission / cancellation).
     /// Leaves KV, indexer pool/raw, and the slot's prefix snapshot intact so a follow-up prefill
     /// extending the cached prompt can reuse it (matching `Qwen35Cuda::reset_seq_slot`).

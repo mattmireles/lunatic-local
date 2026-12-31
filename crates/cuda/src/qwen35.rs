@@ -1704,6 +1704,7 @@ pub struct Qwen35Cuda {
     d_gdn_batch: Option<DeviceBuffer>,
     d_kv_batch: Option<DeviceBuffer>,
     // One prefix snapshot per batched slot (empty when `LUNATIC_NO_BATCH_PREFIX=1` or `--slots 1`).
+    prefix_lru: crate::prefix_lru::PrefixLru,
     batch_cache: Vec<Q35BatchSlotCache>,
     last_batch_prefix_hit: usize,
     last_batch_prefix_hits: Vec<usize>,
@@ -2388,6 +2389,7 @@ impl Qwen35Cuda {
             d_conv_batch,
             d_gdn_batch,
             d_kv_batch,
+            prefix_lru: crate::prefix_lru::PrefixLru::new(n_cache_slots),
             batch_cache,
             last_batch_prefix_hit: 0,
             last_batch_prefix_hits: Vec::new(),
@@ -2889,6 +2891,10 @@ impl Qwen35Cuda {
             })
             .max_by_key(|&(_, len)| len)
             .map(|(slot, _)| slot)
+    }
+
+    pub fn batched_slot_victim(&self, candidates: &[usize]) -> Option<usize> {
+        self.prefix_lru.victim(candidates, |s| self.batch_cache[s].tokens.len() >= Q35_BATCH_PREFIX_MIN)
     }
 
     pub fn slot_ctx_cap(&self) -> usize {
@@ -4927,6 +4933,7 @@ impl Qwen35Cuda {
                 copy_dtod_async(c.gdn_copy.ptr(), gdn_base + gdn_off, self.gdn_slot_bytes_batch, &self.stream)?;
                 self.stream.synchronize()?;
                 c.tokens = ids.to_vec();
+                self.prefix_lru.published(slot);
             }
         }
         let mut next_tok = 0u32;

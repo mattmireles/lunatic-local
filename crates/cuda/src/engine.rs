@@ -6010,6 +6010,17 @@ impl CudaEngine {
         }
     }
 
+    /// Choose a cold admission only after all eligible prefix hits have been reserved.
+    pub fn batched_slot_victim(&self, candidates: &[usize]) -> Option<usize> {
+        match self {
+            Self::Qwen35Tp1 { runner, .. } => runner.batched_slot_victim(candidates),
+            Self::Qwen35Tp2(tp) => tp.rank0.batched_slot_victim(candidates),
+            Self::Qwen4Tp1 { runner, .. } => runner.batched_slot_victim(candidates),
+            Self::Qwen4Tp2(tp) => tp.rank0.batched_slot_victim(candidates),
+            _ => None,
+        }
+    }
+
     /// Per-slot cached prefix lengths reused by the most recent `prefill_ragged_slots` call.
     pub fn last_batch_prefix_hits(&self) -> &[usize] {
         match self {

@@ -199,6 +199,7 @@ pub struct BatchArena {
     pub slots: Vec<SlotState>,
     /// Empty when `LUNATIC_NO_BATCH_PREFIX=1`; otherwise one snapshot per slot.
     pub prefix_snaps: Vec<SlotPrefixSnap>,
+    prefix_lru: crate::prefix_lru::PrefixLru,
     n_qsa: usize,
     idx_row_bytes: usize,
     kv_slot_stride: i64,
@@ -248,6 +249,7 @@ impl BatchArena {
             idx_pool: DeviceBuffer::alloc(ctx, b.idx_pool as usize)?,
             ple_hist: DeviceBuffer::alloc(ctx, b.ple_hist as usize)?,
             slots: (0..slots).map(|_| SlotState::default()).collect(),
+            prefix_lru: crate::prefix_lru::PrefixLru::new(prefix_snaps.len()),
             prefix_snaps,
             n_qsa: dims.n_qsa,
             idx_row_bytes,
@@ -274,6 +276,10 @@ impl BatchArena {
             })
             .max_by_key(|&(_, len)| len)
             .map(|(slot, _)| slot)
+    }
+
+    pub(crate) fn batched_slot_victim(&self, candidates: &[usize]) -> Option<usize> {
+        self.prefix_lru.victim(candidates, |s| self.prefix_snaps[s].tokens.len() >= Q4_BATCH_PREFIX_MIN)
     }
 
     /// Snapshot `slot`'s post-prefill recurrent state and partial-pool `idx_raw` tail.
@@ -303,6 +309,7 @@ impl BatchArena {
         }
         stream.synchronize()?;
         self.prefix_snaps[slot].tokens = ids.to_vec();
+        self.prefix_lru.published(slot);
         Ok(())
     }
 

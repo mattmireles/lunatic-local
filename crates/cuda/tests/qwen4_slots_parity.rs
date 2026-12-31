@@ -537,6 +537,13 @@ fn batched_slot_hint_picks_longest_free_matching_slot_and_engine_forwards() -> R
     let mut ext_other = p_other.clone();
     ext_other.push(42);
     assert_eq!(eng.batched_slot_hint(&ext_other, &[0, 1, 2]), Some(2));
+    // Looking up a possible match must not refresh its snapshot.
+    assert_eq!(eng.batched_slot_victim(&[2, 1, 0]), Some(0));
+    assert_eq!(eng.batched_slot_victim(&[2, 1]), Some(1));
+    eng.reset_seq_slot(0)?;
+    eng.prefill_ragged_slots(&[(0, &ext_long, None)])?;
+    assert_eq!(eng.last_batch_prefix_hits(), &[p_short.len()]);
+    assert_eq!(eng.batched_slot_victim(&[0, 1, 2]), Some(1));
     Ok(())
 }
 
@@ -565,6 +572,7 @@ fn batched_prefix_snapshot_respects_disable_env_and_clears_on_miss() -> Result<(
     let mut p2 = p1.clone();
     p2.extend_from_slice(&[1, 2, 3]);
     batch_off.prefill_slot(0, &p1)?;
+    assert_eq!(batch_off.batched_slot_victim(&[0, 1]), None);
     assert_eq!(batch_off.batched_slot_hint(&p2, &[0, 1]), None, "LUNATIC_NO_BATCH_PREFIX=1 disables snapshots");
     batch_off.reset_seq_slot(0)?;
     batch_off.prefill_slot(0, &p2)?;
@@ -578,6 +586,7 @@ fn batched_prefix_snapshot_respects_disable_env_and_clears_on_miss() -> Result<(
     let unrelated = prompt(10, 13); // shorter than Q4_BATCH_PREFIX_MIN (16) -> clears tag, saves nothing
     batch.prefill_slot(0, &unrelated)?;
     assert_eq!(batch.last_batch_prefix_hit(), 0);
+    assert_eq!(batch.batched_slot_victim(&[1, 0]), Some(0));
     assert_eq!(batch.batched_slot_hint(&p2, &[0]), None, "short unrelated prompt must invalidate old tag");
     Ok(())
 }
@@ -713,6 +722,7 @@ fn prefill_ragged_slots_deduplicates_identical_prompts_greedy_and_sampled() -> R
     // Cloned slot 2 must also have saved a usable prefix snapshot for a follow-up turn.
     let mut p_a_ext = p_a.clone();
     p_a_ext.extend_from_slice(&[1, 2, 3, 4]);
+    assert_eq!(dedup.batched_slot_victim(&[3, 2]), Some(2));
     assert_eq!(dedup.batched_slot_hint(&p_a_ext, &[2]), Some(2));
     dedup.reset_seq_slot(2)?;
     let warm_t0 = dedup.prefill_slot(2, &p_a_ext)?;
