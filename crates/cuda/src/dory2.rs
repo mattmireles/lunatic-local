@@ -19,7 +19,9 @@
 
 use crate::params::{Dory2AttnArgs, Dory2ElemArgs, Dory2GdpArgs};
 use crate::qsc_cuda::QscLinear;
-use crate::runner::{env_flag, sample_host_logits, try_capture_graph, CudaSampleCfg, CudaSpecStats};
+use crate::runner::{
+    env_flag, sample_host_logits_with_presence, try_capture_graph, CudaSampleCfg, CudaSpecStats,
+};
 use crate::runtime::{
     copy_dtod_async, Context, Device, DeviceBuffer, GraphExec, Kernels, LaunchConfig, MemBuffer, Sm, Stream,
 };
@@ -189,6 +191,119 @@ struct Dory2Weights {
 impl Dory2Weights {
     /// One weight matrix: `QscLinear::upload_full` with its NVFP4 global scale,
     /// repacked for `sm_120a`/`sm_121a` when it is `Canonical::Nvfp4`.
+    /// Quantize one or more floating-point (`Bf16`/`F16`/`F32`) sidecar tensors (sharing `cols`,
+    /// `cols % 32 == 0`) in parallel on CPU into a single contiguous `(codes, params)` stream
+    /// for `Canonical::Q8` (`Q8_0`) or `Canonical::Q4_1` (`Q4_1`).
+    fn quantize_float_tensors_to_qsc(
+        ctx: &Context,
+        sc: &Sidecar,
+        names: &[&str],
+        cols: usize,
+        target: Canonical,
+    ) -> Result<(QscLinear, Vec<usize>)> {
+        ensure!(cols % 32 == 0, "on-load quant requires cols ({cols}) % 32 == 0");
+        ensure!(matches!(target, Canonical::Q8 | Canonical::Q4_1), "unsupported on-load quant {target:?}");
+        let nb32 = cols / 32;
+        let mut row_counts = Vec::with_capacity(names.len());
+        let mut total_rows = 0usize;
+        for &name in names {
+            let e = sc.tensor(name).with_context(|| format!("missing .qsc tensor {name}"))?;
+            ensure!(e.dims[0] as usize == cols, "{name}: cols {} != {cols}", e.dims[0]);
+            row_counts.push(e.rows as usize);
+            total_rows += e.rows as usize;
+        }
+        let (code_b_per_blk, param_b_per_blk) = match target {
+            Canonical::Q8 => (32usize, 2usize),
+            Canonical::Q4_1 => (16usize, 4usize),
+            _ => unreachable!(),
+        };
+        let row_code_b = nb32 * code_b_per_blk;
+        let row_param_b = nb32 * param_b_per_blk;
+        let mut codes = vec![0u8; total_rows * row_code_b];
+        let mut params = vec![0u8; total_rows * row_param_b];
+
+        let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 12);
+        let mut row_base = 0usize;
+        for (&name, &rows) in names.iter().zip(&row_counts) {
+            let e = sc.tensor(name).with_context(|| format!("missing .qsc tensor {name}"))?;
+            let canon = e.canonical;
+            let src_codes = sc.codes(e);
+            let be = canon.block_elems() as usize;
+            let bb = canon.block_bytes() as usize;
+            let src_row_b = (cols / be) * bb;
+            let dst_codes = &mut codes[row_base * row_code_b..(row_base + rows) * row_code_b];
+            let dst_params = &mut params[row_base * row_param_b..(row_base + rows) * row_param_b];
+            let rows_per = rows.div_ceil(n_threads).max(1);
+            std::thread::scope(|scope| {
+                let mut r0 = 0usize;
+                for (cc, pc) in dst_codes
+                    .chunks_mut(rows_per * row_code_b)
+                    .zip(dst_params.chunks_mut(rows_per * row_param_b))
+                {
+                    let cnt = cc.len() / row_code_b;
+                    let src_slice = &src_codes[r0 * src_row_b..(r0 + cnt) * src_row_b];
+                    scope.spawn(move || {
+                        let mut frow = vec![0.0f32; cols];
+                        for lr in 0..cnt {
+                            dequant_row(canon, &src_slice[lr * src_row_b..(lr + 1) * src_row_b], &mut frow);
+                            let cr = &mut cc[lr * row_code_b..(lr + 1) * row_code_b];
+                            let pr = &mut pc[lr * row_param_b..(lr + 1) * row_param_b];
+                            match target {
+                                Canonical::Q8 => {
+                                    for b in 0..nb32 {
+                                        let sb = &frow[b * 32..(b + 1) * 32];
+                                        let mut amax = 0.0f32;
+                                        for &v in sb {
+                                            amax = amax.max(v.abs());
+                                        }
+                                        let dh = half::f16::from_f32(amax * (1.0 / 127.0));
+                                        pr[b * 2..b * 2 + 2].copy_from_slice(&dh.to_le_bytes());
+                                        let d = dh.to_f32();
+                                        let inv = if d > 0.0 { 1.0 / d } else { 0.0 };
+                                        let cb = &mut cr[b * 32..(b + 1) * 32];
+                                        for j in 0..32 {
+                                            cb[j] = (sb[j] * inv).round().clamp(-127.0, 127.0) as i8 as u8;
+                                        }
+                                    }
+                                }
+                                Canonical::Q4_1 => {
+                                    for b in 0..nb32 {
+                                        let sb = &frow[b * 32..(b + 1) * 32];
+                                        let mut vmin = f32::INFINITY;
+                                        let mut vmax = f32::NEG_INFINITY;
+                                        for &v in sb {
+                                            vmin = vmin.min(v);
+                                            vmax = vmax.max(v);
+                                        }
+                                        let dh = half::f16::from_f32((vmax - vmin) * (1.0 / 15.0));
+                                        let mh = half::f16::from_f32(vmin);
+                                        pr[b * 4..b * 4 + 2].copy_from_slice(&dh.to_le_bytes());
+                                        pr[b * 4 + 2..b * 4 + 4].copy_from_slice(&mh.to_le_bytes());
+                                        let d = dh.to_f32();
+                                        let m = mh.to_f32();
+                                        let inv = if d > 0.0 { 1.0 / d } else { 0.0 };
+                                        let cb = &mut cr[b * 16..(b + 1) * 16];
+                                        for j in 0..16 {
+                                            let q0 = ((sb[j] - m) * inv).round().clamp(0.0, 15.0) as u8;
+                                            let q1 = ((sb[j + 16] - m) * inv).round().clamp(0.0, 15.0) as u8;
+                                            cb[j] = (q0 & 0x0F) | ((q1 & 0x0F) << 4);
+                                        }
+                                    }
+                                }
+                                _ => unreachable!(),
+                            }
+                        }
+                    });
+                    r0 += cnt;
+                }
+            });
+            row_base += rows;
+        }
+        let lin = QscLinear::from_host_streams(ctx, target, &codes, &params, total_rows, cols, None)?;
+        Ok((lin, row_counts))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn upload_linear(
         ctx: &Context,
         kernels: &Kernels,
@@ -197,7 +312,16 @@ impl Dory2Weights {
         sc: &Sidecar,
         name: &str,
         enable_rep: bool,
+        target_q: Option<Canonical>,
     ) -> Result<QscLinear> {
+        if let Some(tq) = target_q {
+            let e = sc.tensor(name).with_context(|| format!("missing .qsc tensor {name}"))?;
+            let cols = e.dims[0] as usize;
+            if cols % 32 == 0 && matches!(e.canonical, Canonical::Bf16 | Canonical::F16 | Canonical::F32) {
+                let (lin, _) = Self::quantize_float_tensors_to_qsc(ctx, sc, &[name], cols, tq)?;
+                return Ok(lin);
+            }
+        }
         let scale = crate::qwen35::read_nvfp4_scalar_scale(g, name)?;
         let mut lin = QscLinear::upload_full(ctx, sc, name, scale, true)?;
         if enable_rep {
@@ -408,6 +532,7 @@ impl Dory2Weights {
         cols: usize,
         cap: usize,
         enable_rep: bool,
+        target_q: Option<Canonical>,
     ) -> Result<ProjGroup> {
         ensure!(!names.is_empty(), "empty projection group");
         let mut canon = Vec::with_capacity(names.len());
@@ -423,6 +548,28 @@ impl Dory2Weights {
             canon.push(e.canonical);
             rows.push(e.rows as usize);
             scale.push(crate::qwen35::read_nvfp4_scalar_scale(g, name)?);
+        }
+        if let Some(tq) = target_q {
+            if cols % 32 == 0
+                && canon.iter().all(|c| matches!(c, Canonical::Bf16 | Canonical::F16 | Canonical::F32))
+            {
+                let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+                let (lin, rcs) = Self::quantize_float_tensors_to_qsc(ctx, sc, &name_refs, cols, tq)?;
+                let mut parts = Vec::with_capacity(rcs.len());
+                let mut off = 0usize;
+                for r in rcs {
+                    parts.push((0usize, off));
+                    off += r;
+                }
+                let part_scales = vec![1.0f32; parts.len()];
+                let out_buf = DeviceBuffer::alloc(ctx, (cap * off * 4).max(16))?;
+                return Ok(ProjGroup {
+                    parts,
+                    part_scales,
+                    linears: vec![lin],
+                    outs: vec![out_buf],
+                });
+            }
         }
         let mut parts: Vec<(usize, usize)> = Vec::with_capacity(names.len());
         let mut part_scales: Vec<f32> = Vec::with_capacity(names.len());
@@ -497,8 +644,18 @@ impl Dory2Weights {
         sc: &Sidecar,
         cfg: &Dory2Config,
         cap: usize,
+        req_quant: Dory2Quant,
     ) -> Result<Self> {
         let d = cfg.n_embd;
+        let head_q = match req_quant {
+            Dory2Quant::Q8_0 | Dory2Quant::Q4_1 => Some(Canonical::Q8),
+            Dory2Quant::Bf16 | Dory2Quant::Native => None,
+        };
+        let trunk_q = match req_quant {
+            Dory2Quant::Q8_0 => Some(Canonical::Q8),
+            Dory2Quant::Q4_1 => Some(Canonical::Q4_1),
+            Dory2Quant::Bf16 | Dory2Quant::Native => None,
+        };
         let enable_rep = matches!(kernels.sm, Sm::Sm120a | Sm::Sm121a);
         let n_mlp = cfg.layers.iter().filter(|&&k| k == Dory2LayerKind::Mlp).count();
         let down_t_bytes = n_mlp * cfg.n_ff * d * 2;
@@ -515,8 +672,8 @@ impl Dory2Weights {
         let alpha: Vec<f32> = tensor_f32(g, "state_alpha.weight", &[d])?.into_iter().map(softplus).collect();
         let alpha = upload_f32s(ctx, &alpha)?;
         let state_update =
-            Self::upload_linear(ctx, kernels, stream, g, sc, "state_update.weight", enable_rep)?;
-        let mut output = Self::upload_linear(ctx, kernels, stream, g, sc, "output.weight", enable_rep)?;
+            Self::upload_linear(ctx, kernels, stream, g, sc, "state_update.weight", enable_rep, head_q)?;
+        let mut output = Self::upload_linear(ctx, kernels, stream, g, sc, "output.weight", enable_rep, head_q)?;
         let _ = output.enable_q8p_screen(ctx, kernels, stream)?;
 
         let hv = cfg.gdp_val_heads;
@@ -528,16 +685,16 @@ impl Dory2Weights {
             let norm = upload_f32s(ctx, &tensor_f32(g, &pfx("attn_norm.weight"), &[d])?)?;
             let adapter = if p >= cfg.n_input {
                 Some((
-                    Self::upload_linear(ctx, kernels, stream, g, sc, &pfx("loop_adapter_down.weight"), enable_rep)?,
-                    Self::upload_linear(ctx, kernels, stream, g, sc, &pfx("loop_adapter_up.weight"), enable_rep)?,
+                    Self::upload_linear(ctx, kernels, stream, g, sc, &pfx("loop_adapter_down.weight"), enable_rep, head_q)?,
+                    Self::upload_linear(ctx, kernels, stream, g, sc, &pfx("loop_adapter_up.weight"), enable_rep, head_q)?,
                 ))
             } else {
                 None
             };
             let mixer = match kind {
                 Dory2LayerKind::Mlp => {
-                    let up = Self::upload_linear(ctx, kernels, stream, g, sc, &pfx("ffn_up.weight"), enable_rep)?;
-                    let down = Self::upload_linear(ctx, kernels, stream, g, sc, &pfx("ffn_down.weight"), enable_rep)?;
+                    let up = Self::upload_linear(ctx, kernels, stream, g, sc, &pfx("ffn_up.weight"), enable_rep, trunk_q)?;
+                    let down = Self::upload_linear(ctx, kernels, stream, g, sc, &pfx("ffn_down.weight"), enable_rep, trunk_q)?;
                     let down_t = if sparse {
                         if down.canonical == Canonical::Bf16 {
                             Some(SparseDown::Bf16(Self::transposed_bf16(
@@ -565,8 +722,9 @@ impl Dory2Weights {
                         d,
                         cap,
                         enable_rep,
+                        trunk_q,
                     )?;
-                    let o = Self::upload_linear(ctx, kernels, stream, g, sc, &pfx("attn_output.weight"), enable_rep)?;
+                    let o = Self::upload_linear(ctx, kernels, stream, g, sc, &pfx("attn_output.weight"), enable_rep, trunk_q)?;
                     MixerW::Attn { qkv, o }
                 }
                 Dory2LayerKind::Gdp => {
@@ -589,8 +747,9 @@ impl Dory2Weights {
                         d,
                         cap,
                         enable_rep,
+                        trunk_q,
                     )?;
-                    let out = Self::upload_linear(ctx, kernels, stream, g, sc, &pfx("ssm_out.weight"), enable_rep)?;
+                    let out = Self::upload_linear(ctx, kernels, stream, g, sc, &pfx("ssm_out.weight"), enable_rep, trunk_q)?;
                     let ssm_a = upload_f32s(ctx, &tensor_f32(g, &pfx("ssm_a"), &[hv])?)?;
                     let dt_bias = upload_f32s(ctx, &tensor_f32(g, &pfx("ssm_dt.bias"), &[hv])?)?;
                     let conv_w = upload_f32s(
@@ -719,6 +878,9 @@ struct Dory2Scratch {
     sp_part: DeviceBuffer,
     gdp_state: DeviceBuffer,
     gdp_tail: DeviceBuffer,
+    /// Reusable single-layer read-only scratch for segmented `eval_logits_batch`.
+    seg_gdp_state: DeviceBuffer,
+    seg_gdp_tail: DeviceBuffer,
     kv: DeviceBuffer,
     gdp_state_stride: usize,
     gdp_tail_stride: usize,
@@ -774,6 +936,8 @@ impl Dory2Scratch {
             sp_part: alloc(D2_SPARSE_SK_MAX as usize * d * 4)?,
             gdp_state: alloc((instances * gdp_state_stride * 4).max(16))?,
             gdp_tail: alloc((instances * gdp_tail_stride * 4).max(16))?,
+            seg_gdp_state: alloc((gdp_state_stride * 4).max(16))?,
+            seg_gdp_tail: alloc((gdp_tail_stride * 4).max(16))?,
             kv,
             gdp_state_stride,
             gdp_tail_stride,
@@ -855,6 +1019,8 @@ pub struct Dory2Cuda {
     schedule: Vec<Dory2Visit>,
     history: Vec<u32>,
     anchors: Vec<AnchorSlot>,
+    burst_state: Option<DeviceBuffer>,
+    burst_tail: Option<DeviceBuffer>,
     tick: u64,
     hints: PromptHints,
     report: PrefixReport,
@@ -879,6 +1045,8 @@ pub struct Dory2Cuda {
     sparse_sk: u32,
     /// FP4xFP4 `W4A4` prefill for repacked NVFP4 (`m >= 65`); default on for `sm_120a`/`sm_121a`, `LUNATIC_DORY_W4A4=0` opts out.
     allow_w4a4: bool,
+    model_path: std::path::PathBuf,
+    kv_snapshot: Option<(std::path::PathBuf, [u64; 3])>,
 }
 
 impl Dory2Cuda {
@@ -893,6 +1061,18 @@ impl Dory2Cuda {
         ctx_len: usize,
         chunk: usize,
         opts: Dory2Opts,
+    ) -> Result<Self> {
+        Self::open_on_device_with_quant(dev, g, sc, ctx_len, chunk, opts, Dory2Quant::Native)
+    }
+
+    pub fn open_on_device_with_quant(
+        dev: Device,
+        g: &Gguf,
+        sc: &Sidecar,
+        ctx_len: usize,
+        chunk: usize,
+        opts: Dory2Opts,
+        req_quant: Dory2Quant,
     ) -> Result<Self> {
         let t0 = Instant::now();
         let sm = Sm::from_cc(dev.compute_capability()?);
@@ -960,8 +1140,12 @@ impl Dory2Cuda {
         let tables = Dory2CondTables::build(g, &cfg)?;
         let (cond_tab, cond_offs) = build_cond_table(&cfg, &tables, opts.max_loops);
         let d_cond = upload_f32s(&ctx, &cond_tab)?;
-        let weights = Dory2Weights::load(&ctx, &kernels, &stream, g, sc, &cfg, cap)?;
-        let quant = if weights.needs_q8 { Dory2Quant::Native } else { Dory2Quant::Bf16 };
+        let weights = Dory2Weights::load(&ctx, &kernels, &stream, g, sc, &cfg, cap, req_quant)?;
+        let quant = match req_quant {
+            Dory2Quant::Q8_0 | Dory2Quant::Q4_1 if weights.needs_q8 => req_quant,
+            _ if weights.needs_q8 => Dory2Quant::Native,
+            _ => Dory2Quant::Bf16,
+        };
         let scratch = Dory2Scratch::new(&ctx, &cfg, cap, weights.needs_q8, opts.max_loops, ctx_len)?;
         let schedule = cfg.schedule(opts.loops);
 
@@ -1011,6 +1195,8 @@ impl Dory2Cuda {
             schedule,
             history: Vec::new(),
             anchors: Vec::new(),
+            burst_state: None,
+            burst_tail: None,
             tick: 0,
             hints: PromptHints::default(),
             report: PrefixReport::default(),
@@ -1029,6 +1215,8 @@ impl Dory2Cuda {
             attn_split_k,
             sparse_sk,
             allow_w4a4: matches!(sm, Sm::Sm120a | Sm::Sm121a) && std::env::var("LUNATIC_DORY_W4A4").ok().as_deref() != Some("0"),
+            model_path: g.path.clone(),
+            kv_snapshot: crate::kv_snapshot::env_path(&g.path),
         };
         e.zero_lane()?;
         Ok(e)
@@ -1037,10 +1225,21 @@ impl Dory2Cuda {
     /// Open on `device` (a CUDA ordinal) with the loop settings from the
     /// `LUNATIC_DORY_*` variables and the default prefill chunk.
     pub fn open_default(g: &Gguf, sc: &Sidecar, ctx_len: usize, chunk: usize, device: u32) -> Result<Self> {
+        Self::open_default_with_quant(g, sc, ctx_len, chunk, Dory2Quant::Native, device)
+    }
+
+    pub fn open_default_with_quant(
+        g: &Gguf,
+        sc: &Sidecar,
+        ctx_len: usize,
+        chunk: usize,
+        quant: Dory2Quant,
+        device: u32,
+    ) -> Result<Self> {
         let cfg = Dory2Config::from_gguf(g)?;
         let opts = Dory2Opts::from_lookup(ctx_len, cfg.max_loops, &|k| std::env::var(k).ok())?;
         let dev = Device::get(device as usize)?;
-        Self::open_on_device(dev, g, sc, ctx_len, chunk, opts)
+        Self::open_on_device_with_quant(dev, g, sc, ctx_len, chunk, opts, quant)
     }
 
     pub fn device_name(&self) -> String {
@@ -1104,6 +1303,174 @@ impl Dory2Cuda {
     fn clear_states(&mut self) -> Result<()> {
         self.history.clear();
         self.zero_lane()
+    }
+
+    pub fn tok_hist(&self) -> &[u32] {
+        &self.history
+    }
+
+    pub fn set_kv_snapshot_path(&mut self, path: Option<std::path::PathBuf>) -> Result<()> {
+        self.kv_snapshot = path.map(|p| (p, crate::kv_snapshot::ident(&self.model_path)));
+        Ok(())
+    }
+
+    fn kv_snapshot_header(&self, ident: [u64; 3]) -> crate::kv_snapshot::Header {
+        let kv_tok_bytes = 2 * self.cfg.n_head_kv * self.cfg.head_dim * 2;
+        crate::kv_snapshot::Header {
+            engine: crate::kv_snapshot::Engine::Dory2,
+            ident,
+            ctx_cap: self.ctx_cap,
+            kv_q8: false,
+            n_layers: self.cfg.layers.len(),
+            kv_tok_bytes,
+            mtp: false,
+        }
+    }
+
+    /// `serve --kv-snapshot`: dump active loop KV `[0..len)` and live DeltaProduct state atomically.
+    pub fn save_kv_snapshot(&self) -> Result<bool> {
+        let Some((ref path, ident)) = self.kv_snapshot else {
+            return Ok(false);
+        };
+        let len = self.history.len();
+        if len == 0 {
+            return Ok(false);
+        }
+        let t0 = std::time::Instant::now();
+        self.ctx.bind()?;
+        self.stream.synchronize()?;
+
+        let kv_tok_bytes = 2 * self.cfg.n_head_kv * self.cfg.head_dim * 2;
+        let caches = self.cfg.attn_caches(self.loops);
+        let instances = self.cfg.gdp_instances(self.loops);
+        let row_bytes = len * kv_tok_bytes;
+        let cache_stride = self.ctx_cap * kv_tok_bytes;
+        let st_bytes = instances * self.sc.gdp_state_stride * 4;
+        let tl_bytes = instances * self.sc.gdp_tail_stride * 4;
+
+        let mut w = crate::kv_snapshot::Writer::new(&self.kv_snapshot_header(ident));
+        w.usize(self.loops);
+        w.usize(len);
+        w.tokens(&self.history);
+        if row_bytes > 0 {
+            let mut buf = vec![0u8; row_bytes];
+            for slot in 0..caches {
+                let src = self.sc.kv.ptr() + (slot * cache_stride) as u64;
+                unsafe {
+                    crate::runtime::copy_dtoh_raw_async(buf.as_mut_ptr(), src, row_bytes, &self.stream)?;
+                }
+                self.stream.synchronize()?;
+                w.bytes(&buf);
+            }
+        }
+        if st_bytes > 0 {
+            let mut buf = vec![0u8; st_bytes];
+            unsafe {
+                crate::runtime::copy_dtoh_raw_async(buf.as_mut_ptr(), self.sc.gdp_state.ptr(), st_bytes, &self.stream)?;
+            }
+            self.stream.synchronize()?;
+            w.bytes(&buf);
+        }
+        if tl_bytes > 0 {
+            let mut buf = vec![0u8; tl_bytes];
+            unsafe {
+                crate::runtime::copy_dtoh_raw_async(buf.as_mut_ptr(), self.sc.gdp_tail.ptr(), tl_bytes, &self.stream)?;
+            }
+            self.stream.synchronize()?;
+            w.bytes(&buf);
+        }
+        let raw = w.finish();
+        crate::kv_snapshot::write_atomic(path, &raw)?;
+        eprintln!(
+            "Dory2: saved kv snapshot {} ({len} tokens, loops={}, {:.1} MiB) in {:.1} ms",
+            path.display(),
+            self.loops,
+            raw.len() as f64 / 1_048_576.0,
+            t0.elapsed().as_secs_f64() * 1e3,
+        );
+        Ok(true)
+    }
+
+    /// `serve --kv-snapshot`: restore a matching snapshot at startup; mismatches start cold cleanly.
+    pub fn restore_kv_snapshot(&mut self) -> Result<bool> {
+        let Some((path, ident)) = self.kv_snapshot.clone() else {
+            return Ok(false);
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => {
+                eprintln!("Dory2: kv snapshot {} unreadable: {e}", path.display());
+                return Ok(false);
+            }
+        };
+        let t0 = std::time::Instant::now();
+        match self.apply_kv_snapshot(&bytes, ident) {
+            Ok((len, loops)) => {
+                eprintln!(
+                    "Dory2: restored kv snapshot {} ({len} tokens, loops={loops}, {:.1} MiB) in {:.1} ms",
+                    path.display(),
+                    bytes.len() as f64 / 1_048_576.0,
+                    t0.elapsed().as_secs_f64() * 1e3,
+                );
+                Ok(true)
+            }
+            Err(e) => {
+                eprintln!("Dory2: kv snapshot {} ignored: {e}", path.display());
+                let _ = self.reset_state();
+                Ok(false)
+            }
+        }
+    }
+
+    fn apply_kv_snapshot(&mut self, bytes: &[u8], ident: [u64; 3]) -> Result<(usize, usize)> {
+        let mut r = crate::kv_snapshot::Reader::new(bytes)?;
+        self.kv_snapshot_header(ident).check(r.header())?;
+
+        let loops = r.usize()?;
+        ensure!(loops >= 1 && loops <= self.max_loops, "snapshot loops {loops} out of 1..={}", self.max_loops);
+        let len = r.usize()?;
+        ensure!(len > 0 && len <= self.ctx_cap, "invalid snapshot length {len}");
+        let history = r.tokens(len)?;
+
+        self.set_loops(loops)?;
+        let kv_tok_bytes = 2 * self.cfg.n_head_kv * self.cfg.head_dim * 2;
+        let caches = self.cfg.attn_caches(loops);
+        let instances = self.cfg.gdp_instances(loops);
+        let row_bytes = len * kv_tok_bytes;
+        let cache_stride = self.ctx_cap * kv_tok_bytes;
+        let st_bytes = instances * self.sc.gdp_state_stride * 4;
+        let tl_bytes = instances * self.sc.gdp_tail_stride * 4;
+
+        self.ctx.bind()?;
+        if row_bytes > 0 {
+            for slot in 0..caches {
+                let dst = self.sc.kv.ptr() + (slot * cache_stride) as u64;
+                let s = r.bytes(row_bytes)?;
+                unsafe {
+                    crate::runtime::copy_htod_raw_async(dst, s.as_ptr(), row_bytes, &self.stream)?;
+                }
+            }
+        }
+        if st_bytes > 0 {
+            let s = r.bytes(st_bytes)?;
+            unsafe {
+                crate::runtime::copy_htod_raw_async(self.sc.gdp_state.ptr(), s.as_ptr(), st_bytes, &self.stream)?;
+            }
+        }
+        if tl_bytes > 0 {
+            let s = r.bytes(tl_bytes)?;
+            unsafe {
+                crate::runtime::copy_htod_raw_async(self.sc.gdp_tail.ptr(), s.as_ptr(), tl_bytes, &self.stream)?;
+            }
+        }
+        r.finish()?;
+        self.stream.synchronize()?;
+
+        self.history = history;
+        self.last_prefix_hit = 0;
+        let _ = self.take_anchor(false);
+        Ok((len, loops))
     }
 
     pub fn reset_state(&mut self) -> Result<()> {
@@ -1431,6 +1798,10 @@ impl Dory2Cuda {
     /// Launch one batch of `n` tokens (`tokens` holds the ids, `pos` the start
     /// position). `head`: `0` = trunk only, `1` = full logits, `2` = `Q8P` screened argmax.
     fn launch_batch_body(&self, n: usize, head: u8) -> Result<()> {
+        self.launch_batch_body_ex(n, head, None)
+    }
+
+    fn launch_batch_body_ex(&self, n: usize, head: u8, segs: Option<&[(usize, usize)]>) -> Result<()> {
         let c = &self.cfg;
         let d = c.n_embd;
 
@@ -1450,7 +1821,7 @@ impl Dory2Cuda {
         // 2. Input block, then `h_in = x` and `s = x`.
         let schedule = self.schedule.clone();
         let mut cursor = 0usize;
-        self.run_block(&schedule[cursor..cursor + c.n_input], None, n, &self.sc.x)?;
+        self.run_block(&schedule[cursor..cursor + c.n_input], None, n, &self.sc.x, segs)?;
         cursor += c.n_input;
         self.copy_f32(self.sc.x.ptr(), self.sc.h_in.ptr(), n * d)?;
         self.copy_f32(self.sc.x.ptr(), self.sc.s.ptr(), n * d)?;
@@ -1486,7 +1857,7 @@ impl Dory2Cuda {
                 self.launch_elem(&mut e, [n as u32, 1, 1])?;
             }
             let nr = lo.layers.len();
-            self.run_block(&schedule[cursor..cursor + nr], Some(&lo.layers), n, &self.sc.x)?;
+            self.run_block(&schedule[cursor..cursor + nr], Some(&lo.layers), n, &self.sc.x, segs)?;
             cursor += nr;
             // Loop seam: `beta = sigmoid(state_update(xl) + b) * softplus(alpha)`,
             // `s_new = s + beta * (x - s)`, `s += (exit_gate + [k == 0]) * (s_new - s)`.
@@ -1515,7 +1886,7 @@ impl Dory2Cuda {
         // 4. Output block on `x = s`.
         self.copy_f32(self.sc.s.ptr(), self.sc.x.ptr(), n * d)?;
         let no = ck.output.len();
-        self.run_block(&schedule[cursor..cursor + no], Some(&ck.output), n, &self.sc.x)?;
+        self.run_block(&schedule[cursor..cursor + no], Some(&ck.output), n, &self.sc.x, segs)?;
         cursor += no;
         debug_assert_eq!(cursor, schedule.len());
 
@@ -1614,7 +1985,7 @@ impl Dory2Cuda {
         if matches!(w.canonical, Canonical::F32 | Canonical::F16 | Canonical::Bf16) {
             return false;
         }
-        !w.nvfp4_rep_sm120 || QscLinear::nvfp4_rep_needs_q8(self.kernels.sm, m)
+        !w.nvfp4_rep_sm120 || QscLinear::nvfp4_rep_needs_q8_for(&self.kernels, m)
     }
 
     fn lin_needs_bf16(&self, w: &QscLinear, m: usize) -> bool {
@@ -1728,6 +2099,7 @@ impl Dory2Cuda {
         conds: Option<&[model::dory2::LayerOff]>,
         rows: usize,
         residual: &DeviceBuffer,
+        segs: Option<&[(usize, usize)]>,
     ) -> Result<()> {
         if visits.is_empty() {
             return Ok(());
@@ -1750,7 +2122,7 @@ impl Dory2Cuda {
         for (i, &visit) in visits.iter().enumerate() {
             let cond = conds.map(|cs| &cs[i]);
             let next = visits.get(i + 1).map(|nv| (&self.weights.layers[nv.layer], conds.map(|cs| &cs[i + 1])));
-            self.run_layer_body(visit, cond, next, rows, residual)?;
+            self.run_layer_body(visit, cond, next, rows, residual, segs)?;
         }
         Ok(())
     }
@@ -1763,6 +2135,7 @@ impl Dory2Cuda {
         next: Option<(&LayerW, Option<&model::dory2::LayerOff>)>,
         rows: usize,
         residual: &DeviceBuffer,
+        segs: Option<&[(usize, usize)]>,
     ) -> Result<()> {
         let c = &self.cfg;
         let d = c.n_embd;
@@ -1949,12 +2322,12 @@ impl Dory2Cuda {
             }
             MixerW::Attn { qkv, o } => {
                 self.launch_group(qkv, &self.sc.y, 0, rows)?;
-                self.run_attention(qkv, o, visit.slot, rows)?;
+                self.run_attention(qkv, o, visit.slot, rows, segs)?;
                 self.launch_proj(o, &self.sc.attn_o, 0, self.sc.mo.ptr(), rows)?;
             }
             MixerW::Gdp(w) => {
                 self.launch_group(&w.proj, &self.sc.y, 0, rows)?;
-                self.run_gdp(w, visit.slot, rows)?;
+                self.run_gdp(w, visit.slot, rows, segs)?;
                 self.launch_proj(&w.out, &self.sc.pre, 0, self.sc.mo.ptr(), rows)?;
             }
         }
@@ -1989,7 +2362,14 @@ impl Dory2Cuda {
         }
     }
 
-    fn run_attention(&self, qkv: &ProjGroup, o: &QscLinear, slot: usize, rows: usize) -> Result<()> {
+    fn run_attention(
+        &self,
+        qkv: &ProjGroup,
+        o: &QscLinear,
+        slot: usize,
+        rows: usize,
+        segs: Option<&[(usize, usize)]>,
+    ) -> Result<()> {
         let c = &self.cfg;
         let (nh, nkv, hd) = (c.n_head, c.n_head_kv, c.head_dim);
         let qd = nh * hd;
@@ -2022,7 +2402,26 @@ impl Dory2Cuda {
         }
         aa.out = self.sc.attn_o.f32.ptr();
         let mut emit = true;
-        if rows == 1 {
+        if let Some(segs) = segs {
+            let q_base = aa.q;
+            let o_base = aa.out;
+            let q_stride = aa.q_stride as usize;
+            for &(seg_off, seg_len) in segs {
+                aa.rows = seg_len as i32;
+                aa.q = q_base + (seg_off * q_stride * 4) as u64;
+                aa.out = o_base + (seg_off * qd * 4) as u64;
+                aa.split_k = seg_off as i32;
+                let warps = seg_len * nh;
+                let blocks = (warps as u32).div_ceil(8);
+                unsafe {
+                    self.kernels.launch(
+                        "d2_attn_prefill",
+                        &LaunchConfig::new([blocks, 1, 1], [256, 1, 1], &self.stream),
+                        &mut aa,
+                    )?;
+                }
+            }
+        } else if rows == 1 {
             aa.split_k = self.attn_split_k;
             aa.part_o = self.sc.part_o.ptr();
             aa.part_ml = self.sc.part_ml.ptr();
@@ -2125,75 +2524,95 @@ impl Dory2Cuda {
         Ok(())
     }
 
-    fn run_gdp(&self, w: &GdpW, slot: usize, rows: usize) -> Result<()> {
+    fn run_gdp(&self, w: &GdpW, slot: usize, rows: usize, segs: Option<&[(usize, usize)]>) -> Result<()> {
         let c = &self.cfg;
         let (m, hv) = (c.gdp_householder, c.gdp_val_heads);
         let vd = hv * c.gdp_val_dim;
         let gsz = vd / c.gdp_key_heads;
         let state = self.sc.gdp_state.ptr() + (slot * self.sc.gdp_state_stride * 4) as u64;
         let tail = self.sc.gdp_tail.ptr() + (slot * self.sc.gdp_tail_stride * 4) as u64;
-        let mut ga = Dory2GdpArgs {
-            rows: rows as i32,
-            conv_dim: c.conv_dim() as i32,
-            conv_kernel: c.gdp_conv_kernel as i32,
-            householder: m as i32,
-            key_heads: c.gdp_key_heads as i32,
-            key_dim: c.gdp_key_dim as i32,
-            val_heads: hv as i32,
-            val_dim: c.gdp_val_dim as i32,
-            conv_w: w.conv_w.ptr(),
-            tail,
-            conv: self.sc.conv.ptr(),
-            ssm_a: w.ssm_a.ptr(),
-            dt_bias: w.dt_bias.ptr(),
-            decay: self.sc.decay.ptr(),
-            beta: self.sc.beta.ptr(),
-            state,
-            o: self.sc.gdp_o.ptr(),
-            ..Default::default()
-        };
-        for i in 0..6 {
-            ga.proj[i] = w.proj.part_ptr(i, 0);
-            ga.pstride[i] = w.proj.part_stride(i) as i32;
-            ga.pscale[i] = w.proj.part_scales[i];
-        }
         let cd = c.conv_dim();
-        unsafe {
-            let conv_ty = if c.gdp_conv_kernel == 4 && rows >= 32 {
-                (rows as u32).div_ceil(32)
-            } else {
-                1
+
+        let launch_seg = |seg_off: usize, seg_len: usize, st_ptr: u64, tl_ptr: u64| -> Result<()> {
+            let mut ga = Dory2GdpArgs {
+                rows: seg_len as i32,
+                conv_dim: cd as i32,
+                conv_kernel: c.gdp_conv_kernel as i32,
+                householder: m as i32,
+                key_heads: c.gdp_key_heads as i32,
+                key_dim: c.gdp_key_dim as i32,
+                val_heads: hv as i32,
+                val_dim: c.gdp_val_dim as i32,
+                conv_w: w.conv_w.ptr(),
+                tail: tl_ptr,
+                conv: self.sc.conv.ptr(),
+                ssm_a: w.ssm_a.ptr(),
+                dt_bias: w.dt_bias.ptr(),
+                decay: self.sc.decay.ptr(),
+                beta: self.sc.beta.ptr(),
+                state: st_ptr,
+                o: self.sc.gdp_o.ptr() + (seg_off * vd * 4) as u64,
+                ..Default::default()
             };
-            self.kernels.launch(
-                "d2_gdp_conv",
-                &LaunchConfig::new([(cd as u32).div_ceil(D2_BLOCK), conv_ty, 1], [D2_BLOCK, 1, 1], &self.stream),
-                &mut ga,
-            )?;
-            self.kernels.launch(
-                "d2_gdp_prep",
-                &LaunchConfig::new([rows as u32, 1, 1], [D2_BLOCK, 1, 1], &self.stream),
-                &mut ga,
-            )?;
-            if m == 3 && c.gdp_key_dim == 64 && c.gdp_val_dim == 32 {
-                if rows <= 4 {
-                    self.kernels.launch(
-                        "d2_gdp_recur_m1",
-                        &LaunchConfig::new([hv as u32, 1, 1], [512, 1, 1], &self.stream),
-                        &mut ga,
-                    )?;
-                } else {
-                    self.kernels.launch(
-                        "d2_gdp_recur_fast",
-                        &LaunchConfig::new([hv as u32, 1, 1], [256, 1, 1], &self.stream),
-                        &mut ga,
-                    )?;
-                }
-            } else {
-                let smem = ((m + 1) * c.gdp_key_dim + m * c.gdp_val_dim + m) * 4;
-                let mut lc = LaunchConfig::new([hv as u32, 1, 1], [D2_BLOCK, 1, 1], &self.stream);
-                lc.smem = smem as u32;
-                self.kernels.launch("d2_gdp_recur", &lc, &mut ga)?;
+            for i in 0..6 {
+                ga.proj[i] = w.proj.part_ptr(i, seg_off);
+                ga.pstride[i] = w.proj.part_stride(i) as i32;
+                ga.pscale[i] = w.proj.part_scales[i];
             }
+            unsafe {
+                let conv_ty = if c.gdp_conv_kernel == 4 && seg_len >= 32 {
+                    (seg_len as u32).div_ceil(32)
+                } else {
+                    1
+                };
+                self.kernels.launch(
+                    "d2_gdp_conv",
+                    &LaunchConfig::new([(cd as u32).div_ceil(D2_BLOCK), conv_ty, 1], [D2_BLOCK, 1, 1], &self.stream),
+                    &mut ga,
+                )?;
+                self.kernels.launch(
+                    "d2_gdp_prep",
+                    &LaunchConfig::new([seg_len as u32, 1, 1], [D2_BLOCK, 1, 1], &self.stream),
+                    &mut ga,
+                )?;
+                if m == 3 && c.gdp_key_dim == 64 && c.gdp_val_dim == 32 {
+                    if seg_len <= 4 {
+                        self.kernels.launch(
+                            "d2_gdp_recur_m1",
+                            &LaunchConfig::new([hv as u32, 1, 1], [512, 1, 1], &self.stream),
+                            &mut ga,
+                        )?;
+                    } else {
+                        self.kernels.launch(
+                            "d2_gdp_recur_fast",
+                            &LaunchConfig::new([hv as u32, 1, 1], [256, 1, 1], &self.stream),
+                            &mut ga,
+                        )?;
+                    }
+                } else {
+                    let smem = ((m + 1) * c.gdp_key_dim + m * c.gdp_val_dim + m) * 4;
+                    let mut lc = LaunchConfig::new([hv as u32, 1, 1], [D2_BLOCK, 1, 1], &self.stream);
+                    lc.smem = smem as u32;
+                    self.kernels.launch("d2_gdp_recur", &lc, &mut ga)?;
+                }
+            }
+            Ok(())
+        };
+
+        if let Some(segs) = segs {
+            let st_bytes = self.sc.gdp_state_stride * 4;
+            let tl_bytes = self.sc.gdp_tail_stride * 4;
+            for &(seg_off, seg_len) in segs {
+                if st_bytes > 0 {
+                    copy_dtod_async(self.sc.seg_gdp_state.ptr(), state, st_bytes, &self.stream)?;
+                }
+                if tl_bytes > 0 {
+                    copy_dtod_async(self.sc.seg_gdp_tail.ptr(), tail, tl_bytes, &self.stream)?;
+                }
+                launch_seg(seg_off, seg_len, self.sc.seg_gdp_state.ptr(), self.sc.seg_gdp_tail.ptr())?;
+            }
+        } else {
+            launch_seg(0, rows, state, tail)?;
         }
         // `pre = RMSNorm_groups(o * silu(z)) * ssm_norm`.
         let mut e = self.elem_args(DORY2_OP_GATE_NORM, rows, vd);
@@ -2298,11 +2717,137 @@ impl Dory2Cuda {
     /// at the context limit. No speculation: `stats.cached_tokens` and
     /// `prefill_secs` describe the prompt prefill, `rounds` and `verify_secs`
     /// the `M = 1` decode steps.
+    /// Verify `batch` (`2..=8` tokens = `[anchor, draft_1, ...]`) in one batched trunk pass,
+    /// returning the greedy next-token prediction for every row `0..batch.len()`.
+    /// Snapshots `(gdp_state, gdp_tail)` before running so [`Self::commit_burst_batch`] can
+    /// roll back and replay only the accepted prefix on a partial accept (zero rollback on full accept).
+    fn verify_burst_batch(&mut self, batch: &[u32]) -> Result<Vec<u32>> {
+        let n = batch.len();
+        ensure!((2..=self.chunk).contains(&n), "verify_burst_batch n={n} out of 2..={}", self.chunk);
+        self.drop_anchors_beyond(self.history.len());
+        if self.burst_state.is_none() {
+            self.burst_state = Some(DeviceBuffer::alloc(&self.ctx, self.sc.gdp_state.len())?);
+            self.burst_tail = Some(DeviceBuffer::alloc(&self.ctx, self.sc.gdp_tail.len())?);
+        }
+        copy_dtod_async(
+            self.burst_state.as_ref().unwrap().ptr(),
+            self.sc.gdp_state.ptr(),
+            self.sc.gdp_state.len(),
+            &self.stream,
+        )?;
+        copy_dtod_async(
+            self.burst_tail.as_ref().unwrap().ptr(),
+            self.sc.gdp_tail.ptr(),
+            self.sc.gdp_tail.len(),
+            &self.stream,
+        )?;
+        let toks: Vec<i32> = batch.iter().map(|&t| t as i32).collect();
+        self.sc.tokens.write_async(0, bytemuck::cast_slice(&toks), &self.stream)?;
+        self.sc.pos.write_async(0, &(self.history.len() as i32).to_le_bytes(), &self.stream)?;
+        self.launch_batch_body(n, 0)?;
+
+        let d = self.cfg.n_embd;
+        let out_w = &self.weights.output;
+        let use_q8p = out_w.is_q8p();
+        let mut preds = Vec::with_capacity(n);
+        let mut logits = if use_q8p { Vec::new() } else { vec![0f32; self.cfg.n_vocab] };
+        for r in 0..n {
+            let mut e = self.elem_args(DORY2_OP_NORM, 1, d);
+            e.x = self.sc.x.ptr() + (r * d * 4) as u64;
+            e.w = self.weights.output_norm.ptr();
+            (e.out, e.out_bf16, e.out_q8, e.out_ds) = self.emit_ptrs(
+                &self.sc.hn,
+                self.lin_uses_f32x(out_w, 1),
+                self.lin_needs_bf16(out_w, 1),
+                self.lin_needs_q8(out_w, 1),
+            );
+            self.launch_elem(&mut e, [1, 1, 1])?;
+            if use_q8p {
+                let (_, q8, ds) = self.sc.hn.x_ptrs(0);
+                out_w.launch_q8p_screened_argmax(
+                    &self.kernels,
+                    &self.stream,
+                    q8,
+                    ds,
+                    self.sc.q8p_xabs.ptr(),
+                    self.sc.logits.ptr(),
+                    self.sc.q8p_meta.ptr(),
+                    0,
+                    self.sc.d_argmax.ptr(),
+                    1,
+                    0,
+                )?;
+                self.stream.synchronize()?;
+                let mut id = [0u8; 4];
+                self.sc.d_argmax.read(0, &mut id)?;
+                preds.push(i32::from_le_bytes(id) as u32);
+            } else {
+                self.launch_proj(out_w, &self.sc.hn, 0, self.sc.logits.ptr(), 1)?;
+                self.stream.synchronize()?;
+                self.sc.logits.read(0, bytemuck::cast_slice_mut(&mut logits))?;
+                preds.push(argmax(&logits));
+            }
+        }
+        Ok(preds)
+    }
+
+    fn commit_burst_batch(&mut self, batch: &[u32], eff_keep: usize) -> Result<()> {
+        ensure!(eff_keep >= 1 && eff_keep <= batch.len(), "commit_burst_batch eff_keep={eff_keep}");
+        if eff_keep < batch.len() {
+            copy_dtod_async(
+                self.sc.gdp_state.ptr(),
+                self.burst_state.as_ref().unwrap().ptr(),
+                self.sc.gdp_state.len(),
+                &self.stream,
+            )?;
+            copy_dtod_async(
+                self.sc.gdp_tail.ptr(),
+                self.burst_tail.as_ref().unwrap().ptr(),
+                self.sc.gdp_tail.len(),
+                &self.stream,
+            )?;
+            let toks: Vec<i32> = batch[..eff_keep].iter().map(|&t| t as i32).collect();
+            self.sc.tokens.write_async(0, bytemuck::cast_slice(&toks), &self.stream)?;
+            self.sc.pos.write_async(0, &(self.history.len() as i32).to_le_bytes(), &self.stream)?;
+            self.launch_batch_body(eff_keep, 0)?;
+        }
+        self.history.extend_from_slice(&batch[..eff_keep]);
+        Ok(())
+    }
+
     pub fn generate_stream(
         &mut self,
         ids: &[u32],
         max_new: usize,
         sample: Option<(&CudaSampleCfg, u64)>,
+        sink: &mut dyn FnMut(u32) -> bool,
+    ) -> Result<(Vec<u32>, CudaSpecStats)> {
+        self.generate_stream_inner(ids, max_new, sample, None, &[], false, sink)
+    }
+
+    /// Generate at most `max_new` tokens after `ids`, with lossless greedy `BurstEdit` /
+    /// `"prediction"` (`M <= 8`) speculative verification when `sample` is greedy and
+    /// `LUNATIC_NO_BURST` is not set.
+    pub fn generate_stream_with_burst(
+        &mut self,
+        ids: &[u32],
+        max_new: usize,
+        sample: Option<(&CudaSampleCfg, u64)>,
+        prediction_tokens: Option<&[u32]>,
+        shadow_views: &[Vec<u32>],
+        sink: &mut dyn FnMut(u32) -> bool,
+    ) -> Result<(Vec<u32>, CudaSpecStats)> {
+        self.generate_stream_inner(ids, max_new, sample, prediction_tokens, shadow_views, true, sink)
+    }
+
+    fn generate_stream_inner(
+        &mut self,
+        ids: &[u32],
+        max_new: usize,
+        sample: Option<(&CudaSampleCfg, u64)>,
+        prediction_tokens: Option<&[u32]>,
+        shadow_views: &[Vec<u32>],
+        allow_burst: bool,
         sink: &mut dyn FnMut(u32) -> bool,
     ) -> Result<(Vec<u32>, CudaSpecStats)> {
         ensure!(!ids.is_empty(), "empty prompt");
@@ -2316,14 +2861,130 @@ impl Dory2Cuda {
         let (mut logits, hit) = self.eval_logits(ids)?;
         stats.cached_tokens = hit;
         stats.prefill_secs = t0.elapsed().as_secs_f64();
-        let sampling = sample.filter(|(cfg, _)| cfg.temp > 0.0);
+        let sampling = sample.filter(|(cfg, _)| !cfg.is_greedy());
         let mut rng = sample.map(|(_, seed)| seed.max(1)).unwrap_or(1);
+        let mut pp = model::sample::PresencePenalty::new(
+            sampling.map_or(0.0, |(c, _)| c.presence_penalty),
+            logits.len(),
+        );
         let fast_greedy = sampling.is_none() && self.weights.output.is_q8p();
         let mut tok = match sampling {
-            Some((cfg, _)) => sample_host_logits(&logits, cfg, &mut rng),
+            Some((cfg, _)) => sample_host_logits_with_presence(&mut logits, cfg, &mut rng, &pp),
             None => argmax(&logits),
         };
+        pp.record(tok);
+        out.push(tok);
+        if !sink(tok)
+            || self.cfg.eos_ids.contains(&tok)
+            || out.len() >= max_new
+            || self.history.len() >= self.ctx_cap
+        {
+            return Ok((out, stats));
+        }
+
+        let use_burst = allow_burst
+            && sampling.is_none()
+            && !env_flag("LUNATIC_NO_BURST")
+            && model::suffix::suffix_enabled()
+            && self.chunk >= 2;
+        if use_burst {
+            let mut drafter = model::burst_draft::ShadowBurstDrafter::new(
+                &self.history,
+                prediction_tokens,
+                shadow_views,
+            );
+            let mut gov = model::burst_draft::SpecGovernor::new();
+            let max_draft = (self.chunk - 1).min(7);
+            while out.len() < max_new && self.history.len() < self.ctx_cap {
+                let cap = crate::host::max_burst_draft_tokens(out.len(), max_new, self.history.len(), self.ctx_cap)
+                    .min(max_draft);
+                if let Some(prop) = (cap > 0)
+                    .then(|| drafter.propose(tok, cap))
+                    .flatten()
+                    .filter(|p| gov.allow_spec(p))
+                {
+                    let n_draft = prop.tokens.len();
+                    let mut batch = Vec::with_capacity(1 + n_draft);
+                    batch.push(tok);
+                    batch.extend_from_slice(&prop.tokens);
+                    let tv = Instant::now();
+                    let preds = self.verify_burst_batch(&batch)?;
+                    let n_acc = (0..n_draft).take_while(|&j| preds[j] == batch[j + 1]).count();
+                    let bonus = preds[n_acc];
+
+                    let mut stopped_at: Option<usize> = None;
+                    for (j, &dt) in batch[1..1 + n_acc].iter().enumerate() {
+                        out.push(dt);
+                        if !sink(dt) || self.cfg.eos_ids.contains(&dt) || out.len() >= max_new {
+                            stopped_at = Some(j + 1);
+                            break;
+                        }
+                    }
+                    let eff_keep = stopped_at.unwrap_or(n_acc + 1);
+                    self.commit_burst_batch(&batch, eff_keep)?;
+                    let elapsed = tv.elapsed().as_secs_f64();
+                    stats.verify_secs += elapsed;
+                    stats.rounds += 1;
+                    stats.drafted += n_draft;
+                    stats.accepted += n_acc;
+                    drafter.record_outcome(&prop, n_acc, bonus);
+                    drafter.push_committed(&batch[..eff_keep]);
+                    gov.record_spec_step(elapsed * 1e3, eff_keep);
+
+                    if stopped_at.is_some() || out.len() >= max_new {
+                        break;
+                    }
+                    tok = bonus;
+                    out.push(tok);
+                    if !sink(tok)
+                        || self.cfg.eos_ids.contains(&tok)
+                        || out.len() >= max_new
+                        || self.history.len() >= self.ctx_cap
+                    {
+                        break;
+                    }
+                    continue;
+                }
+
+                let tv = Instant::now();
+                let next = if fast_greedy {
+                    self.step_greedy(tok)?
+                } else {
+                    logits = self.step(tok)?;
+                    argmax(&logits)
+                };
+                let elapsed = tv.elapsed().as_secs_f64();
+                stats.verify_secs += elapsed;
+                stats.rounds += 1;
+                drafter.push_committed(&[tok]);
+                gov.record_plain_step(elapsed * 1e3);
+                tok = next;
+                out.push(tok);
+                if !sink(tok)
+                    || self.cfg.eos_ids.contains(&tok)
+                    || out.len() >= max_new
+                    || self.history.len() >= self.ctx_cap
+                {
+                    break;
+                }
+            }
+            return Ok((out, stats));
+        }
+
         loop {
+            let tv = Instant::now();
+            tok = if fast_greedy {
+                self.step_greedy(tok)?
+            } else {
+                logits = self.step(tok)?;
+                match sampling {
+                    Some((cfg, _)) => sample_host_logits_with_presence(&mut logits, cfg, &mut rng, &pp),
+                    None => argmax(&logits),
+                }
+            };
+            pp.record(tok);
+            stats.rounds += 1;
+            stats.verify_secs += tv.elapsed().as_secs_f64();
             out.push(tok);
             if !sink(tok)
                 || self.cfg.eos_ids.contains(&tok)
@@ -2332,18 +2993,6 @@ impl Dory2Cuda {
             {
                 break;
             }
-            let tv = Instant::now();
-            tok = if fast_greedy {
-                self.step_greedy(tok)?
-            } else {
-                logits = self.step(tok)?;
-                match sampling {
-                    Some((cfg, _)) => sample_host_logits(&logits, cfg, &mut rng),
-                    None => argmax(&logits),
-                }
-            };
-            stats.rounds += 1;
-            stats.verify_secs += tv.elapsed().as_secs_f64();
         }
         Ok((out, stats))
     }
@@ -2404,11 +3053,79 @@ impl Dory2Cuda {
         }
         let reused = self.prime(prefix)?;
         let slot = self.anchor_slot_of(prefix).context("primed prefix has no anchor")?;
-        for s in suffixes {
-            self.restore(slot)?;
-            self.last_prefix_hit = prefix.len();
-            out.push(self.feed(s, true)?.context("prefill produced no logits")?);
+        let eff_cap = self.chunk.min(self.ctx_cap.saturating_sub(prefix.len()));
+        if suffixes.len() < 2 || eff_cap < 2 {
+            for s in suffixes {
+                self.restore(slot)?;
+                self.last_prefix_hit = prefix.len();
+                out.push(self.feed(s, true)?.context("prefill produced no logits")?);
+            }
+            return Ok((out, reused + (suffixes.len() - 1) * prefix.len()));
+        }
+
+        // Pack independent suffixes into read-only segmented sub-batches of <= `eff_cap` tokens.
+        self.restore(slot)?;
+        self.last_prefix_hit = prefix.len();
+        let mut idx = 0usize;
+        while idx < suffixes.len() {
+            if suffixes[idx].len() > eff_cap {
+                self.restore(slot)?;
+                out.push(self.feed(suffixes[idx], true)?.context("prefill produced no logits")?);
+                self.restore(slot)?;
+                idx += 1;
+                continue;
+            }
+            let mut packed = Vec::new();
+            let mut segs = Vec::new();
+            while idx < suffixes.len() && packed.len() + suffixes[idx].len() <= eff_cap {
+                let off = packed.len();
+                packed.extend_from_slice(suffixes[idx]);
+                segs.push((off, suffixes[idx].len()));
+                idx += 1;
+            }
+            if segs.len() == 1 {
+                self.restore(slot)?;
+                out.push(self.feed(&packed, true)?.context("prefill produced no logits")?);
+                self.restore(slot)?;
+            } else {
+                out.extend(self.run_batch_segmented(&packed, &segs)?);
+            }
         }
         Ok((out, reused + (suffixes.len() - 1) * prefix.len()))
+    }
+
+    /// Read-only segmented batch pass: runs all dense GEMMs/norms/adapters once over `packed`
+    /// while isolating NoPE attention and DeltaProduct state per segment `(seg_off, seg_len)`.
+    /// Live prefix KV `[0..pos0)` and `gdp_state`/`gdp_tail` remain unmodified.
+    fn run_batch_segmented(&mut self, packed: &[u32], segs: &[(usize, usize)]) -> Result<Vec<Vec<f32>>> {
+        self.ctx.bind()?;
+        let n = packed.len();
+        let d = self.cfg.n_embd;
+        let toks: Vec<i32> = packed.iter().map(|&t| t as i32).collect();
+        self.sc.tokens.write_async(0, bytemuck::cast_slice(&toks), &self.stream)?;
+        self.sc.pos.write_async(0, &(self.history.len() as i32).to_le_bytes(), &self.stream)?;
+        self.launch_batch_body_ex(n, 0, Some(segs))?;
+
+        let out_w = &self.weights.output;
+        let mut results = Vec::with_capacity(segs.len());
+        for &(seg_off, seg_len) in segs {
+            let last = ((seg_off + seg_len - 1) * d * 4) as u64;
+            let mut e = self.elem_args(DORY2_OP_NORM, 1, d);
+            e.x = self.sc.x.ptr() + last;
+            e.w = self.weights.output_norm.ptr();
+            (e.out, e.out_bf16, e.out_q8, e.out_ds) = self.emit_ptrs(
+                &self.sc.hn,
+                self.lin_uses_f32x(out_w, 1),
+                self.lin_needs_bf16(out_w, 1),
+                self.lin_needs_q8(out_w, 1),
+            );
+            self.launch_elem(&mut e, [1, 1, 1])?;
+            self.launch_proj(out_w, &self.sc.hn, 0, self.sc.logits.ptr(), 1)?;
+            self.stream.synchronize()?;
+            let mut logits = vec![0f32; self.cfg.n_vocab];
+            self.sc.logits.read(0, bytemuck::cast_slice_mut(&mut logits))?;
+            results.push(logits);
+        }
+        Ok(results)
     }
 }

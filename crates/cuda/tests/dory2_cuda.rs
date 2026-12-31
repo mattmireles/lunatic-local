@@ -532,13 +532,13 @@ fn dory2_cuda_eval_logits_batch_invariants() -> Result<()> {
         assert_eq!(argmax(row), X_TOKEN as usize, "suffix {i}: the biased token must win");
     }
 
-    // Each suffix equals a cold engine's single-suffix batch bit-exactly: the
-    // prefix and the suffix take the same batches.
+    // Each suffix matches a cold engine's single-suffix batch within the GEMM-vs-GEMV
+    // partition tolerance (and preserves argmax); reverse-order invariance below stays bit-exact.
     for (i, s) in refs.iter().enumerate() {
         let mut fresh = engine(ord, &t, opts(CTX, 2, 4, 32))?;
         let (one, hit) = fresh.eval_logits_batch(&prefix, &[s])?;
         assert_eq!(hit, 0, "suffix {i}: a fresh engine primes the prefix cold");
-        assert_identical(&format!("batch suffix {i} vs one-suffix batch"), &rows[i], &one[0]);
+        assert_matches(&format!("batch suffix {i} vs one-suffix batch"), &rows[i], &one[0], TOL_ABS, TOL_REL, true);
     }
 
     // The chat turn after the batch still reuses the prefix (Review Focus 3).
@@ -567,7 +567,8 @@ fn dory2_cuda_eval_logits_batch_invariants() -> Result<()> {
     // Repeating a batch on the same engine reuses the primed prefix in full.
     let (again, hit) = e.eval_logits_batch(&prefix, &refs[..1])?;
     assert_eq!(hit, prefix.len(), "the primed prefix anchor is still there");
-    assert_identical("repeated batch suffix 0", &again[0], &rows[0]);
+    // Repeating a batch with fewer suffixes matches within the GEMM partition tolerance.
+    assert_matches("repeated batch suffix 0", &again[0], &rows[0], TOL_ABS, TOL_REL, true);
 
     // Q = 0 returns nothing and changes nothing.
     let (none, zero_hit) = e.eval_logits_batch(&prefix, &[])?;
@@ -787,7 +788,7 @@ fn greedy_matches_eval_logits_and_seeded_sampling_repeats() -> Result<()> {
     // Sampled (temp 0.6, top_k 20, top_p 0.95): the same seed on a fresh lane
     // repeats, and a different seed draws different tokens.
     let t2 = toy_with(None);
-    let cfg = CudaSampleCfg { temp: 0.6, top_k: 20, top_p: 0.95, min_p: 0.0 };
+    let cfg = CudaSampleCfg { temp: 0.6, top_k: 20, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 };
     let run = |seed: u64| -> Result<Vec<u32>> {
         let mut s = engine(ord, &t2, opts(CTX, 2, 4, 32))?;
         let mut emitted = Vec::new();
@@ -1180,5 +1181,229 @@ fn dory2_fast_kernels_match_generic_and_step_greedy() -> Result<()> {
             tok = ta;
         }
     }
+    Ok(())
+}
+
+#[test]
+fn dory2_cuda_burst_edit_matches_plain_greedy() -> Result<()> {
+    if !cuda::runtime::has_cuda_gpu() {
+        return Ok(());
+    }
+    let ord = 0usize;
+    let t = toy();
+    let p = prompt();
+    let mut eng = engine(ord, &t, opts(CTX, 2, 4, 32))?;
+    let (plain, plain_st) = eng.generate_stream(&p, 24, None, &mut |_| true)?;
+    assert_eq!(plain.len(), 24);
+    assert_eq!(plain_st.rounds, 23);
+
+    // 1. Exact prediction match -> full BurstEdit acceleration + bit-exact token parity.
+    let mut eng1 = engine(ord, &t, opts(CTX, 2, 4, 32))?;
+    let (burst_exact, st_exact) = eng1.generate_stream_with_burst(&p, 24, None, Some(&plain), &[], &mut |_| true)?;
+    assert_eq!(burst_exact, plain, "Dory2 BurstEdit exact prediction diverged from plain M=1");
+    assert!(st_exact.accepted > 0, "expected Dory2 BurstEdit to accept drafted tokens");
+    assert!(st_exact.rounds < plain_st.rounds, "expected fewer rounds ({} < {})", st_exact.rounds, plain_st.rounds);
+
+    // 2. Partially corrupted prediction (exercises rollback + partial replay!) -> still bit-exact!
+    let mut partial = plain.clone();
+    partial[5] = (partial[5] + 1) % 288;
+    partial[14] = (partial[14] + 2) % 288;
+    let mut eng2 = engine(ord, &t, opts(CTX, 2, 4, 32))?;
+    let (burst_partial, st_partial) = eng2.generate_stream_with_burst(&p, 24, None, Some(&partial), &[], &mut |_| true)?;
+    assert_eq!(burst_partial, plain, "Dory2 BurstEdit partial-accept rollback diverged from plain M=1");
+    assert!(st_partial.drafted > 0, "expected Dory2 BurstEdit to draft on partial prediction");
+    Ok(())
+}
+
+#[test]
+fn dory2_cuda_on_load_q8_0_and_q4_1_match_bf16_oracle() -> Result<()> {
+    if !cuda::runtime::has_cuda_gpu() {
+        return Ok(());
+    }
+    let dev = Device::get(0)?;
+    let t = toy();
+    let p = prompt();
+    let o = opts(CTX, 2, 4, 32);
+
+    let mut e_bf16 = Dory2Cuda::open_on_device_with_quant(dev, &t.g, &t.sc, o.ctx, o.chunk, o, model::dory2::Dory2Quant::Bf16)?;
+    let mut e_q8 = Dory2Cuda::open_on_device_with_quant(dev, &t.g, &t.sc, o.ctx, o.chunk, o, model::dory2::Dory2Quant::Q8_0)?;
+    let mut e_q4 = Dory2Cuda::open_on_device_with_quant(dev, &t.g, &t.sc, o.ctx, o.chunk, o, model::dory2::Dory2Quant::Q4_1)?;
+    assert_eq!(e_bf16.quant(), model::dory2::Dory2Quant::Bf16);
+    assert_eq!(e_q8.quant(), model::dory2::Dory2Quant::Q8_0);
+    assert_eq!(e_q4.quant(), model::dory2::Dory2Quant::Q4_1);
+
+    let (l_bf16, _) = e_bf16.eval_logits(&p)?;
+    let (l_q8, _) = e_q8.eval_logits(&p)?;
+    let (l_q4, _) = e_q4.eval_logits(&p)?;
+
+    let cos = |a: &[f32], b: &[f32]| -> f64 {
+        let dot: f64 = a.iter().zip(b).map(|(&x, &y)| x as f64 * y as f64).sum();
+        let na: f64 = a.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>().sqrt();
+        let nb: f64 = b.iter().map(|&y| (y as f64) * (y as f64)).sum::<f64>().sqrt();
+        dot / (na * nb)
+    };
+    let c_q8 = cos(&l_bf16, &l_q8);
+    let c_q4 = cos(&l_bf16, &l_q4);
+    eprintln!("Dory2 CUDA on-load quant cosine vs BF16: Q8_0={c_q8:.6}, Q4_1={c_q4:.6}");
+    assert!(c_q8 > 0.999, "Q8_0 cosine {c_q8:.6} too low");
+    assert!(c_q4 > 0.97, "Q4_1 cosine {c_q4:.6} too low");
+
+    // Verify Q8_0 & Q4_1 step_greedy + BurstEdit parity against their own plain M=1.
+    for q in [model::dory2::Dory2Quant::Q8_0, model::dory2::Dory2Quant::Q4_1] {
+        let mut a = Dory2Cuda::open_on_device_with_quant(dev, &t.g, &t.sc, o.ctx, o.chunk, o, q)?;
+        let (plain, plain_st) = a.generate_stream(&p, 16, None, &mut |_| true)?;
+        let mut b = Dory2Cuda::open_on_device_with_quant(dev, &t.g, &t.sc, o.ctx, o.chunk, o, q)?;
+        let (burst, burst_st) = b.generate_stream_with_burst(&p, 16, None, Some(&plain), &[], &mut |_| true)?;
+        assert_eq!(burst, plain, "Dory2 {q:?} BurstEdit diverged from plain M=1");
+        assert!(burst_st.accepted > 0 && burst_st.rounds < plain_st.rounds);
+    }
+    Ok(())
+}
+
+#[test]
+fn dory2_cuda_eval_logits_batch_segmented_invariants() -> Result<()> {
+    let Some(ord) = test_device_ord() else {
+        eprintln!("skip: no CUDA device");
+        return Ok(());
+    };
+    let t = toy();
+    let dev = Device::get(ord)?;
+    // Use chunk=16 so 5 suffixes (lengths 3, 5, 4, 6, 3 = 21 tokens) span multiple sub-batches
+    // AND include a trailing singleton sub-batch!
+    let o = opts(128, 2, 4, 16);
+    let prefix: Vec<u32> = (0..12u32).map(|i| 1 + (i * 5) % 24).collect();
+    let s0: Vec<u32> = vec![3, 7, 11];
+    let s1: Vec<u32> = vec![2, 6, 10, 14, 18];
+    let s2: Vec<u32> = vec![4, 8, 12, 16];
+    let s3: Vec<u32> = vec![5, 9, 13, 17, 21, 1];
+    let s4: Vec<u32> = vec![15, 19, 23];
+    let suffixes: Vec<&[u32]> = vec![&s0, &s1, &s2, &s3, &s4];
+    let rev_suffixes: Vec<&[u32]> = suffixes.iter().rev().copied().collect();
+
+    for q in [model::dory2::Dory2Quant::Bf16, model::dory2::Dory2Quant::Q8_0] {
+        let mut e = Dory2Cuda::open_on_device_with_quant(dev, &t.g, &t.sc, o.ctx, o.chunk, o, q)?;
+        for loops in [1usize, 2, 4] {
+            e.set_loops(loops)?;
+
+            // Sequential oracle: prime(prefix) once, then each suffix individually.
+            let mut seq_ref = Vec::with_capacity(suffixes.len());
+            for suf in &suffixes {
+                e.reset_state()?;
+                let (mut one, _) = e.eval_logits_batch(&prefix, &[suf])?;
+                seq_ref.push(one.pop().unwrap());
+            }
+
+            // Segmented forward order.
+            e.reset_state()?;
+            let (bat_fwd, reused_fwd) = e.eval_logits_batch(&prefix, &suffixes)?;
+            assert_eq!(bat_fwd.len(), suffixes.len());
+            assert_eq!(reused_fwd, (suffixes.len() - 1) * prefix.len());
+
+            // Segmented reverse order -> must be 0.000000 diff!
+            let (bat_rev, reused_rev) = e.eval_logits_batch(&prefix, &rev_suffixes)?;
+            assert_eq!(reused_rev, suffixes.len() * prefix.len());
+
+            let mut max_seq = 0.0f32;
+            let mut max_rev = 0.0f32;
+            let mut min_cos = 1.0f64;
+            for i in 0..suffixes.len() {
+                let ds = seq_ref[i]
+                    .iter()
+                    .zip(&bat_fwd[i])
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0f32, f32::max);
+                let dr = bat_fwd[i]
+                    .iter()
+                    .zip(&bat_rev[suffixes.len() - 1 - i])
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0f32, f32::max);
+                let dot: f64 = seq_ref[i].iter().zip(&bat_fwd[i]).map(|(&a, &b)| a as f64 * b as f64).sum();
+                let na = seq_ref[i].iter().map(|&a| (a as f64) * (a as f64)).sum::<f64>().sqrt();
+                let nb = bat_fwd[i].iter().map(|&b| (b as f64) * (b as f64)).sum::<f64>().sqrt();
+                let c = dot / (na * nb);
+                min_cos = min_cos.min(c);
+                max_seq = max_seq.max(ds);
+                max_rev = max_rev.max(dr);
+                assert_eq!(argmax(&bat_fwd[i]), argmax(&seq_ref[i]), "Dory2 ({q:?}, K={loops}) argmax mismatch on suffix {i}");
+            }
+            eprintln!(
+                "Dory2 segmented ({q:?}, K={loops}): min_cos={min_cos:.6}, max_seq_diff={max_seq:.6}, order_rev_diff={max_rev:.6}"
+            );
+            let cos_min = if q == model::dory2::Dory2Quant::Bf16 { 0.9999 } else { 0.985 };
+            assert!(min_cos > cos_min, "Dory2 ({q:?}, K={loops}) min_cos {min_cos:.6} < {cos_min}");
+            assert_eq!(max_rev, 0.0, "Dory2 ({q:?}, K={loops}) reverse-order invariance broken: {max_rev:.6}");
+
+            // Follow-up chat decode sharing prefix must match cold decode bit-exact.
+            let mut cont = prefix.clone();
+            cont.extend_from_slice(&s0);
+            let (warm_gen, _) = e.generate_stream(&cont, 8, None, &mut |_| true)?;
+            e.reset_state()?;
+            let (cold_gen, _) = e.generate_stream(&cont, 8, None, &mut |_| true)?;
+            assert_eq!(warm_gen, cold_gen, "follow-up decode after segmented eval_logits_batch diverged");
+        }
+
+        // Edge cases: Q=0, Q=1, empty prefix.
+        let (empty_res, r0) = e.eval_logits_batch(&prefix, &[])?;
+        assert!(empty_res.is_empty() && r0 == 0);
+        let (one_res, _) = e.eval_logits_batch(&prefix, &[&s0])?;
+        assert_eq!(one_res.len(), 1);
+        let (nopfx_res, r_np) = e.eval_logits_batch(&[], &[&s0, &s1])?;
+        assert_eq!(nopfx_res.len(), 2);
+        assert_eq!(r_np, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn dory2_cuda_kv_snapshot_round_trip() -> Result<()> {
+    let Some(ord) = test_device_ord() else {
+        eprintln!("skip: no CUDA device");
+        return Ok(());
+    };
+    let t = toy();
+    let dev = Device::get(ord)?;
+    let o = opts(128, 2, 4, 32);
+    let snap = std::env::temp_dir().join(format!("lunatic_dory2_kv_snap_{}.kv", std::process::id()));
+    let _ = std::fs::remove_file(&snap);
+
+    let turn1: Vec<u32> = (0..18u32).map(|i| 1 + (i * 5) % 24).collect();
+    let suffix: Vec<u32> = vec![4, 9, 14, 19];
+
+    // Save at non-default loops = 3.
+    let mut r1 = Dory2Cuda::open_on_device(dev, &t.g, &t.sc, o.ctx, o.chunk, o)?;
+    r1.set_loops(3)?;
+    r1.set_kv_snapshot_path(Some(snap.clone()))?;
+    let (_t1, _) = r1.generate_stream(&turn1, 6, None, &mut |_| true)?;
+    let saved_hist = r1.tok_hist().to_vec();
+    assert!(r1.save_kv_snapshot()?);
+
+    let mut turn2 = saved_hist.clone();
+    turn2.extend_from_slice(&suffix);
+    let (ref_out, _) = r1.generate_stream(&turn2, 8, None, &mut |_| true)?;
+
+    // Fresh engine starting at default loops = 2 -> restore switches cleanly to loops = 3!
+    let mut r2 = Dory2Cuda::open_on_device(dev, &t.g, &t.sc, o.ctx, o.chunk, o)?;
+    r2.set_kv_snapshot_path(Some(snap.clone()))?;
+    assert!(r2.restore_kv_snapshot()?);
+    assert_eq!(r2.loops(), 3, "restored Dory2 must adopt snapshot loop count");
+    assert_eq!(r2.tok_hist(), saved_hist.as_slice());
+
+    let (got_out, _) = r2.generate_stream(&turn2, 8, None, &mut |_| true)?;
+    assert_eq!(r2.last_prefix_hit(), saved_hist.len());
+    assert_eq!(got_out, ref_out, "Dory2Cuda restored Turn-2 output must be bit-exact");
+
+    // Mismatched ctx -> ignored cleanly.
+    let mut r_bad = Dory2Cuda::open_on_device(dev, &t.g, &t.sc, 256, o.chunk, opts(256, 2, 4, 32))?;
+    r_bad.set_kv_snapshot_path(Some(snap.clone()))?;
+    assert!(!r_bad.restore_kv_snapshot()?);
+    assert!(r_bad.tok_hist().is_empty());
+
+    // Truncated/corrupt -> ignored cleanly.
+    std::fs::write(&snap, b"QKC1short")?;
+    assert!(!r2.restore_kv_snapshot()?);
+    assert!(r2.tok_hist().is_empty());
+
+    let _ = std::fs::remove_file(&snap);
+    eprintln!("Dory2Cuda KV snapshot round-trip (loops=3, hit={}, 8/8 bit-exact) PASSED!", saved_hist.len());
     Ok(())
 }

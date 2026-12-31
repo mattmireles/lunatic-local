@@ -10,7 +10,7 @@
 use crate::params::{GlimmerDf2Args, GlimmerElemArgs, QscQuantXArgs};
 use crate::qsc_cuda::{pdl_cfg, stream_bytes_per_block, QscLinear};
 use crate::runner::{env_flag, try_capture_graph};
-use crate::runtime::{copy_dtod_async, Context, DeviceBuffer, GraphExec, Kernels, MemBuffer, Sm, Stream};
+use crate::runtime::{copy_dtod_async, copy_uva_async, Context, DeviceBuffer, GraphExec, Kernels, MemBuffer, Sm, Stream};
 use crate::weights::upload_f32s;
 use anyhow::{ensure, Context as _, Result};
 use gguf::Gguf;
@@ -243,8 +243,10 @@ fn upload_small_proj_fast(
     let e = dsc.tensor(name).with_context(|| format!("missing .qsc tensor {name}"))?;
     let cols = e.dims[0] as usize;
     let rows = e.rows as usize;
+    let sm_count = ctx.device().sm_count().unwrap_or(82).max(1) as u32;
+    let compact_bw = sm == Sm::Sm121a || (sm == Sm::Sm120a && sm_count <= 84);
     let quant_trunk = !matches!(fc_canon, Canonical::Bf16 | Canonical::F16 | Canonical::F32);
-    let want_q8 = ((sm == Sm::Sm121a && fc_canon == Canonical::Nvfp4)
+    let want_q8 = ((compact_bw && fc_canon == Canonical::Nvfp4)
         || (env_flag("LUNATIC_DF2_Q8_CONV") && quant_trunk))
         && !env_flag("LUNATIC_DF2_BF16_CONV");
     if want_q8 && matches!(e.canonical, Canonical::Bf16 | Canonical::F16 | Canonical::F32) && (cols & 63) == 0 {
@@ -283,12 +285,12 @@ fn upload_small_proj_fast(
     QscLinear::from_host_streams(ctx, Canonical::Bf16, &bf_bytes, &[], lin.rows, lin.cols, sc_opt)
 }
 
-fn lin_needs_q8_acts(w: &QscLinear, sm: Sm, m: usize) -> bool {
+fn lin_needs_q8_acts(w: &QscLinear, kernels: &Kernels, m: usize) -> bool {
     if matches!(w.canonical, Canonical::Bf16 | Canonical::F16 | Canonical::F32) {
         false
     } else if w.nvfp4_rep_sm120 {
-        QscLinear::nvfp4_rep_needs_q8(sm, m)
-    } else if m >= 128 && sm.has_nvfp4_hw() && w.mxfp8_q8_sm120.is_some() && !env_flag("LUNATIC_NO_DF2_MXFP8") {
+        QscLinear::nvfp4_rep_needs_q8_for(kernels, m)
+    } else if m >= 128 && kernels.sm.has_nvfp4_hw() && w.mxfp8_q8_sm120.is_some() && !env_flag("LUNATIC_NO_DF2_MXFP8") {
         false
     } else {
         true
@@ -1232,12 +1234,14 @@ impl GlimmerDFlash2Cuda {
             .map_or(self.w_sel_hidden.canonical, |l| l.w_attn_conv_proj.canonical)
     }
 
-    fn allow_w4a4_head(sm: Sm) -> bool {
-        (sm == Sm::Sm121a || env_flag("LUNATIC_DF2_HEAD_W4A4")) && !env_flag("LUNATIC_DF2_HEAD_W4A16")
+    fn allow_w4a4_head(kernels: &Kernels) -> bool {
+        // Keep `W4A4` shortlist head on `Sm121a` (LPDDR5x); discrete `Sm120a` GDDR7 sees only 0.02 ms
+        // difference vs `W4A16` while `W4A16` preserves higher draft acceptance (+14.6% on 2x RTX 5070 Ti).
+        (kernels.sm == Sm::Sm121a || env_flag("LUNATIC_DF2_HEAD_W4A4")) && !env_flag("LUNATIC_DF2_HEAD_W4A16")
     }
 
-    fn propose_mode_flags(sm: Sm) -> u8 {
-        u8::from(Self::allow_w4a4_head(sm))
+    fn propose_mode_flags(kernels: &Kernels) -> u8 {
+        u8::from(Self::allow_w4a4_head(kernels))
             | (u8::from(env_flag("LUNATIC_NO_FUSED_NVFP4_QUANT")) << 1)
     }
 
@@ -1548,7 +1552,7 @@ impl GlimmerDFlash2Cuda {
         let use_pdl = false;
 
         let need_q8 = !self.w_fc.nvfp4_rep_sm120
-            || QscLinear::nvfp4_rep_needs_q8(kernels.sm, count);
+            || QscLinear::nvfp4_rep_needs_q8_for(kernels, count);
         if need_q8 {
             let mut qa = QscQuantXArgs {
                 x_bf16: taps_bf16_ptr,
@@ -1723,11 +1727,11 @@ impl GlimmerDFlash2Cuda {
         };
         let need_q8 = !self.w_fc.nvfp4_rep_sm120
             || !lm_is_rep
-            || QscLinear::nvfp4_rep_needs_q8(kernels.sm, block_m);
-        let conv_needs_q8 = lin_needs_q8_acts(&self.w_sel_hidden, kernels.sm, steps)
+            || QscLinear::nvfp4_rep_needs_q8_for(kernels, block_m);
+        let conv_needs_q8 = lin_needs_q8_acts(&self.w_sel_hidden, kernels, steps)
             || self.layers.iter().any(|lw| {
-                lin_needs_q8_acts(&lw.w_attn_conv_proj, kernels.sm, block_m)
-                    || lin_needs_q8_acts(&lw.w_ffn_conv_proj, kernels.sm, block_m)
+                lin_needs_q8_acts(&lw.w_attn_conv_proj, kernels, block_m)
+                    || lin_needs_q8_acts(&lw.w_ffn_conv_proj, kernels, block_m)
             });
         let xn_needs_q8 = need_q8 || conv_needs_q8;
         let xn_q8 = if xn_needs_q8 { self.d_blk_xn_q8.ptr() } else { 0 };
@@ -2192,7 +2196,7 @@ impl GlimmerDFlash2Cuda {
             Some(sl) => (&sl.w_short, sl.d_sl_ids.ptr(), sl.total_len),
             None => (target_w_out, 0u64, target_w_out.rows),
         };
-        let allow_w4a4_head = Self::allow_w4a4_head(kernels.sm);
+        let allow_w4a4_head = Self::allow_w4a4_head(kernels);
         lm_head.launch_prequant_w4a4(
             kernels,
             stream,
@@ -2359,6 +2363,24 @@ impl GlimmerDFlash2Cuda {
     }
 
     /// Enqueue `propose_block` onto `stream` without host synchronization, returning `(want, d_out_block_ptr)`.
+    fn ensure_mask_embed_ready(&mut self, target_embed: &MemBuffer, stream: &Stream) -> Result<()> {
+        if self.mask_embed_ready {
+            return Ok(());
+        }
+        let row_bytes = self.cfg.h * 2;
+        let off = (self.cfg.mask_token_id as usize).saturating_mul(row_bytes);
+        ensure!(
+            off.saturating_add(row_bytes) <= target_embed.len(),
+            "DFlash-2 target_embed too small for mask_token_id={} (need {} bytes, got {})",
+            self.cfg.mask_token_id,
+            off + row_bytes,
+            target_embed.len()
+        );
+        copy_uva_async(self.d_mask_embed.ptr(), target_embed.ptr() + off as u64, row_bytes, stream)?;
+        self.mask_embed_ready = true;
+        Ok(())
+    }
+
     pub fn enqueue_propose_block(
         &mut self,
         kernels: &Kernels,
@@ -2389,7 +2411,7 @@ impl GlimmerDFlash2Cuda {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.20f32)
             .clamp(0.0, 1.0);
-        let vit_key = (use_viterbi, viterbi_gamma.to_bits(), Self::propose_mode_flags(kernels.sm));
+        let vit_key = (use_viterbi, viterbi_gamma.to_bits(), Self::propose_mode_flags(kernels));
         if self.viterbi_captured_mode != Some(vit_key) {
             self.viterbi_captured_mode = Some(vit_key);
             self.propose8_warmed = false;
@@ -2398,13 +2420,7 @@ impl GlimmerDFlash2Cuda {
             self.propose16_graph = None;
         }
 
-        if !self.mask_embed_ready {
-            let row_bytes = self.cfg.h * 2;
-            let src = target_embed.ptr() + (self.cfg.mask_token_id as usize * self.cfg.h * 2) as u64;
-            copy_dtod_async(self.d_mask_embed.ptr(), src, row_bytes, stream)?;
-            self.mask_embed_ready = true;
-        }
-
+        self.ensure_mask_embed_ready(target_embed, stream)?;
         let frame = [pos as u32, anchor, pos as u32, 0u32, 0u32, 0u32, 0u32, 0u32];
         self.d_frame.write_async(0, bytemuck::cast_slice(&frame), stream)?;
 
@@ -2563,12 +2579,7 @@ impl GlimmerDFlash2Cuda {
             "unsupported Glimmer DFlash-2 tree_nodes={tree_nodes} (expected 16, 32, 48, or 64)"
         );
         ensure!(self.cfg.block_size == 16, "DFlash-2 tree requires block_size=16");
-        if !self.mask_embed_ready {
-            let row_bytes = self.cfg.h * 2;
-            let src = target_embed.ptr() + (self.cfg.mask_token_id as usize * self.cfg.h * 2) as u64;
-            copy_dtod_async(self.d_mask_embed.ptr(), src, row_bytes, stream)?;
-            self.mask_embed_ready = true;
-        }
+        self.ensure_mask_embed_ready(target_embed, stream)?;
         let default_tree_temp = if self.cfg.logit_scale < 0.5 {
             2.0
         } else if let Some(ov) = tree_temp_override {
@@ -2599,7 +2610,7 @@ impl GlimmerDFlash2Cuda {
             dst_tokens_ptr,
             dst_frame_ptr,
             0u32,
-            Self::propose_mode_flags(kernels.sm),
+            Self::propose_mode_flags(kernels),
         );
         let use_graph = !env_flag("INK_NO_GRAPH");
         if use_graph && tree_nodes == 16 {
@@ -2830,7 +2841,7 @@ impl GlimmerDFlash2Cuda {
                 taps_bf16_ptr + (cur as u64) * tap_row_bytes
             };
 
-            let need_q8 = !self.w_fc.nvfp4_rep_sm120 || QscLinear::nvfp4_rep_needs_q8(kernels.sm, take);
+            let need_q8 = !self.w_fc.nvfp4_rep_sm120 || QscLinear::nvfp4_rep_needs_q8_for(kernels, take);
             if need_q8 {
                 let mut qa = QscQuantXArgs {
                     x_bf16: chunk_taps_ptr,
@@ -2884,7 +2895,7 @@ impl GlimmerDFlash2Cuda {
                 )?;
             }
 
-            let allow_w4a4_kv_commit = kernels.sm == Sm::Sm121a
+            let allow_w4a4_kv_commit = kernels.sm.has_nvfp4_hw()
                 && take >= 128
                 && !need_q8
                 && !env_flag("LUNATIC_NO_W4A4_DF2_KV_COMMIT");
@@ -3107,12 +3118,7 @@ impl GlimmerDFlash2Cuda {
             self.max_batch_rows
         );
 
-        if !self.mask_embed_ready {
-            let row_bytes = self.cfg.h * 2;
-            let src = target_embed.ptr() + (self.cfg.mask_token_id as usize * self.cfg.h * 2) as u64;
-            copy_dtod_async(self.d_mask_embed.ptr(), src, row_bytes, stream)?;
-            self.mask_embed_ready = true;
-        }
+        self.ensure_mask_embed_ready(target_embed, stream)?;
 
         let (pages_ptr, pt_ptr, batch_slots_ptr, batch_pos_ptr, batch_anc_ptr, mp_slot) = {
             let ms = self
@@ -3155,11 +3161,11 @@ impl GlimmerDFlash2Cuda {
         };
         let need_q8 = !self.w_fc.nvfp4_rep_sm120
             || !lm_is_rep
-            || QscLinear::nvfp4_rep_needs_q8(kernels.sm, total_m);
-        let conv_needs_q8 = lin_needs_q8_acts(&self.w_sel_hidden, kernels.sm, total_m)
+            || QscLinear::nvfp4_rep_needs_q8_for(kernels, total_m);
+        let conv_needs_q8 = lin_needs_q8_acts(&self.w_sel_hidden, kernels, total_m)
             || self.layers.iter().any(|lw| {
-                lin_needs_q8_acts(&lw.w_attn_conv_proj, kernels.sm, total_m)
-                    || lin_needs_q8_acts(&lw.w_ffn_conv_proj, kernels.sm, total_m)
+                lin_needs_q8_acts(&lw.w_attn_conv_proj, kernels, total_m)
+                    || lin_needs_q8_acts(&lw.w_ffn_conv_proj, kernels, total_m)
             });
         let xn_needs_q8 = need_q8 || conv_needs_q8;
         let xn_q8 = if xn_needs_q8 { self.d_blk_xn_q8.ptr() } else { 0 };
@@ -3200,7 +3206,7 @@ impl GlimmerDFlash2Cuda {
         let conv1_threads: u32 = if h > 4096 && (h % 512 == 0) { 512 } else { 256 };
         let n_layer = self.layers.len();
 
-        let allow_w4a4_df2_attn = kernels.sm == Sm::Sm121a
+        let allow_w4a4_df2_attn = kernels.sm.has_nvfp4_hw()
             && total_m >= 128
             && !env_flag("LUNATIC_NO_W4A4_DF2_ATTN");
 
@@ -3792,7 +3798,7 @@ impl GlimmerDFlash2Cuda {
             Some(sl) => (&sl.w_short, sl.d_sl_ids.ptr(), sl.total_len),
             None => (target_w_out, 0u64, target_w_out.rows),
         };
-        let allow_w4a4_head = Self::allow_w4a4_head(kernels.sm);
+        let allow_w4a4_head = Self::allow_w4a4_head(kernels);
         let bf16_head = total_m >= 128
             && allow_w4a4_head
             && lm_is_rep

@@ -10,6 +10,8 @@ mod expert_io;
 mod pipe;
 #[cfg(target_os = "macos")]
 mod metal;
+#[cfg(target_os = "macos")]
+pub mod ane;
 
 #[cfg(not(target_os = "macos"))]
 pub use device::{enumerate_devices, CoopMatCaps, Gpu, VkDeviceKind, VkDeviceProbe};
@@ -19,7 +21,7 @@ pub use expert_io::GpuExpertIo;
 pub use pipe::{Buf, Item, Pipe, RecordedChain, RecordedCmd};
 
 #[cfg(target_os = "macos")]
-pub use metal::{Buf, CoopMatCaps, Gpu, GpuExpertIo, Item, Pipe, RecordedChain, RecordedCmd, Run};
+pub use metal::{Buf, CoopMatCaps, Gpu, GpuExpertIo, Item, Pipe, RecordedChain, RecordedCmd, Run, SharedEventRef};
 
 /// Contiguous NVMe -> GPU slot read descriptor (`16 KiB` aligned for direct DMA).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

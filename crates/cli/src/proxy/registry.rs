@@ -227,7 +227,32 @@ impl Registry {
 
         let mut facts = BTreeMap::new();
         for (id, model) in &config.models {
-            facts.insert(id.clone(), inspect_model(id, model)?);
+            let fact = inspect_model(id, model)?;
+            if model.args.iter().any(|a| a == "--peer") {
+                match &fact {
+                    Facts::Text(tf)
+                        if !matches!(
+                            tf.dialect,
+                            serve::ModelDialect::Hunyuan | serve::ModelDialect::Dory2
+                        ) => {}
+                    Facts::Text(tf) => {
+                        bail!(
+                            "models.{id}.args: '--peer' is not supported for single-node model dialect {:?}",
+                            tf.dialect
+                        );
+                    }
+                    Facts::Decision { .. } => {
+                        bail!("models.{id}.args: '--peer' is not supported for single-node decision models");
+                    }
+                    Facts::Asr(_) | Facts::Tts(_) | Facts::SpeakerEmbedding(_) => {
+                        bail!(
+                            "models.{id}.args: '--peer' is only supported for CUDA TP=2 LLM models, not {} models",
+                            kind_label(fact.kind())
+                        );
+                    }
+                }
+            }
+            facts.insert(id.clone(), fact);
         }
 
         let mut diar_groups: BTreeMap<String, (PathBuf, BTreeSet<String>)> = BTreeMap::new();
@@ -615,6 +640,12 @@ fn inspect_model(id: &str, model: &Model) -> Result<Facts> {
             path.display()
         );
     }
+    if let Some(info) = lunatic_asr::inspect_model(path)
+        .with_context(|| format!("{field}: inspect ASR checkpoint {}", path.display()))?
+    {
+        ensure!(model.ctx.is_none(), "models.{id}.ctx: ASR models do not accept a context length");
+        return Ok(Facts::Asr(info));
+    }
     let (meta, _tensors, _data_start) = gguf::Gguf::open_header_only(path)
         .with_context(|| format!("{field}: invalid GGUF header"))?;
     let arch = meta
@@ -652,7 +683,7 @@ fn inspect_model(id: &str, model: &Model) -> Result<Facts> {
         "muse-glimmer" => Ok(Facts::Text(TextFacts {
             dialect: serve::ModelDialect::Glimmer,
             is_qwen4: false,
-            supports_tools: false,
+            supports_tools: true,
             trained_ctx: meta.get_u32("muse-glimmer.context_length").unwrap_or(1_048_576),
         })),
         "hunyuan-dense" => Ok(Facts::Text(TextFacts {
@@ -839,6 +870,7 @@ fn build_cold(
                 is_qwen4: text.is_qwen4,
                 supports_vision: false,
                 supports_tools: text.supports_tools,
+                supports_presence_penalty: cfg!(feature = "vulkan") && !cfg!(feature = "cuda"),
                 decision_only: false,
             });
             entry["display_name"] = json!(model.name);
@@ -857,6 +889,7 @@ fn build_cold(
                 is_qwen4: false,
                 supports_vision: false,
                 supports_tools: false,
+                supports_presence_penalty: false,
                 decision_only: true,
             });
             entry["display_name"] = json!(model.name);
@@ -1655,5 +1688,75 @@ groups:
             base.join("models/cohere-transcribe-2.0-nano");
         let err = Registry::inspect_with_devices(cfg, metal()).unwrap_err().to_string();
         assert!(err.contains("groups.audio.diarizer.path"), "{err}");
+    }
+
+    #[test]
+    fn inspect_model_accepts_tinyasr_dir_and_single_tzf_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let pack_dir = dir.path().join("tinyasr");
+        std::fs::create_dir_all(&pack_dir).unwrap();
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"TZF3");
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&7u16.to_le_bytes());
+        buf.extend_from_slice(b"n_langs");
+        buf.extend_from_slice(&2i32.to_le_bytes());
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        for (i, l) in ["en", "de"].iter().enumerate() {
+            let k = format!("lang.{i}");
+            buf.extend_from_slice(&(k.len() as u16).to_le_bytes());
+            buf.extend_from_slice(k.as_bytes());
+            buf.extend_from_slice(&(l.len() as u16).to_le_bytes());
+            buf.extend_from_slice(l.as_bytes());
+        }
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        let file = pack_dir.join("en-de.tzf");
+        std::fs::write(&file, &buf).unwrap();
+
+        let yaml = format!(
+            "models:\n  tiny_dir:\n    path: {}\n  tiny_file:\n    path: {}\ngroups:\n  audio:\n    models: [tiny_dir, tiny_file]\n",
+            pack_dir.display(),
+            file.display()
+        );
+        let reg = inspect_yaml(dir.path(), &yaml, host(true, &[], None)).unwrap();
+        assert_eq!(reg.entries.len(), 2);
+        for id in ["tiny_dir", "tiny_file"] {
+            let surfaces = reg.entries[id].cold["surfaces"].as_array().unwrap();
+            assert!(surfaces.iter().any(|s| s == "audio/transcriptions"), "{id}: {surfaces:?}");
+        }
+    }
+
+    #[test]
+    fn registry_validates_peer_by_model_kind() {
+        let (dir, _cfg) = fixtures::demo();
+        let base = dir.path();
+
+        // TP=2-capable LLM (qwen4) accepts `--peer`.
+        let ok_yaml = r#"
+models:
+  qwen4: {path: ./models/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf, ctx: 8192, args: ["--peer", "sparky2"]}
+groups:
+  g: {models: [qwen4]}
+"#;
+        let reg = inspect_yaml(base, ok_yaml, host(false, &[Some((12, 1))], None)).unwrap();
+        assert!(reg.entries["qwen4"].argv.windows(2).any(|w| w == ["--peer", "sparky2"]));
+
+        // Single-node models (decision, ASR, TTS, speaker, hunyuan-dense) must reject `--peer`.
+        for (name, path, expect) in [
+            ("decision", fixtures::DECISION_GGUF, "decision"),
+            ("asr", "./models/cohere-transcribe-2.0-nano", "CUDA TP=2 LLM"),
+            ("tts", "./models/Qwen3-TTS-12Hz-0.6B-CustomVoice", "CUDA TP=2 LLM"),
+            ("speaker", fixtures::SPEAKER_DIR, "CUDA TP=2 LLM"),
+            ("hunyuan", "./models/Hy-MT3-1.8B-Q4_K_M.gguf", "Hunyuan"),
+        ] {
+            let yaml = format!(
+                "models:\n  m: {{path: {path}, args: [\"--peer\", \"sparky2\"]}}\ngroups:\n  g: {{models: [m]}}\n"
+            );
+            let err = inspect_yaml(base, &yaml, host(false, &[Some((12, 1))], None))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("--peer") && err.contains(expect), "{name}: unexpected error {err}");
+        }
     }
 }

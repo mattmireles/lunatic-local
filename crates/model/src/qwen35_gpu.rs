@@ -11,24 +11,89 @@
 //! - Optional native 1-layer MTP (`nextn_layers == 1`), tied word embeddings (`0.8B–4B`),
 //!   and full `qwen3vl` Vision (`mmproj`) + 3D interleaved M-RoPE (`sections = [11, 11, 10, 0]`).
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use gguf::Gguf;
 use kernels::inkling::*;
 use kernels::qwen4::*;
 use quant::{dequant_row, Canonical};
 use sidecar::Sidecar;
 use std::cell::Cell;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use vk::{Buf, Gpu, Item, Pipe, RecordedCmd};
 
 use crate::burst_draft::{ShadowBurstDrafter, SpecGovernor};
 use crate::qwen35::{Qwen35Config, Qwen35Ffn};
 use crate::qwen35_prefill::{Qwen35Prefill, PF_MAX_SEGS};
-use crate::sample::{sample as sample_logits, Rng, SampleCfg};
+use crate::sample::{sample as sample_logits, sample_penalized, PresencePenalty, Rng, SampleCfg};
 
 const N_PREFIX_SLOTS: usize = 4;
 const Q35_BANK_GROW_STRIDE: usize = 512;
 const Q35_DEFAULT_MAX_BANKS: usize = 6;
 const Q35_MAX_TOTAL_ANCHORS: usize = 12;
+const Q35_KV_SNAPSHOT_MAGIC: u32 = u32::from_le_bytes(*b"Q35S");
+const Q35_KV_SNAPSHOT_VERSION: u32 = 1;
+const Q35_KV_SNAPSHOT_MAX_ANCHORS: usize = 4;
+
+fn q35_kv_snapshot_ident(path: &Path) -> [u64; 3] {
+    let md = std::fs::metadata(path).ok();
+    let name = path.file_name().map_or(&b""[..], |n| n.as_encoded_bytes());
+    let mtime = md
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    [prefix_cache::fnv1a64(name), md.as_ref().map_or(0, |m| m.len()), mtime]
+}
+
+fn q35_put_u64(w: &mut Vec<u8>, v: u64) {
+    w.extend_from_slice(&v.to_le_bytes());
+}
+
+fn q35_snapshot_read_out<W: std::io::Write>(
+    gpu: &Gpu,
+    stage: &Buf,
+    buf: &mut [u8],
+    items: &[Item<'_>],
+    bytes: u64,
+    out: &mut W,
+) -> Result<()> {
+    if bytes == 0 {
+        return Ok(());
+    }
+    gpu.run_items(items, 1)?;
+    gpu.read_buf_at(stage, 0, &mut buf[..bytes as usize])?;
+    out.write_all(&buf[..bytes as usize])?;
+    Ok(())
+}
+
+struct Q35SnapCursor<'a> {
+    b: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Q35SnapCursor<'a> {
+    fn bytes(&mut self, n: usize) -> Result<&'a [u8]> {
+        let s = self
+            .b
+            .get(self.pos..self.pos.saturating_add(n))
+            .context("truncated kv snapshot")?;
+        self.pos += n;
+        Ok(s)
+    }
+
+    fn u64(&mut self) -> Result<u64> {
+        Ok(u64::from_le_bytes(self.bytes(8)?.try_into()?))
+    }
+
+    fn tokens(&mut self, n: usize) -> Result<Vec<u32>> {
+        Ok(self
+            .bytes(n * 4)?
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect())
+    }
+}
 
 fn common_prefix_len_u32(a: &[u32], b: &[u32]) -> usize {
     a.iter().zip(b).take_while(|(x, y)| x == y).count()
@@ -886,10 +951,19 @@ pub(crate) struct ExpsW {
     pub exp_c_bytes: u32,
     pub exp_p_bytes: u32,
     pub pinned_params: bool,
+    /// Per-expert `[n_expert]` NVFP4 companion `.scale` buffer (`keep` index); `None` = all-1.0 or non-NVFP4.
+    pub ws: Option<usize>,
 }
 
 impl ExpsW {
-    fn upload(gpu: &Gpu, sc: &Sidecar, keep: &mut Vec<Buf>, i_dummy: usize, name: &str) -> Result<Self> {
+    fn upload_nvfp4_scales(gpu: &Gpu, g: &Gguf, keep: &mut Vec<Buf>, name: &str, n_exp: usize) -> Result<Option<usize>> {
+        match crate::qwen35::nvfp4_expert_scales(g, name, n_exp)? {
+            Some(scales) => Ok(Some(upload_f32(keep, gpu, &scales)?)),
+            None => Ok(None),
+        }
+    }
+
+    fn upload(gpu: &Gpu, g: &Gguf, sc: &Sidecar, keep: &mut Vec<Buf>, i_dummy: usize, name: &str, n_exp: usize) -> Result<Self> {
         let (ci, pi, canon, dims) = upload_sidecar_tensor(gpu, sc, keep, i_dummy, name)?;
         let k = dims[0] as u32;
         let rows = dims[1] as u32;
@@ -917,8 +991,14 @@ impl ExpsW {
                 exp_c_bytes: 0,
                 exp_p_bytes: 0,
                 pinned_params: false,
+                ws: None,
             });
         }
+        let ws = if canon == Canonical::Nvfp4 {
+            Self::upload_nvfp4_scales(gpu, g, keep, name, n_exp)?
+        } else {
+            None
+        };
         Ok(Self {
             ci,
             pi,
@@ -930,6 +1010,7 @@ impl ExpsW {
             exp_c_bytes: 0,
             exp_p_bytes: 0,
             pinned_params: false,
+            ws,
         })
     }
 
@@ -945,11 +1026,16 @@ impl ExpsW {
             exp_c_bytes: 0,
             exp_p_bytes: 0,
             pinned_params: false,
+            ws: None,
         }
     }
 
-    fn from_stream(b: crate::moe_stream::StreamProjBinding) -> Self {
-        Self {
+    fn from_stream(b: crate::moe_stream::StreamProjBinding, ws: Option<usize>) -> Result<Self> {
+        anyhow::ensure!(
+            b.pinned_params || ws.is_none(),
+            "NVMe MoE streaming with per-expert NVFP4 .scale tensors requires pinned expert params"
+        );
+        Ok(Self {
             ci: b.pool_ci,
             pi: b.pool_pi,
             stage_ci: b.stage_ci,
@@ -960,7 +1046,8 @@ impl ExpsW {
             exp_c_bytes: b.exp_c_bytes,
             exp_p_bytes: b.exp_p_bytes,
             pinned_params: b.pinned_params,
-        }
+            ws,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -980,6 +1067,7 @@ impl ExpsW {
         aux: Q35DecAux,
     ) -> Result<(usize, Vec<u8>, u32, u32)> {
         if self.canon == Canonical::Nvfp4 {
+            let ws_buf = &keep[self.ws.unwrap_or(aux.i_ones_ws)];
             let p = if self.exp_c_bytes == 0 {
                 pipe_nvfp4_id_m(
                     gpu,
@@ -989,7 +1077,7 @@ impl ExpsW {
                     &keep[q8],
                     &keep[sa],
                     &keep[ids_or_dedup],
-                    &keep[aux.i_ones_ws],
+                    ws_buf,
                     &keep[rw],
                     &keep[out],
                 )?
@@ -1007,7 +1095,7 @@ impl ExpsW {
                     &keep[q8],
                     &keep[sa],
                     &keep[ids_or_dedup],
-                    &keep[aux.i_ones_ws],
+                    ws_buf,
                     &keep[rw],
                     &keep[out],
                 )?
@@ -1095,7 +1183,7 @@ impl ExpsW {
             n_blocks: nb,
             act_stride_u32: if apply_rw != 0 || m > 1 { self.k / 4 } else { 0 },
             sa_stride: if apply_rw != 0 || m > 1 { self.k / 32 } else { 0 },
-            apply_rw,
+            apply_rw: if cfg!(target_os = "macos") && k_exp != 8 { apply_rw | (k_exp << 24) } else { apply_rw },
         };
         Ok((
             push_pipe(pipes, p),
@@ -1351,6 +1439,15 @@ fn history_admission_bounds_pinned_replacement_peak() {
     assert_eq!(cache.total_bytes, 1024);
 }
 
+/// Minimum prompt length cached in a batched slot's per-slot prefix snapshot (`--slots > 1`).
+const Q35_BATCH_PREFIX_MIN: usize = 16;
+
+struct Q35BatchSlotSnap {
+    i_gdn_state: usize,
+    i_gdn_conv: usize,
+    tokens: Vec<u32>,
+}
+
 pub struct Qwen35Gpu {
     pub cfg: Qwen35Config,
     pub ctx: u32,
@@ -1417,6 +1514,10 @@ pub struct Qwen35Gpu {
     ms_kv_stride: u32,
     /// Per-slot prompt history (conc mode only).
     slot_hist: Vec<Vec<u32>>,
+    /// Per-slot frozen post-prefill GDN/conv snapshots (`--slots > 1`; empty when `LUNATIC_NO_BATCH_PREFIX=1`).
+    slot_prefix_snaps: Vec<Q35BatchSlotSnap>,
+    /// Cached prefix tokens reused per slot by the most recent `prefill_ragged_slots` call.
+    last_batch_prefix_hits: Vec<usize>,
     i_logits: usize,
     i_argmax: usize,
     // MTP decode buffers
@@ -1427,12 +1528,14 @@ pub struct Qwen35Gpu {
     // GPU-resident grow-on-demand multi-bank history cache + recurrent anchors
     history_cache: Q35HistoryCache,
     active_bank: Option<usize>,
+    kv_snapshot: Option<(PathBuf, [u64; 3])>,
     gpu_kv_tokens: Vec<u32>,
     gpu_mtp_kv_tokens: Vec<u32>,
     // Host-side embedding lookup
     emb_bytes: crate::moe_stream::HostEmbTable,
     emb_canon: Canonical,
     emb_row_bytes: usize,
+    emb_scale: f32,
     tok_hist: Vec<u32>,
     mrope_delta: Cell<i32>,
     stream_bridges: std::collections::HashMap<usize, Vec<RecordedCmd>>,
@@ -1545,7 +1648,7 @@ fn ends_burst(target: u32, proposal: Option<&u32>) -> bool {
 
 #[test]
 fn wave_point_proposals_preserve_target_distribution() {
-    let cfg = SampleCfg { temp: 0.5, top_k: 3, top_p: 1.0, min_p: 0.05 };
+    let cfg = SampleCfg { temp: 0.5, top_k: 3, top_p: 1.0, min_p: 0.05, presence_penalty: 0.0 };
     // After temperature and truncation p=(4/7, 2/7, 1/7, 0).
     for draft in [0, 2, 3] {
         let mut sampler = WaveSampler {
@@ -1726,7 +1829,9 @@ impl Qwen35Gpu {
         let mut mtp_donor: Option<(Gguf, Sidecar, usize)> = None;
         // External donors are a Linux Vulkan feature; the Metal engine path stays untouched.
         if load_mtp && !inline_mtp && cfg!(not(target_os = "macos")) {
-            if let Some(p) = crate::qwen35::discover_qwen35_external_mtp(&g.path, cfg.n_embd) {
+            // Try every header-matching `*mtp*.gguf` candidate in order; skip one that fails to
+            // open / is not a dense FFN block / cannot be sidecar-packed and take the next.
+            for p in crate::qwen35::discover_qwen35_external_mtp_candidates(&g.path, cfg.n_embd) {
                 let opened = (|| -> Result<(Gguf, Sidecar, usize)> {
                     let gm = Gguf::open(&p).with_context(|| format!("open {}", p.display()))?;
                     let mi = crate::qwen35::find_qwen35_mtp_block(&gm, cfg.n_embd)
@@ -1741,21 +1846,23 @@ impl Qwen35Gpu {
                     Ok((gm, scm, mi))
                 })();
                 match opened {
-                    Ok(v) => mtp_donor = Some(v),
+                    Ok(v) => {
+                        mtp_donor = Some(v);
+                        break;
+                    }
                     Err(err) => eprintln!("lunatic-local: skipping external MTP {}: {err:#}", p.display()),
                 }
             }
         }
         let mut has_mtp = load_mtp && (inline_mtp || mtp_donor.is_some());
         let replay_ssm = cfg!(target_os = "macos");
-        // Concurrent decode slots (`--slots N`, N > 1, Linux Vulkan; the macOS `.metal` shaders have
-        // no multislot frame): `N` user slots (capped at 8, one `M = B` pass) plus the single-sequence
-        // scratch at region/state slot 0.
+        // Concurrent decode slots (`--slots N`, N > 1, Vulkan & macOS Metal): `N` user slots
+        // (capped at 8, one `M = B` pass) plus the single-sequence scratch at region/state slot 0.
         let slots_env = std::env::var("LUNATIC_SLOTS")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
             .unwrap_or(1);
-        let n_conc_slots = if slots_env > 1 && !cfg!(target_os = "macos") { slots_env.min(8) } else { 0 };
+        let n_conc_slots = if slots_env > 1 { slots_env.min(8) } else { 0 };
         let conc_regions = if n_conc_slots > 0 { n_conc_slots + 1 } else { 1 };
         let m_cap = if replay_ssm || n_conc_slots > 0 {
             batch_m.max(8)
@@ -1794,6 +1901,7 @@ impl Qwen35Gpu {
         let emb_canon = Canonical::from_ggml(te.ty.context("emb ty")?).context("emb canon")?;
         let emb_row_bytes = (e / emb_canon.block_elems() as usize) * emb_canon.block_bytes() as usize;
         let emb_bytes = crate::moe_stream::HostEmbTable::load(g, "token_embd.weight", is_moe_streaming)?;
+        let emb_scale = crate::qwen35::nvfp4_weight_scale(g, "token_embd.weight")?.unwrap_or(1.0);
 
         // Helper: load one FFN block (trunk or MTP)
         let load_ffn = |keep: &mut Vec<Buf>, pfx: &dyn Fn(&str) -> String| -> Result<Q35FfnW> {
@@ -1818,15 +1926,15 @@ impl Qwen35Gpu {
                     }
                 } else {
                     let (ge, ue, gue) = if fused_gu {
-                        (None, None, Some(ExpsW::upload(gpu, sc, keep, i_dummy, &pfx("ffn_gate_up_exps.weight"))?))
+                        (None, None, Some(ExpsW::upload(gpu, g, sc, keep, i_dummy, &pfx("ffn_gate_up_exps.weight"), n_exp)?))
                     } else {
                         (
-                            Some(ExpsW::upload(gpu, sc, keep, i_dummy, &pfx("ffn_gate_exps.weight"))?),
-                            Some(ExpsW::upload(gpu, sc, keep, i_dummy, &pfx("ffn_up_exps.weight"))?),
+                            Some(ExpsW::upload(gpu, g, sc, keep, i_dummy, &pfx("ffn_gate_exps.weight"), n_exp)?),
+                            Some(ExpsW::upload(gpu, g, sc, keep, i_dummy, &pfx("ffn_up_exps.weight"), n_exp)?),
                             None,
                         )
                     };
-                    let de = ExpsW::upload(gpu, sc, keep, i_dummy, &pfx("ffn_down_exps.weight"))?;
+                    let de = ExpsW::upload(gpu, g, sc, keep, i_dummy, &pfx("ffn_down_exps.weight"), n_exp)?;
                     (ge, ue, gue, de)
                 };
                 let shexp = if sc.tensor(&pfx("ffn_up_shexp.weight")).is_some() {
@@ -1942,9 +2050,18 @@ impl Qwen35Gpu {
             let head_u32_est = if kv_q8 { 68u64 } else { (hd / 2) as u64 };
             let kv_bytes_exact = (ctx as u64)
                 .saturating_mul((n_attn + usize::from(has_mtp)) as u64)
-                .saturating_mul(2 * (nkv as u64) * head_u32_est * 4);
-            // Exact live `i_kv_cache` + compact 256 MiB margin for history anchors.
+                .saturating_mul(2 * (nkv as u64) * head_u32_est * 4)
+                .saturating_mul(conc_regions as u64);
+            let extra_state_exact = if n_conc_slots > 0 {
+                let per_slot = (n_gdn * nv * ds * ds * 4
+                    + n_gdn * conv_dim * (cfg.conv_kernel as usize - 1) * 4) as u64;
+                per_slot.saturating_mul((2 * n_conc_slots) as u64)
+            } else {
+                0
+            };
+            // Exact live `i_kv_cache` + multislot state/snapshots + compact 256 MiB margin for history anchors.
             let kv_res = kv_bytes_exact
+                .saturating_add(extra_state_exact)
                 .saturating_add(256u64 << 20)
                 .saturating_add(dflash_res);
             let ms = crate::moe_stream::ModelMoeStreamer::new(
@@ -1970,14 +2087,19 @@ impl Qwen35Gpu {
                 {
                     let lb = ms.layer_bindings(il);
                     if fused_gu {
-                        *w_gate_up_exps = Some(ExpsW::from_stream(lb.w13));
+                        let ws = ExpsW::upload_nvfp4_scales(gpu, g, &mut keep, &format!("blk.{il}.ffn_gate_up_exps.weight"), n_exp)?;
+                        *w_gate_up_exps = Some(ExpsW::from_stream(lb.w13, ws)?);
                     } else {
-                        *w_gate_exps = Some(ExpsW::from_stream(lb.w13));
+                        let ws_g = ExpsW::upload_nvfp4_scales(gpu, g, &mut keep, &format!("blk.{il}.ffn_gate_exps.weight"), n_exp)?;
+                        let ws_u = ExpsW::upload_nvfp4_scales(gpu, g, &mut keep, &format!("blk.{il}.ffn_up_exps.weight"), n_exp)?;
+                        *w_gate_exps = Some(ExpsW::from_stream(lb.w13, ws_g)?);
                         *w_up_exps = Some(ExpsW::from_stream(
                             lb.up.context("Qwen35MoE split expects SplitGateUpDown bundle")?,
-                        ));
+                            ws_u,
+                        )?);
                     }
-                    *w_down_exps = ExpsW::from_stream(lb.down);
+                    let ws_d = ExpsW::upload_nvfp4_scales(gpu, g, &mut keep, &format!("blk.{il}.ffn_down_exps.weight"), n_exp)?;
+                    *w_down_exps = ExpsW::from_stream(lb.down, ws_d)?;
                 }
             }
             Some(ms)
@@ -2140,6 +2262,24 @@ impl Qwen35Gpu {
         let kv_row_bytes = 2 * nkv * head_u32 * 4;
         let kv_elems_u32 = total_kv_layers * ctx as usize * 2 * nkv * head_u32;
         let i_kv_cache = alloc_f32(&mut keep, gpu, kv_elems_u32 * conc_regions)?;
+
+        let no_batch_prefix = matches!(
+            std::env::var("LUNATIC_NO_BATCH_PREFIX").ok().as_deref(),
+            Some("1" | "true")
+        );
+        let mut slot_prefix_snaps = Vec::new();
+        if n_conc_slots > 0 && !no_batch_prefix {
+            slot_prefix_snaps.reserve(n_conc_slots);
+            for _ in 0..n_conc_slots {
+                let i_gs = alloc_bytes(&mut keep, gpu, gdn_state_bytes as u64)?;
+                let i_gc = alloc_f32(&mut keep, gpu, gdn_conv_elems)?;
+                slot_prefix_snaps.push(Q35BatchSlotSnap {
+                    i_gdn_state: i_gs,
+                    i_gdn_conv: i_gc,
+                    tokens: Vec::new(),
+                });
+            }
+        }
 
         let single_bank = n_conc_slots > 0
             || matches!(
@@ -3075,6 +3215,8 @@ impl Qwen35Gpu {
             n_conc_slots,
             ms_kv_stride: if n_conc_slots > 0 { (total_kv_layers * ctx as usize) as u32 } else { 0 },
             slot_hist: vec![Vec::new(); n_conc_slots],
+            slot_prefix_snaps,
+            last_batch_prefix_hits: Vec::new(),
             i_logits,
             i_argmax,
             i_mtp_tok_emb,
@@ -3083,11 +3225,16 @@ impl Qwen35Gpu {
             i_mtp_argmax,
             history_cache,
             active_bank: None,
+            kv_snapshot: std::env::var("LUNATIC_KV_SNAPSHOT")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(|s| (PathBuf::from(s), q35_kv_snapshot_ident(&g.path))),
             gpu_kv_tokens: Vec::new(),
             gpu_mtp_kv_tokens: Vec::new(),
             emb_bytes,
             emb_canon,
             emb_row_bytes,
+            emb_scale,
             tok_hist: Vec::new(),
             mrope_delta: Cell::new(0),
             moe_streamer,
@@ -3703,6 +3850,10 @@ impl Qwen35Gpu {
         self.mrope_delta.set(0);
         if let Some(df) = &mut self.dflash { df.injected.clear(); }
         self.history_cache.clear();
+        for snap in &mut self.slot_prefix_snaps {
+            snap.tokens.clear();
+        }
+        self.last_batch_prefix_hits.clear();
         Ok(())
     }
 
@@ -3729,15 +3880,59 @@ impl Qwen35Gpu {
         Ok(())
     }
 
-    /// Copy the KV slot region `from` onto region `to` (disjoint ranges).
-    fn copy_kv_region(&self, gpu: &Gpu, from: usize, to: usize) -> Result<()> {
-        let kv = self.ms_kv_stride as u64 * self.kv_row_bytes as u64;
-        let (f, t) = (from as u64, to as u64);
-        gpu.run_items(
-            &[Item::Copy(&self.keep[self.i_kv_cache], f * kv, &self.keep[self.i_kv_cache], t * kv, kv)],
-            1,
-        )?;
-        Ok(())
+    /// Push per-layer KV copies for token range `[start_tok..end_tok)` between disjoint slot regions.
+    fn push_kv_range_copy<'a>(
+        &'a self,
+        items: &mut Vec<Item<'a>>,
+        from: usize,
+        to: usize,
+        start_tok: usize,
+        end_tok: usize,
+    ) {
+        if end_tok <= start_tok {
+            return;
+        }
+        let n_attn = self.cfg.n_attn() as usize;
+        let kv_reg = self.ms_kv_stride as u64 * self.kv_row_bytes as u64;
+        let layer_bytes = self.ctx as u64 * self.kv_row_bytes as u64;
+        let off0 = start_tok as u64 * self.kv_row_bytes as u64;
+        let len = (end_tok - start_tok) as u64 * self.kv_row_bytes as u64;
+        let (f, t) = (from as u64 * kv_reg, to as u64 * kv_reg);
+        let buf = &self.keep[self.i_kv_cache];
+        for l in 0..n_attn as u64 {
+            items.push(Item::Copy(buf, f + l * layer_bytes + off0, buf, t + l * layer_bytes + off0, len));
+        }
+    }
+
+    /// Return the candidate slot holding the longest strict proper cached prefix of `ids`
+    /// (`>= Q35_BATCH_PREFIX_MIN` tokens), or `None` when no candidate matches.
+    pub fn batched_slot_hint(&self, ids: &[u32], candidates: &[usize]) -> Option<usize> {
+        if self.slot_prefix_snaps.is_empty() || ids.len() <= Q35_BATCH_PREFIX_MIN {
+            return None;
+        }
+        candidates
+            .iter()
+            .copied()
+            .filter_map(|sl| {
+                let cached = &self.slot_prefix_snaps.get(sl)?.tokens;
+                if cached.len() >= Q35_BATCH_PREFIX_MIN && ids.len() > cached.len() && ids.starts_with(cached) {
+                    Some((cached.len(), sl))
+                } else {
+                    None
+                }
+            })
+            .max_by_key(|&(len, _)| len)
+            .map(|(_, sl)| sl)
+    }
+
+    /// Cached prefix length reused by the most recent `prefill_ragged_slots` slot (0 on cold prefill).
+    pub fn last_batch_prefix_hit(&self) -> usize {
+        self.last_batch_prefix_hits.last().copied().unwrap_or(0)
+    }
+
+    /// Per-slot cached prefix lengths reused by the most recent `prefill_ragged_slots` call.
+    pub fn last_batch_prefix_hits(&self) -> &[usize] {
+        &self.last_batch_prefix_hits
     }
 
     /// Drop the single-sequence bookkeeping so the c=1 path never restores stale prefix state
@@ -3753,7 +3948,9 @@ impl Qwen35Gpu {
         }
     }
 
-    /// Zero sequence `slot` (`0..n_conc_slots`) state and forget its prompt history.
+    /// Zero sequence `slot` (`0..n_conc_slots`) live recurrent state and forget its active prompt
+    /// history. Leaves `i_kv_cache` region `slot + 1` and `slot_prefix_snaps[slot]` intact so the
+    /// immediately following `prefill_ragged_slots` can reuse a strict proper prefix hit.
     pub fn reset_seq_slot(&mut self, gpu: &Gpu, slot: usize) -> Result<()> {
         if self.n_conc_slots == 0 {
             return Ok(());
@@ -3768,26 +3965,153 @@ impl Qwen35Gpu {
     }
 
     /// Prefill each `(slot, prompt)` into its own KV region and return each slot's first greedy
-    /// token. Prompts run one at a time through region 0 and the KV region is copied to `slot + 1`.
+    /// token. Prompts run one at a time through region 0, reusing `slot_prefix_snaps[slot]` when
+    /// `ids` strictly extends the slot's cached prompt, then syncing the new KV slice to `slot + 1`.
     pub fn prefill_ragged_slots(&mut self, gpu: &Gpu, reqs: &[(usize, &[u32])]) -> Result<Vec<u32>> {
         if self.n_conc_slots == 0 {
             bail!("prefill_ragged_slots requires --slots > 1");
         }
         anyhow::ensure!(self.prefill.is_some(), "prefill_ragged_slots requires the Qwen35 prefill plan");
         let mut out = Vec::with_capacity(reqs.len());
+        self.last_batch_prefix_hits.clear();
+        self.last_batch_prefix_hits.reserve(reqs.len());
         for &(slot, ids) in reqs {
             if slot >= self.n_conc_slots {
                 bail!("prefill_ragged_slots slot={slot} >= n_conc_slots={}", self.n_conc_slots);
             }
+            if ids.is_empty() {
+                bail!("prefill_ragged_slots: empty prompt for slot {slot}");
+            }
             let region = slot + 1;
+            // Clear the snapshot tag BEFORE mutating GPU buffers so an error/cancel mid-prefill
+            // never leaves a stale tag pointing to overwritten KV/state.
+            let hit_cached: Option<(Vec<u32>, usize, usize)> = self.slot_prefix_snaps.get_mut(slot).and_then(|snap| {
+                let prev = std::mem::take(&mut snap.tokens);
+                if prev.len() >= Q35_BATCH_PREFIX_MIN && ids.len() > prev.len() && ids.starts_with(&prev) {
+                    Some((prev, snap.i_gdn_state, snap.i_gdn_conv))
+                } else {
+                    None
+                }
+            });
+
             let saved_live = self.live_slot;
-            self.reset_region_state(gpu, region)?;
             self.clear_sequence_bookkeeping();
+            let pos0 = if let Some((cached, i_gs, i_gc)) = hit_cached {
+                let n = cached.len();
+                let mut items = Vec::with_capacity(self.cfg.n_attn() as usize + 2);
+                self.push_kv_range_copy(&mut items, region, 0, 0, n);
+                items.push(Item::Copy(
+                    &self.keep[i_gs],
+                    0,
+                    &self.keep[self.i_gdn_state],
+                    (region * self.gdn_state_bytes) as u64,
+                    self.gdn_state_bytes as u64,
+                ));
+                items.push(Item::Copy(
+                    &self.keep[i_gc],
+                    0,
+                    &self.keep[self.i_gdn_conv],
+                    (region * self.gdn_conv_bytes) as u64,
+                    self.gdn_conv_bytes as u64,
+                ));
+                gpu.run_items(&items, 1)?;
+                self.tok_hist = cached.clone();
+                self.gpu_kv_tokens = cached;
+                n
+            } else {
+                self.reset_region_state(gpu, region)?;
+                0
+            };
+
             self.live_slot = region;
-            let res = self.prefill_fast_ex(gpu, ids, false, true, false);
+            let save_snap = slot < self.slot_prefix_snaps.len();
+            // ChatML `reasoning_effort: "none"` appends `<think>\n\n</think>\n\n` to the prompt
+            // tail and strips it when that turn moves into history; snapshot right before `<think>`
+            // so the next chat turn strictly extends the cached prefix.
+            let snap_end = if save_snap {
+                self.think_tok_id
+                    .and_then(|tid| {
+                        let tail_lo = ids.len().saturating_sub(8);
+                        ids[tail_lo..]
+                            .iter()
+                            .position(|&t| t == tid)
+                            .map(|rel| tail_lo + rel)
+                            .filter(|&sp| sp > pos0 && sp < ids.len() && sp >= Q35_BATCH_PREFIX_MIN)
+                    })
+                    .unwrap_or(ids.len())
+            } else {
+                ids.len()
+            };
+
+            let run_span = |this: &mut Self, span: &[u32], start: usize, run_head: bool| -> Result<u32> {
+                if span.len() >= 8 {
+                    this.prefill_fast_ex(gpu, span, false, run_head, false).map(|(p, _)| p)
+                } else {
+                    let mut pred = 0u32;
+                    for (i, &tok) in span.iter().enumerate() {
+                        pred = this.step(gpu, tok, (start + i) as u32)?.0;
+                    }
+                    Ok(pred)
+                }
+            };
+
+            let res: Result<(u32, bool)> = if snap_end < ids.len() {
+                run_span(self, &ids[pos0..snap_end], pos0, false).and_then(|_| {
+                    let snap = &self.slot_prefix_snaps[slot];
+                    gpu.run_items(
+                        &[
+                            Item::Copy(
+                                &self.keep[self.i_gdn_state],
+                                (region * self.gdn_state_bytes) as u64,
+                                &self.keep[snap.i_gdn_state],
+                                0,
+                                self.gdn_state_bytes as u64,
+                            ),
+                            Item::Copy(
+                                &self.keep[self.i_gdn_conv],
+                                (region * self.gdn_conv_bytes) as u64,
+                                &self.keep[snap.i_gdn_conv],
+                                0,
+                                self.gdn_conv_bytes as u64,
+                            ),
+                        ],
+                        1,
+                    )?;
+                    run_span(self, &ids[snap_end..], snap_end, true).map(|p| (p, true))
+                })
+            } else {
+                run_span(self, &ids[pos0..], pos0, true).map(|p| (p, false))
+            };
             self.live_slot = saved_live;
-            let (pred, _secs) = res?;
-            self.copy_kv_region(gpu, 0, region)?;
+            let (pred, snap_already_copied) = res?;
+
+            // Copy only the newly prefilled KV slice `[pos0..ids.len())` to `region` and (when not
+            // already saved at `snap_end`) snapshot post-prefill GDN/conv state in one submission.
+            let record_snap = save_snap && snap_end >= Q35_BATCH_PREFIX_MIN;
+            let mut items = Vec::with_capacity(self.cfg.n_attn() as usize + 2);
+            self.push_kv_range_copy(&mut items, 0, region, pos0, ids.len());
+            if record_snap && !snap_already_copied {
+                let snap = &self.slot_prefix_snaps[slot];
+                items.push(Item::Copy(
+                    &self.keep[self.i_gdn_state],
+                    (region * self.gdn_state_bytes) as u64,
+                    &self.keep[snap.i_gdn_state],
+                    0,
+                    self.gdn_state_bytes as u64,
+                ));
+                items.push(Item::Copy(
+                    &self.keep[self.i_gdn_conv],
+                    (region * self.gdn_conv_bytes) as u64,
+                    &self.keep[snap.i_gdn_conv],
+                    0,
+                    self.gdn_conv_bytes as u64,
+                ));
+            }
+            gpu.run_items(&items, 1)?;
+            if record_snap {
+                self.slot_prefix_snaps[slot].tokens = ids[..snap_end].to_vec();
+            }
+            self.last_batch_prefix_hits.push(pos0);
             self.slot_hist[slot] = ids.to_vec();
             self.clear_sequence_bookkeeping();
             out.push(pred);
@@ -4184,6 +4508,518 @@ impl Qwen35Gpu {
         }
     }
 
+    /// Override the `--kv-snapshot` destination path and GGUF identity (used by tests).
+    pub fn set_kv_snapshot(&mut self, path: Option<PathBuf>, gguf_path: &Path) {
+        self.kv_snapshot = path.map(|p| (p, q35_kv_snapshot_ident(gguf_path)));
+    }
+
+    fn kv_snapshot_header(&self, ident: [u64; 3]) -> Vec<u8> {
+        let mut w = Vec::with_capacity(8 * 15);
+        q35_put_u64(
+            &mut w,
+            Q35_KV_SNAPSHOT_MAGIC as u64 | ((Q35_KV_SNAPSHOT_VERSION as u64) << 32),
+        );
+        for v in ident.into_iter().chain([
+            self.ctx as u64,
+            self.kv_q8 as u64,
+            self.n_conc_slots as u64,
+            self.total_kv_layers as u64,
+            self.kv_row_bytes as u64,
+            self.gdn_state_bytes as u64,
+            self.gdn_conv_bytes as u64,
+            self.cfg.n_embd as u64,
+            self.has_mtp as u64,
+            self.dflash.is_some() as u64,
+            self.cfg.n_attn() as u64,
+        ]) {
+            q35_put_u64(&mut w, v);
+        }
+        w
+    }
+
+    /// Dump the active conversation KV + recurrent state to `<path>.tmp`, then atomically rename
+    /// onto `<path>` so the next `serve` / proxy start skips cold re-prefill.
+    /// Supports both single-slot `Q35HistoryCache` banks (`--slots 1`) and batched per-slot
+    /// snapshots (`--slots > 1`). Skips DFlash runs (which keep separate draft KV).
+    pub fn save_kv_snapshot(&mut self, gpu: &Gpu) -> Result<bool> {
+        let Some((path, ident)) = self.kv_snapshot.clone() else {
+            return Ok(false);
+        };
+        if self.dflash.is_some() {
+            eprintln!("Qwen35: kv snapshot skipped: DFlash draft KV is not snapshotted");
+            return Ok(false);
+        }
+        if self.n_conc_slots > 0 {
+            return self.save_kv_snapshot_batched(gpu, &path, ident);
+        }
+        let t0 = std::time::Instant::now();
+        let Some(bi) = self
+            .history_cache
+            .banks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| {
+                b.tokens.len() >= prefix_cache::MIN_ANCHOR_LEN
+                    && b.kv_bank.is_some()
+                    && !b.anchors.is_empty()
+            })
+            .max_by_key(|(_, b)| (b.last_used_tick, b.tokens.len()))
+            .map(|(bi, _)| bi)
+        else {
+            eprintln!("Qwen35: kv snapshot skipped: no conversation bank is populated");
+            return Ok(false);
+        };
+
+        let bank = &self.history_cache.banks[bi];
+        // Pick up to `Q35_KV_SNAPSHOT_MAX_ANCHORS` distinct anchors: the 3 longest (covering
+        // gen-end, prompt-end, and pre-`<think>` pre-gen-end for reasoning_effort=none) plus the
+        // shortest base anchor if another slot remains.
+        let mut by_len: Vec<usize> = bank
+            .anchors
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.len >= prefix_cache::MIN_ANCHOR_LEN)
+            .map(|(i, _)| i)
+            .collect();
+        by_len.sort_by(|&a, &b| {
+            bank.anchors[b]
+                .len
+                .cmp(&bank.anchors[a].len)
+                .then_with(|| bank.anchors[b].last_used_tick.cmp(&bank.anchors[a].last_used_tick))
+        });
+        let mut anchor_idxs: Vec<usize> = Vec::with_capacity(Q35_KV_SNAPSHOT_MAX_ANCHORS);
+        let top_k = Q35_KV_SNAPSHOT_MAX_ANCHORS.saturating_sub(1);
+        for &idx in by_len.iter().take(top_k) {
+            anchor_idxs.push(idx);
+        }
+        if let Some(&shortest) = by_len.last() {
+            if anchor_idxs.len() < Q35_KV_SNAPSHOT_MAX_ANCHORS && !anchor_idxs.contains(&shortest) {
+                anchor_idxs.push(shortest);
+            }
+        }
+        if anchor_idxs.is_empty() {
+            eprintln!("Qwen35: kv snapshot skipped: no valid anchors in bank");
+            return Ok(false);
+        }
+
+        let bank_len = bank.tokens.len();
+        let mtp_kv_len = bank.mtp_kv_len.min(bank_len);
+        let cap_rows = bank.cap_rows as u64;
+        let n_attn = self.cfg.n_attn() as usize;
+        let e_bytes = (self.cfg.n_embd as u64) * 4;
+        let kv_layer_bytes = bank_len as u64 * self.kv_row_bytes as u64;
+        let anchor_bytes = (self.gdn_state_bytes + self.gdn_conv_bytes) as u64 + 3 * e_bytes;
+        let stage_bytes = kv_layer_bytes.max(anchor_bytes).max(16);
+        let stage = gpu.alloc_readback(stage_bytes)?;
+        let mut buf = vec![0u8; stage.size as usize];
+
+        let tmp = path.with_extension("tmp");
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        }
+        let file = std::fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
+        let mut out = std::io::BufWriter::new(file);
+        let mut w = Vec::with_capacity(64);
+
+        out.write_all(&self.kv_snapshot_header(ident))?;
+        for v in [cap_rows, bank_len as u64, mtp_kv_len as u64, bank.last_used_tick] {
+            q35_put_u64(&mut w, v);
+        }
+        out.write_all(&w)?;
+        out.write_all(bytemuck::cast_slice(&bank.tokens))?;
+
+        let kv_src = bank.kv_bank.as_ref().unwrap();
+        for l in 0..self.total_kv_layers {
+            let rows = if l < n_attn { bank_len } else { mtp_kv_len };
+            let bytes = rows as u64 * self.kv_row_bytes as u64;
+            let src_off = l as u64 * cap_rows * self.kv_row_bytes as u64;
+            q35_snapshot_read_out(
+                gpu,
+                &stage,
+                &mut buf,
+                &[Item::Copy(kv_src, src_off, &stage, 0, bytes)],
+                bytes,
+                &mut out,
+            )?;
+        }
+
+        w.clear();
+        q35_put_u64(&mut w, anchor_idxs.len() as u64);
+        out.write_all(&w)?;
+        for &ai in &anchor_idxs {
+            let a = &bank.anchors[ai];
+            w.clear();
+            for v in [a.len as u64, a.has_mtp_h as u64, a.has_h_end as u64, a.last_used_tick] {
+                q35_put_u64(&mut w, v);
+            }
+            out.write_all(&w)?;
+            let mut items = Vec::with_capacity(4);
+            let mut off = 0u64;
+            items.push(Item::Copy(&a.gdn_state, 0, &stage, off, self.gdn_state_bytes as u64));
+            off += self.gdn_state_bytes as u64;
+            items.push(Item::Copy(&a.gdn_conv, 0, &stage, off, self.gdn_conv_bytes as u64));
+            off += self.gdn_conv_bytes as u64;
+            if a.has_mtp_h {
+                items.push(Item::Copy(&a.mtp_h, 0, &stage, off, e_bytes));
+                off += e_bytes;
+            }
+            if a.has_h_end {
+                items.push(Item::Copy(&a.h_end, 0, &stage, off, 2 * e_bytes));
+                off += 2 * e_bytes;
+            }
+            q35_snapshot_read_out(gpu, &stage, &mut buf, &items, off, &mut out)?;
+        }
+
+        out.flush()?;
+        drop(out);
+        let size = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+        std::fs::rename(&tmp, &path)?;
+        drop(stage);
+        drop(buf);
+        gpu.allocated.fetch_sub(stage_bytes, std::sync::atomic::Ordering::Relaxed);
+        eprintln!(
+            "Qwen35: wrote kv snapshot {} ({bank_len} tokens, {} anchors, {:.1} MiB) in {:.1} ms",
+            path.display(),
+            anchor_idxs.len(),
+            size as f64 / (1u64 << 20) as f64,
+            t0.elapsed().as_secs_f64() * 1e3
+        );
+        Ok(true)
+    }
+
+    fn save_kv_snapshot_batched(&mut self, gpu: &Gpu, path: &Path, ident: [u64; 3]) -> Result<bool> {
+        let t0 = std::time::Instant::now();
+        let populated: Vec<usize> = self
+            .slot_prefix_snaps
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.tokens.len() >= Q35_BATCH_PREFIX_MIN)
+            .map(|(i, _)| i)
+            .collect();
+        if populated.is_empty() {
+            eprintln!("Qwen35: kv snapshot skipped: no batched slot snapshot is populated");
+            return Ok(false);
+        }
+        let max_len = populated
+            .iter()
+            .map(|&s| self.slot_prefix_snaps[s].tokens.len())
+            .max()
+            .unwrap_or(0);
+        let n_attn = self.cfg.n_attn() as usize;
+        let kv_reg = self.ms_kv_stride as u64 * self.kv_row_bytes as u64;
+        let layer_bytes = self.ctx as u64 * self.kv_row_bytes as u64;
+        let rec_bytes = (self.gdn_state_bytes + self.gdn_conv_bytes) as u64;
+        let stage_bytes = (max_len as u64 * self.kv_row_bytes as u64).max(rec_bytes).max(16);
+        let stage = gpu.alloc_readback(stage_bytes)?;
+        let mut buf = vec![0u8; stage.size as usize];
+
+        let tmp = path.with_extension("tmp");
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        }
+        let file = std::fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
+        let mut out = std::io::BufWriter::new(file);
+        let mut w = Vec::with_capacity(32);
+
+        out.write_all(&self.kv_snapshot_header(ident))?;
+        q35_put_u64(&mut w, populated.len() as u64);
+        out.write_all(&w)?;
+
+        let mut total_toks = 0usize;
+        for &s in &populated {
+            let snap = &self.slot_prefix_snaps[s];
+            let len = snap.tokens.len();
+            total_toks += len;
+            w.clear();
+            q35_put_u64(&mut w, s as u64);
+            q35_put_u64(&mut w, len as u64);
+            out.write_all(&w)?;
+            out.write_all(bytemuck::cast_slice(&snap.tokens))?;
+            q35_snapshot_read_out(
+                gpu,
+                &stage,
+                &mut buf,
+                &[
+                    Item::Copy(&self.keep[snap.i_gdn_state], 0, &stage, 0, self.gdn_state_bytes as u64),
+                    Item::Copy(
+                        &self.keep[snap.i_gdn_conv],
+                        0,
+                        &stage,
+                        self.gdn_state_bytes as u64,
+                        self.gdn_conv_bytes as u64,
+                    ),
+                ],
+                rec_bytes,
+                &mut out,
+            )?;
+            let reg_base = (s + 1) as u64 * kv_reg;
+            let bytes = len as u64 * self.kv_row_bytes as u64;
+            for l in 0..n_attn as u64 {
+                q35_snapshot_read_out(
+                    gpu,
+                    &stage,
+                    &mut buf,
+                    &[Item::Copy(&self.keep[self.i_kv_cache], reg_base + l * layer_bytes, &stage, 0, bytes)],
+                    bytes,
+                    &mut out,
+                )?;
+            }
+        }
+
+        out.flush()?;
+        drop(out);
+        let size = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+        std::fs::rename(&tmp, &path)?;
+        drop(stage);
+        drop(buf);
+        gpu.allocated.fetch_sub(stage_bytes, std::sync::atomic::Ordering::Relaxed);
+        eprintln!(
+            "Qwen35: wrote batched kv snapshot {} ({} slots, {total_toks} tokens, {:.1} MiB) in {:.1} ms",
+            path.display(),
+            populated.len(),
+            size as f64 / (1u64 << 20) as f64,
+            t0.elapsed().as_secs_f64() * 1e3
+        );
+        Ok(true)
+    }
+
+    /// Reload a KV snapshot saved by the previous process. Missing files are ordinary cold starts;
+    /// header mismatches or corrupt files are logged and ignored.
+    pub fn restore_kv_snapshot(&mut self, gpu: &Gpu) -> Result<bool> {
+        let Some((path, ident)) = self.kv_snapshot.clone() else {
+            return Ok(false);
+        };
+        if self.dflash.is_some() {
+            return Ok(false);
+        }
+        let t0 = std::time::Instant::now();
+        let Ok(bytes) = std::fs::read(&path) else {
+            return Ok(false);
+        };
+        let header = self.kv_snapshot_header(ident);
+        let mut c = Q35SnapCursor { b: &bytes, pos: 0 };
+        match c.bytes(header.len()) {
+            Ok(h) if h == header.as_slice() => {}
+            _ => {
+                eprintln!(
+                    "Qwen35: kv snapshot {} ignored: written for a different model, context, slots or KV geometry",
+                    path.display()
+                );
+                return Ok(false);
+            }
+        }
+        let res = if self.n_conc_slots > 0 {
+            self.apply_kv_snapshot_batched(gpu, &mut c, &path, bytes.len(), t0)
+        } else {
+            self.apply_kv_snapshot_banked(gpu, &mut c, &path, bytes.len(), t0)
+        };
+        match res {
+            Ok(ok) => Ok(ok),
+            Err(e) => {
+                eprintln!("Qwen35: kv snapshot {} ignored: {e:#}", path.display());
+                Ok(false)
+            }
+        }
+    }
+
+    fn apply_kv_snapshot_banked(
+        &mut self,
+        gpu: &Gpu,
+        c: &mut Q35SnapCursor<'_>,
+        path: &Path,
+        file_bytes: usize,
+        t0: std::time::Instant,
+    ) -> Result<bool> {
+        let cap_saved = c.u64()? as usize;
+        let len = c.u64()? as usize;
+        let mtp_kv_len = c.u64()? as usize;
+        let tick = c.u64()?;
+        ensure!(
+            len >= prefix_cache::MIN_ANCHOR_LEN
+                && len <= self.ctx as usize
+                && cap_saved >= len
+                && mtp_kv_len <= len,
+            "bank holds {len} tokens in {cap_saved} rows (ctx {})",
+            self.ctx
+        );
+        let tokens = c.tokens(len)?;
+        let n_attn = self.cfg.n_attn() as usize;
+        let mut layers: Vec<&[u8]> = Vec::with_capacity(self.total_kv_layers);
+        for l in 0..self.total_kv_layers {
+            let rows = if l < n_attn { len } else { mtp_kv_len };
+            layers.push(c.bytes(rows * self.kv_row_bytes)?);
+        }
+        let n_anchors = c.u64()? as usize;
+        ensure!(n_anchors >= 1 && n_anchors <= Q35_KV_SNAPSHOT_MAX_ANCHORS, "{n_anchors} anchors");
+        let e_bytes = self.cfg.n_embd as usize * 4;
+        struct ParsedAnchor<'a> {
+            len: usize,
+            has_mtp_h: bool,
+            has_h_end: bool,
+            tick: u64,
+            gdn: &'a [u8],
+            conv: &'a [u8],
+            mtp_h: Option<&'a [u8]>,
+            h_end: Option<&'a [u8]>,
+        }
+        let mut parsed = Vec::with_capacity(n_anchors);
+        for _ in 0..n_anchors {
+            let a_len = c.u64()? as usize;
+            let has_mtp_h = c.u64()? != 0;
+            let has_h_end = c.u64()? != 0;
+            let a_tick = c.u64()?;
+            ensure!(
+                a_len >= prefix_cache::MIN_ANCHOR_LEN && a_len <= len,
+                "anchor holds {a_len} of {len} tokens"
+            );
+            let gdn = c.bytes(self.gdn_state_bytes)?;
+            let conv = c.bytes(self.gdn_conv_bytes)?;
+            let mtp_h = if has_mtp_h { Some(c.bytes(e_bytes)?) } else { None };
+            let h_end = if has_h_end { Some(c.bytes(2 * e_bytes)?) } else { None };
+            parsed.push(ParsedAnchor { len: a_len, has_mtp_h, has_h_end, tick: a_tick, gdn, conv, mtp_h, h_end });
+        }
+        ensure!(c.pos == c.b.len(), "{} trailing bytes", c.b.len() - c.pos);
+
+        let cap_rows = len
+            .max(Q35_BANK_GROW_STRIDE)
+            .div_ceil(Q35_BANK_GROW_STRIDE)
+            .saturating_mul(Q35_BANK_GROW_STRIDE)
+            .min(self.ctx as usize);
+        let kv_bytes = (self.total_kv_layers * cap_rows * self.kv_row_bytes).max(16);
+        let anchor_unit = self.gdn_state_bytes.max(16)
+            + self.gdn_conv_bytes.max(16)
+            + e_bytes.max(16)
+            + (2 * e_bytes).max(16);
+        ensure!(
+            kv_bytes + n_anchors * anchor_unit <= self.history_cache.max_bytes,
+            "snapshot needs {} MiB > history cache budget {} MiB",
+            (kv_bytes + n_anchors * anchor_unit) >> 20,
+            self.history_cache.max_bytes >> 20
+        );
+
+        let kv_bank = gpu.alloc(kv_bytes as u64)?;
+        for (l, data) in layers.iter().enumerate() {
+            if !data.is_empty() {
+                gpu.write_buf_at(&kv_bank, (l * cap_rows * self.kv_row_bytes) as u64, data)?;
+            }
+        }
+        let mut anchors = Vec::with_capacity(n_anchors);
+        for a in parsed {
+            let gdn_state = gpu.alloc(self.gdn_state_bytes.max(16) as u64)?;
+            let gdn_conv = gpu.alloc(self.gdn_conv_bytes.max(16) as u64)?;
+            let mtp_h = gpu.alloc(e_bytes.max(16) as u64)?;
+            let h_end = gpu.alloc((2 * e_bytes).max(16) as u64)?;
+            gpu.write_buf_at(&gdn_state, 0, a.gdn)?;
+            gpu.write_buf_at(&gdn_conv, 0, a.conv)?;
+            if let Some(m) = a.mtp_h {
+                gpu.write_buf_at(&mtp_h, 0, m)?;
+            }
+            if let Some(h) = a.h_end {
+                gpu.write_buf_at(&h_end, 0, h)?;
+            }
+            anchors.push(Q35RecAnchor {
+                len: a.len,
+                gdn_state,
+                gdn_conv,
+                has_mtp_h: a.has_mtp_h,
+                mtp_h,
+                has_h_end: a.has_h_end,
+                h_end,
+                has_df_kv: false,
+                approx_bytes: anchor_unit,
+                last_used_tick: a.tick,
+            });
+        }
+
+        self.history_cache.banks.clear();
+        self.history_cache.banks.push(Q35HistoryBank {
+            tokens,
+            mtp_kv_len,
+            df_kv_len: 0,
+            cap_rows,
+            kv_bank: Some(kv_bank),
+            df_kv_bufs: Vec::new(),
+            anchors,
+            kv_bytes,
+            last_used_tick: tick,
+        });
+        self.history_cache.tick = tick;
+        self.history_cache.recompute_bytes();
+        self.active_bank = Some(0);
+        eprintln!(
+            "Qwen35: restored kv snapshot {} ({len} tokens, {n_anchors} anchors, {:.1} MiB) in {:.1} ms",
+            path.display(),
+            file_bytes as f64 / (1u64 << 20) as f64,
+            t0.elapsed().as_secs_f64() * 1e3
+        );
+        Ok(true)
+    }
+
+    fn apply_kv_snapshot_batched(
+        &mut self,
+        gpu: &Gpu,
+        c: &mut Q35SnapCursor<'_>,
+        path: &Path,
+        file_bytes: usize,
+        t0: std::time::Instant,
+    ) -> Result<bool> {
+        ensure!(!self.slot_prefix_snaps.is_empty(), "batched prefix snapshots are disabled");
+        let n_saved = c.u64()? as usize;
+        ensure!(n_saved >= 1 && n_saved <= self.slot_prefix_snaps.len(), "{n_saved} slots");
+        let n_attn = self.cfg.n_attn() as usize;
+        struct ParsedSlot<'a> {
+            slot: usize,
+            tokens: Vec<u32>,
+            gdn: &'a [u8],
+            conv: &'a [u8],
+            layers: Vec<&'a [u8]>,
+        }
+        let mut parsed = Vec::with_capacity(n_saved);
+        let mut seen = vec![false; self.slot_prefix_snaps.len()];
+        for _ in 0..n_saved {
+            let slot = c.u64()? as usize;
+            let len = c.u64()? as usize;
+            ensure!(slot < self.slot_prefix_snaps.len() && !seen[slot], "invalid or duplicate slot {slot}");
+            seen[slot] = true;
+            ensure!(
+                len >= Q35_BATCH_PREFIX_MIN && len <= self.ctx as usize,
+                "slot {slot} holds {len} tokens (ctx {})",
+                self.ctx
+            );
+            let tokens = c.tokens(len)?;
+            let gdn = c.bytes(self.gdn_state_bytes)?;
+            let conv = c.bytes(self.gdn_conv_bytes)?;
+            let mut layers = Vec::with_capacity(n_attn);
+            for _ in 0..n_attn {
+                layers.push(c.bytes(len * self.kv_row_bytes)?);
+            }
+            parsed.push(ParsedSlot { slot, tokens, gdn, conv, layers });
+        }
+        ensure!(c.pos == c.b.len(), "{} trailing bytes", c.b.len() - c.pos);
+
+        let kv_reg = self.ms_kv_stride as u64 * self.kv_row_bytes as u64;
+        let layer_bytes = self.ctx as u64 * self.kv_row_bytes as u64;
+        let mut total_toks = 0usize;
+        for ps in parsed {
+            let snap = &self.slot_prefix_snaps[ps.slot];
+            gpu.write_buf_at(&self.keep[snap.i_gdn_state], 0, ps.gdn)?;
+            gpu.write_buf_at(&self.keep[snap.i_gdn_conv], 0, ps.conv)?;
+            let reg_base = (ps.slot + 1) as u64 * kv_reg;
+            for (l, data) in ps.layers.iter().enumerate() {
+                gpu.write_buf_at(&self.keep[self.i_kv_cache], reg_base + l as u64 * layer_bytes, data)?;
+            }
+            total_toks += ps.tokens.len();
+            self.slot_prefix_snaps[ps.slot].tokens = ps.tokens;
+        }
+        eprintln!(
+            "Qwen35: restored batched kv snapshot {} ({n_saved} slots, {total_toks} tokens, {:.1} MiB) in {:.1} ms",
+            path.display(),
+            file_bytes as f64 / (1u64 << 20) as f64,
+            t0.elapsed().as_secs_f64() * 1e3
+        );
+        Ok(true)
+    }
+
     pub fn set_prompt_hints(&mut self, hints: prefix_cache::PromptHints) {
         self.prompt_hints = hints;
     }
@@ -4347,12 +5183,15 @@ impl Qwen35Gpu {
         let off = tok as usize * self.emb_row_bytes;
         let eb = self.emb_bytes.as_bytes();
         dequant_row(self.emb_canon, &eb[off..off + self.emb_row_bytes], out);
+        if self.emb_scale != 1.0 {
+            for v in out.iter_mut() { *v *= self.emb_scale; }
+        }
     }
 
     fn embed_tokens_into_buf(&self, gpu: &Gpu, dst_buf: &Buf, tokens: &[u32]) -> Result<()> {
         let e = self.cfg.n_embd as usize;
         let eb = self.emb_bytes.as_bytes();
-        let (canon, rb) = (self.emb_canon, self.emb_row_bytes);
+        let (canon, rb, esc) = (self.emb_canon, self.emb_row_bytes, self.emb_scale);
         let byte_len = tokens.len() * e * std::mem::size_of::<f32>();
         gpu.write_buf_with(dst_buf, 0, byte_len, |dst_bytes| {
             let dst_f32: &mut [f32] = bytemuck::cast_slice_mut(dst_bytes);
@@ -4364,7 +5203,7 @@ impl Qwen35Gpu {
                         s.spawn(move || {
                             for (mi, &tok) in tok_ch.iter().enumerate() {
                                 let off = tok as usize * rb;
-                                dequant_row(canon, &eb[off..off + rb], &mut out_ch[mi * e..(mi + 1) * e]);
+                                let row = &mut out_ch[mi * e..(mi + 1) * e]; dequant_row(canon, &eb[off..off + rb], row); if esc != 1.0 { for v in row.iter_mut() { *v *= esc; } }
                             }
                         });
                     }
@@ -4372,7 +5211,7 @@ impl Qwen35Gpu {
             } else {
                 for (mi, &tok) in tokens.iter().enumerate() {
                     let off = tok as usize * rb;
-                    dequant_row(canon, &eb[off..off + rb], &mut dst_f32[mi * e..(mi + 1) * e]);
+                    let row = &mut dst_f32[mi * e..(mi + 1) * e]; dequant_row(canon, &eb[off..off + rb], row); if esc != 1.0 { for v in row.iter_mut() { *v *= esc; } }
                 }
             }
         })
@@ -5105,8 +5944,10 @@ impl Qwen35Gpu {
         if max_new == 0 || (suffix.is_empty() && self.tok_hist.is_empty()) {
             return Ok(0);
         }
-        let greedy = sample.map(|(sc, _)| sc.temp <= 0.0).unwrap_or(true);
+        let greedy = sample.map(|(sc, _)| sc.is_greedy_plain()).unwrap_or(true);
+        let has_pp = sample.is_some_and(|(sc, _)| sc.has_presence_penalty());
         let mut rng = sample.map(|(_, seed)| Rng::new(seed));
+        let mut presence = PresencePenalty::from_sample(sample, self.cfg.vocab_size as usize);
         let mut logits_buf = if !greedy { vec![0.0f32; self.cfg.vocab_size as usize] } else { Vec::new() };
         let pos0 = self.tok_hist.len() as u32;
         let prefilled_fast = self.prefill.is_some() && suffix.len() >= 8;
@@ -5129,19 +5970,21 @@ impl Qwen35Gpu {
         if !greedy {
             let (sc, _) = sample.unwrap();
             self.read_full_logits(gpu, &mut logits_buf)?;
-            next_tok = sample_logits(&logits_buf, sc, rng.as_mut().unwrap());
+            next_tok = sample_penalized(&logits_buf, sc, rng.as_mut().unwrap(), &presence);
         }
 
         let prompt_end = self.tok_hist.len();
         let mut pos = prompt_end as u32;
         let mut emitted = 1usize;
+        presence.record(next_tok);
         if !sink(next_tok) || emitted >= max_new || pos >= self.ctx {
             return Ok(emitted);
         }
 
         let pred_tokens = self.prediction_tokens.take();
         let shadow_views = std::mem::take(&mut self.shadow_views);
-        let can_burst = self.prefill.is_some()
+        let can_burst = !has_pp
+            && self.prefill.is_some()
             && self.cmd_ver_m4.is_some()
             && (greedy || cfg!(target_os = "macos") || use_qsa_wave32(gpu));
         if can_burst {
@@ -5258,10 +6101,11 @@ impl Qwen35Gpu {
             } else {
                 let (sc, _) = sample.unwrap();
                 self.step_sample(gpu, next_tok, pos, &mut logits_buf)?;
-                sample_logits(&logits_buf, sc, rng.as_mut().unwrap())
+                sample_penalized(&logits_buf, sc, rng.as_mut().unwrap(), &presence)
             };
             pos += 1;
             emitted += 1;
+            presence.record(next_tok);
             if !sink(next_tok) || emitted >= max_new {
                 break;
             }
@@ -5583,19 +6427,21 @@ impl Qwen35Gpu {
         sample: Option<(&SampleCfg, u64)>,
         sink: &mut dyn FnMut(u32) -> bool,
     ) -> Result<usize> {
-        let greedy = sample.map(|(sc, _)| sc.temp <= 0.0).unwrap_or(true);
+        let greedy = sample.map(|(sc, _)| sc.is_greedy_plain()).unwrap_or(true);
         let mut rng = sample.map(|(_, seed)| Rng::new(seed));
+        let mut presence = PresencePenalty::from_sample(sample, self.cfg.vocab_size as usize);
         let mut logits_buf = if !greedy { vec![0.0f32; self.cfg.vocab_size as usize] } else { Vec::new() };
         let (mut next_tok, total) = self.prefill_fast_mm(gpu, segs, !greedy)?;
         if !greedy {
             let (sc, _) = sample.unwrap();
             self.read_full_logits(gpu, &mut logits_buf)?;
-            next_tok = sample_logits(&logits_buf, sc, rng.as_mut().unwrap());
+            next_tok = sample_penalized(&logits_buf, sc, rng.as_mut().unwrap(), &presence);
         }
         let mut pos = total as u32;
         let mut emitted = 0usize;
         for i in 0..max_new {
             emitted += 1;
+            presence.record(next_tok);
             if !sink(next_tok) || i + 1 >= max_new || pos >= self.ctx {
                 break;
             }
@@ -5604,7 +6450,7 @@ impl Qwen35Gpu {
             } else {
                 let (sc, _) = sample.unwrap();
                 self.step_sample(gpu, next_tok, pos, &mut logits_buf)?;
-                sample_logits(&logits_buf, sc, rng.as_mut().unwrap())
+                sample_penalized(&logits_buf, sc, rng.as_mut().unwrap(), &presence)
             };
             pos += 1;
         }

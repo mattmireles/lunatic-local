@@ -11,6 +11,7 @@ typedef struct LmtlBuf LmtlBuf;
 typedef struct LmtlPipeline LmtlPipeline;
 typedef struct LmtlRecorded LmtlRecorded;
 typedef struct LmtlIoFile LmtlIoFile;
+typedef struct LmtlEvent LmtlEvent;
 
 typedef struct {
     uint64_t file_off;
@@ -39,6 +40,8 @@ enum {
     LMTL_OP_COPY              = 1,
     LMTL_OP_FILL              = 2,
     LMTL_OP_DISPATCH_INDIRECT = 3,
+    LMTL_OP_SIGNAL_EVENT      = 4,
+    LMTL_OP_WAIT_EVENT        = 5,
 };
 
 typedef struct {
@@ -62,6 +65,9 @@ typedef struct {
     uint64_t dst_off;
     uint64_t size;
     uint32_t fill_val;
+    // Shared event fields (LMTL_OP_SIGNAL_EVENT / LMTL_OP_WAIT_EVENT)
+    LmtlEvent* event;
+    uint64_t event_val;
 } LmtlOp;
 
 LmtlDevice* lmtl_device_create(char* err_out, size_t err_cap);
@@ -71,8 +77,14 @@ void lmtl_device_get_info(LmtlDevice* dev, LmtlDeviceInfo* out_info);
 
 LmtlBuf* lmtl_buf_alloc(LmtlDevice* dev, uint64_t size, char* err_out, size_t err_cap);
 LmtlBuf* lmtl_buf_import(LmtlDevice* dev, void* host_ptr, uint64_t size, char* err_out, size_t err_cap);
+LmtlBuf* lmtl_buf_from_iosurface(LmtlDevice* dev, void* iosurface_ref, uint64_t size, char* err_out, size_t err_cap);
 LmtlBuf* lmtl_buf_subview(LmtlBuf* parent, uint64_t offset, uint64_t size);
 void lmtl_buf_destroy(LmtlDevice* dev, LmtlBuf* buf);
+
+LmtlEvent* lmtl_event_create(LmtlDevice* dev, char* err_out, size_t err_cap);
+void lmtl_event_destroy(LmtlEvent* ev);
+void lmtl_event_signal_cpu(LmtlEvent* ev, uint64_t value);
+void* lmtl_event_native(LmtlEvent* ev);
 void* lmtl_buf_host_ptr(LmtlBuf* buf);
 uint64_t lmtl_buf_gpu_addr(LmtlBuf* buf);
 uint64_t lmtl_buf_size(LmtlBuf* buf);
@@ -197,6 +209,10 @@ int lmtl_submit_runs_gated_finish(
     char* err_out,
     size_t err_cap
 );
+void lmtl_submit_runs_gated_signal(
+    LmtlDevice* dev,
+    uint64_t gate_val
+);
 int lmtl_submit_recorded_pair_async(
     LmtlDevice* dev,
     LmtlRecorded* rec_a,
@@ -209,6 +225,11 @@ int lmtl_wait_cmd(
     LmtlDevice* dev,
     uint64_t ticket,
     double* out_secs,
+    char* err_out,
+    size_t err_cap
+);
+int lmtl_settle_async(
+    LmtlDevice* dev,
     char* err_out,
     size_t err_cap
 );

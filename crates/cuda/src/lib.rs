@@ -3,27 +3,6 @@
 
 include!(concat!(env!("OUT_DIR"), "/cubins.rs"));
 
-/// Per-request outcome of one slot-aware batched prefill: the first generated token, the
-/// cross-request prefix rows actually reused for this request (`0` on a cold/diverged prompt),
-/// and the attributed prefix report the server publishes before emitting `first_token`.
-#[derive(Debug, Clone)]
-pub struct BatchedPrefillRow {
-    pub first_token: u32,
-    pub restored_tokens: usize,
-    pub prefix_report: prefix_cache::PrefixReport,
-}
-
-impl BatchedPrefillRow {
-    /// A genuine bypass (engine path without a cross-request slot cache): no rows were reused.
-    pub fn disabled(first_token: u32, prompt_tokens: usize) -> Self {
-        Self {
-            first_token,
-            restored_tokens: 0,
-            prefix_report: prefix_cache::PrefixReport::disabled(prompt_tokens),
-        }
-    }
-}
-
 pub mod config;
 pub mod host;
 pub use model::nemochonk_config;
@@ -35,6 +14,8 @@ pub mod toy_ckpt;
 
 #[cfg(feature = "cuda")]
 pub mod caramel;
+#[cfg(feature = "cuda")]
+pub mod cluster;
 #[cfg(feature = "cuda")]
 pub mod cohere_asr;
 #[cfg(feature = "cuda")]
@@ -103,6 +84,10 @@ pub mod qwen4_dflash2;
 pub mod qwen4_runner;
 #[cfg(feature = "cuda")]
 pub mod qwen4_weights;
+#[cfg(feature = "cuda")]
+pub mod rdma;
+#[cfg(feature = "cuda")]
+pub mod rdma_proxy;
 #[cfg(feature = "cuda")]
 pub mod runner;
 #[cfg(feature = "cuda")]

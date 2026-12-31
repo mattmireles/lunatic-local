@@ -10,8 +10,10 @@ use tokenizer::Tokenizer;
 
 pub mod decisions;
 pub mod dory2_chat;
+pub mod glimmer_chat;
 pub mod http;
 pub mod inkling_chat;
+pub mod interleave;
 #[cfg(all(feature = "vulkan", target_os = "macos"))]
 mod lanes;
 mod logprobs;
@@ -20,6 +22,7 @@ pub mod qwen4_chat;
 pub mod qwen35_chat;
 pub mod responses;
 pub mod slice;
+pub mod status;
 
 #[cfg(feature = "cuda")]
 fn cuda_sample(cfg: &SampleCfg, seed: u64) -> (cuda::CudaSampleCfg, u64) {
@@ -28,6 +31,7 @@ fn cuda_sample(cfg: &SampleCfg, seed: u64) -> (cuda::CudaSampleCfg, u64) {
         top_k: cfg.top_k as usize,
         top_p: cfg.top_p,
         min_p: cfg.min_p,
+        presence_penalty: cfg.presence_penalty,
     };
     (params, seed)
 }
@@ -35,7 +39,7 @@ fn cuda_sample(cfg: &SampleCfg, seed: u64) -> (cuda::CudaSampleCfg, u64) {
 #[cfg(all(test, feature = "cuda"))]
 #[test]
 fn cuda_request_keeps_sampling_parameters_and_seed() {
-    let cfg = SampleCfg { temp: 0.6, top_k: 20, top_p: 0.95, min_p: 0.05 };
+    let cfg = SampleCfg { temp: 0.6, top_k: 20, top_p: 0.95, min_p: 0.05, presence_penalty: 1.5 };
     for seed in [0, 37, u64::MAX] {
         let (params, first) = cuda_sample(&cfg, seed);
         assert_eq!(first, seed);
@@ -43,14 +47,15 @@ fn cuda_request_keeps_sampling_parameters_and_seed() {
         assert_eq!(params.top_k, cfg.top_k as usize);
         assert_eq!(params.top_p, cfg.top_p);
         assert_eq!(params.min_p, cfg.min_p);
+        assert_eq!(params.presence_penalty, cfg.presence_penalty);
     }
 }
 
 /// The weight precision a CUDA Dory 2 load runs at: `Native` keeps each tensor's
 /// sidecar format, `Bf16` is the `--bf16` HF cache pair or a BF16 GGUF. A directory
 /// defaults to `Native` unless `--bf16`; a GGUF is `Native` only when its tensors
-/// are NVFP4 (`nvfp4_sidecar`). `LUNATIC_DORY_QUANT` names it explicitly; `q8_0`
-/// and `q4_1` are refused because the CUDA engine has no on-load quantizer.
+/// are NVFP4 (`nvfp4_sidecar`). `LUNATIC_DORY_QUANT` names it explicitly (`native`,
+/// `bf16`, `q8_0`, `q4_1`).
 #[cfg(feature = "cuda")]
 pub(crate) fn dory2_quant(
     bf16: bool,
@@ -64,10 +69,11 @@ pub(crate) fn dory2_quant(
         return match v.as_str() {
             "native" => Ok(Dory2Quant::Native),
             "bf16" => Ok(Dory2Quant::Bf16),
-            "q8_0" | "q8" | "q4_1" | "q4" => bail!(
-                "Dory 2 CUDA runs each tensor in its sidecar format or as BF16: --quant {v} is not supported, pass --bf16 or --quant native"
+            "q8_0" | "q8" => Ok(Dory2Quant::Q8_0),
+            "q4_1" | "q4" => Ok(Dory2Quant::Q4_1),
+            other => bail!(
+                "unsupported Dory 2 --quant / LUNATIC_DORY_QUANT {other:?} (expected bf16, q8_0, q4_1, or native)"
             ),
-            other => bail!("unsupported Dory 2 --quant / LUNATIC_DORY_QUANT {other:?} (expected bf16 or native)"),
         };
     }
     Ok(if is_dir {
@@ -89,7 +95,7 @@ mod dory2_quant_tests {
     }
 
     #[test]
-    fn dory2_quant_takes_sidecar_formats_or_bf16_and_refuses_on_load_quantizers() {
+    fn dory2_quant_takes_sidecar_formats_bf16_and_on_load_quantizers() {
         let none = |_: &str| None;
         // An HF directory keeps each tensor's format unless `--bf16` asks for the BF16 cache.
         assert_eq!(dory2_quant(false, &none, true, false).unwrap(), Dory2Quant::Native);
@@ -98,14 +104,11 @@ mod dory2_quant_tests {
         assert_eq!(dory2_quant(false, &none, false, false).unwrap(), Dory2Quant::Bf16);
         assert_eq!(dory2_quant(false, &none, false, true).unwrap(), Dory2Quant::Native);
         assert_eq!(dory2_quant(true, &none, false, true).unwrap(), Dory2Quant::Native);
-        // `LUNATIC_DORY_QUANT` names the precision explicitly, for a file or a directory.
+        // `LUNATIC_DORY_QUANT` names the precision explicitly, including on-load q8_0 / q4_1.
         assert_eq!(dory2_quant(false, &var("native"), false, false).unwrap(), Dory2Quant::Native);
         assert_eq!(dory2_quant(false, &var("bf16"), true, false).unwrap(), Dory2Quant::Bf16);
-        // q8_0 / q4_1 have no CUDA quantizer: the error names the two accepted spellings.
-        for q in ["q8_0", "q4_1"] {
-            let err = dory2_quant(false, &var(q), true, false).unwrap_err().to_string();
-            assert!(err.contains("--bf16") && err.contains("native"), "{q}: {err}");
-        }
+        assert_eq!(dory2_quant(false, &var("q8_0"), false, false).unwrap(), Dory2Quant::Q8_0);
+        assert_eq!(dory2_quant(false, &var("q4_1"), false, false).unwrap(), Dory2Quant::Q4_1);
         let err = dory2_quant(false, &var("fp8"), true, false).unwrap_err().to_string();
         assert!(err.contains("fp8"), "{err}");
     }
@@ -119,61 +122,17 @@ pub fn cuda_sampled_needs_batch(has_draft: bool, batched_sampling_with_draft: bo
     !has_draft || (batched_sampling_with_draft && queued_more)
 }
 
-/// Assign one free slot to each request of a selected batched wave, in request order.
-///
-/// `hint(i, candidates)` returns the engine's best restorable `(slot, cached_len)` for request
-/// `i` among the still-free `candidates`; `victim(candidates)` returns the engine's preferred
-/// slot for a request with no restorable prefix (empty snapshot first, then least recently
-/// snapshotted). Restorable assignments are resolved first by longest cached prefix, then queue
-/// order; after each slot is reserved every unassigned request re-queries the remaining
-/// candidates (so a conflicting request can fall back to its next-best slot). Misses then take
-/// `victim`, falling back to the last free slot (the prior `pop` order) when the engine has no
-/// policy. `free_slots` holds one entry per request in the wave on entry.
-pub fn plan_batched_slots(
-    free_slots: &mut Vec<usize>,
-    n: usize,
-    hint: impl Fn(usize, &[usize]) -> Option<(usize, usize)>,
-    victim: impl Fn(&[usize]) -> Option<usize>,
-) -> Vec<usize> {
-    assert!(n <= free_slots.len(), "wave of {n} requests exceeds {} free slots", free_slots.len());
-    let mut out = vec![usize::MAX; n];
-    loop {
-        let mut best: Option<(usize, usize, usize)> = None; // (cached_len, request_idx, slot)
-        for (i, slot_out) in out.iter().enumerate() {
-            if *slot_out != usize::MAX {
-                continue;
-            }
-            let Some((slot, len)) = hint(i, free_slots) else {
-                continue;
-            };
-            if !free_slots.contains(&slot) {
-                continue;
-            }
-            let better = match best {
-                None => true,
-                Some((bl, bi, _)) => len > bl || (len == bl && i < bi),
-            };
-            if better {
-                best = Some((len, i, slot));
-            }
-        }
-        let Some((_, i, slot)) = best else {
-            break;
-        };
-        let pos = free_slots.iter().position(|&s| s == slot).expect("hinted slot is free");
-        free_slots.remove(pos);
-        out[i] = slot;
-    }
-    for slot_out in &mut out {
-        if *slot_out != usize::MAX {
-            continue;
-        }
-        let pos = victim(free_slots)
-            .and_then(|s| free_slots.iter().position(|&x| x == s))
-            .unwrap_or_else(|| free_slots.len().checked_sub(1).expect("free slot for batched wave"));
-        *slot_out = free_slots.remove(pos);
-    }
-    out
+fn reserve_batched_hint(free: &mut Vec<usize>, hint: Option<usize>) -> Option<usize> {
+    let slot = hint?;
+    let index = free.iter().position(|&s| s == slot)?;
+    Some(free.remove(index))
+}
+
+/// Take the admission slot for the next batched request from `free_slots`: the hinted slot when the
+/// engine has a per-slot prefix hit there, else the last free slot (the pre-existing order). A stale
+/// hint (not in `free_slots`) falls back to the last free slot instead of panicking.
+pub fn pick_batched_slot(free_slots: &mut Vec<usize>, hint: Option<usize>) -> usize {
+    reserve_batched_hint(free_slots, hint).unwrap_or_else(|| free_slots.pop().expect("free batched slot"))
 }
 
 #[cfg(feature = "cuda")]
@@ -217,6 +176,8 @@ impl CudaGraph {
         match self {
             Self::Engine(r) => r.save_kv_snapshot(),
             Self::Qwen4Hf(r) => r.save_kv_snapshot(),
+            Self::Glimmer(r) => r.save_kv_snapshot(),
+            Self::Dory2(r) => r.save_kv_snapshot(),
             other => {
                 static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 if cuda::kv_snapshot::env_path(Path::new("")).is_some()
@@ -232,7 +193,20 @@ impl CudaGraph {
         match self {
             Self::Engine(r) => r.restore_kv_snapshot(),
             Self::Qwen4Hf(r) => r.restore_kv_snapshot(),
+            Self::Glimmer(r) => r.restore_kv_snapshot(),
+            Self::Dory2(r) => r.restore_kv_snapshot(),
             _ => Ok(false),
+        }
+    }
+    pub fn shutdown_cluster(&mut self) {
+        match self {
+            Self::Engine(r) => r.shutdown_cluster(),
+            Self::Qwen4HfTp2(r) => r.shutdown_cluster(),
+            Self::NemoChonk(r) => r.shutdown_cluster(),
+            Self::Glimmer(r) => r.shutdown_cluster(),
+            Self::NemotronH { runner, .. } => runner.shutdown_cluster(),
+            Self::Neutrino(r) => r.shutdown_cluster(),
+            _ => {}
         }
     }
     fn engine_name(&self) -> &'static str {
@@ -282,18 +256,16 @@ impl CudaGraph {
             _ => false,
         }
     }
-    /// Best restorable slot among `candidates` with its cached prefix length.
-    pub fn batched_slot_hint(&self, ids: &[u32], candidates: &[usize]) -> Option<(usize, usize)> {
+    pub fn batched_slot_hint(&self, ids: &[u32], candidates: &[usize]) -> Option<usize> {
         match self {
             Self::Engine(r) => r.batched_slot_hint(ids, candidates),
             _ => None,
         }
     }
-    /// Preferred slot for a request that cannot restore a prefix among `candidates`.
-    pub fn batched_slot_victim(&self, candidates: &[usize]) -> Option<usize> {
+    pub fn last_batch_prefix_hits(&self) -> &[usize] {
         match self {
-            Self::Engine(r) => r.batched_slot_victim(candidates),
-            _ => None,
+            Self::Engine(r) => r.last_batch_prefix_hits(),
+            _ => &[],
         }
     }
     pub fn kv_fp8(&self) -> bool {
@@ -474,9 +446,8 @@ impl CudaGraph {
             Self::Engine(r) => r.reusable_prefix_len(prompt),
             Self::Dory2(r) => r.reusable_prefix_len(prompt),
             Self::Neutrino(r) => r.reusable_prefix_len(prompt),
-            Self::Glimmer(r) => r.reusable_prefix_len(prompt),
             Self::Qwen4Hf(_) | Self::Qwen4HfTp2(_) => 0,
-            Self::NemoChonk(_) | Self::NemotronH { .. } | Self::NemotronDecision(_) | Self::Hunyuan(_) => 0,
+            Self::NemoChonk(_) | Self::Glimmer(_) | Self::NemotronH { .. } | Self::NemotronDecision(_) | Self::Hunyuan(_) => 0,
         }
     }
     pub fn last_prefix_hit(&self) -> usize {
@@ -498,10 +469,10 @@ impl CudaGraph {
             Self::Engine(r) => r.last_prefix_report(),
             Self::Dory2(r) => r.last_prefix_report(),
             Self::Neutrino(r) => r.last_prefix_report(prompt_tokens),
-            Self::Glimmer(r) => r.last_prefix_report().clone(),
             Self::Qwen4Hf(_)
             | Self::Qwen4HfTp2(_)
             | Self::NemoChonk(_)
+            | Self::Glimmer(_)
             | Self::NemotronH { .. }
             | Self::NemotronDecision(_)
             | Self::Hunyuan(_) => prefix_cache::PrefixReport::disabled(prompt_tokens),
@@ -545,7 +516,9 @@ impl CudaGraph {
             Self::Hunyuan(r) => r
                 .generate_stream_with_burst(ids, max_new, sample, prediction_tokens, shadow_views, sink)
                 .map(|(_, st)| st),
-            Self::Dory2(r) => r.generate_stream(ids, max_new, sample, sink).map(|(_, st)| st),
+            Self::Dory2(r) => r
+                .generate_stream_with_burst(ids, max_new, sample, prediction_tokens, shadow_views, sink)
+                .map(|(_, st)| st),
             Self::Neutrino(r) => {
                 r.chat_stream_with_prediction(ids, max_new, sample, prediction_tokens, shadow_views, sink)
             }
@@ -627,54 +600,17 @@ impl CudaGraph {
             Self::Neutrino(_) => bail!("Neutrino-2 is text only"),
         }
     }
-    /// Per-request batched prefill results (first token, actual restored prefix rows and
-    /// attributed report, in request order).
-    pub fn prefill_ragged_slots_detailed(
+    pub fn prefill_ragged_slots(
         &mut self,
         reqs: &[(usize, &[u32], Option<(cuda::CudaSampleCfg, u64)>)],
-    ) -> Result<Vec<cuda::BatchedPrefillRow>> {
+    ) -> Result<Vec<u32>> {
         match self {
-            Self::Engine(r) => r.prefill_ragged_slots_detailed(reqs),
-            Self::Qwen4Hf(r) => r.prefill_ragged_slots_detailed(reqs),
-            Self::Glimmer(r) => r.prefill_ragged_slots_detailed(reqs),
+            Self::Engine(r) => r.prefill_ragged_slots(reqs),
+            Self::Qwen4Hf(r) => r.prefill_ragged_slots(reqs),
+            Self::Glimmer(r) => r.prefill_ragged_slots(reqs),
             Self::Qwen4HfTp2(_) | Self::NemoChonk(_) | Self::NemotronH { .. } | Self::NemotronDecision(_) | Self::Hunyuan(_) | Self::Dory2(_) | Self::Neutrino(_) => {
                 bail!("multi-slot prefill_ragged_slots not supported for this CUDA engine")
             }
-        }
-    }
-    /// Whether an idle lone sampled request can use the single-stream restore + linear prefill
-    /// and hand its prompt state to a paged decode slot (Glimmer TP=1 multi-slot, no draft).
-    pub fn supports_linear_handoff(&self) -> bool {
-        matches!(self, Self::Glimmer(r) if r.supports_linear_handoff())
-    }
-    pub fn glimmer_prefill_linear_handoff(
-        &mut self,
-        slot: usize,
-        ids: &[u32],
-        sample: Option<(cuda::CudaSampleCfg, u64)>,
-    ) -> Result<cuda::BatchedPrefillRow> {
-        match self {
-            Self::Glimmer(r) => r.prefill_linear_handoff(slot, ids, sample),
-            _ => bail!("linear handoff is only supported by the multi-slot Glimmer engine"),
-        }
-    }
-    /// Glimmer generation after the caller already ran `restore_prefix_or_reset` and published
-    /// the hit (no duplicate restore).
-    pub fn glimmer_chat_stream_with_prediction_restored(
-        &mut self,
-        ids: &[u32],
-        hit: usize,
-        max_new: usize,
-        sample: Option<(&cuda::CudaSampleCfg, u64)>,
-        prediction_tokens: Option<&[u32]>,
-        shadow_views: &[Vec<u32>],
-        sink: &mut dyn FnMut(u32) -> bool,
-    ) -> Result<cuda::CudaSpecStats> {
-        match self {
-            Self::Glimmer(r) => r
-                .chat_stream_with_prediction_restored(ids, hit, max_new, sample, prediction_tokens, shadow_views, sink)
-                .map(|(_, st)| st),
-            _ => bail!("prepared restore is only supported by the Glimmer engine"),
         }
     }
     pub fn step_batched_slots(
@@ -942,9 +878,95 @@ fn split_prompt_with_images_tokens(
     Ok(out)
 }
 
+/// Bounded cache of `EncodedImage`s keyed by the raw image bytes of a loaded vision encoder, so a
+/// repeated image (chat, `/v1/decisions`, `/v1/systemone`) skips the ViT encode (~1.3 s on the Arc
+/// B390 for 640×488). Keys are `(FNV-1a 64 of the bytes, byte length)`; FIFO eviction, capped at
+/// `MAX_ENTRIES` entries and `MAX_BYTES` of embeddings.
+#[cfg(feature = "vulkan")]
+pub struct VisionEmbCache {
+    entries: Vec<(u64, u64, model::vision::EncodedImage)>,
+}
+
+#[cfg(feature = "vulkan")]
+impl VisionEmbCache {
+    pub const MAX_ENTRIES: usize = 8;
+    pub const MAX_BYTES: u64 = 96 << 20;
+
+    pub fn new() -> Self {
+        Self { entries: Vec::new() }
+    }
+
+    fn key(bytes: &[u8]) -> (u64, u64) {
+        let mut h = 0xcbf29ce484222325u64;
+        for b in bytes {
+            h = (h ^ u64::from(*b)).wrapping_mul(0x100000001b3);
+        }
+        (h, bytes.len() as u64)
+    }
+
+    /// Cached image for identical bytes (`encode_ms = 0.0`, nothing was encoded).
+    pub fn get(&mut self, bytes: &[u8]) -> Option<model::vision::EncodedImage> {
+        let key = Self::key(bytes);
+        let i = self.entries.iter().position(|(h, l, _)| (*h, *l) == key)?;
+        let (h, l, mut img) = self.entries.remove(i);
+        img.encode_ms = 0.0;
+        let hit = img.clone();
+        self.entries.push((h, l, img));
+        Some(hit)
+    }
+
+    pub fn insert(&mut self, bytes: &[u8], img: model::vision::EncodedImage) {
+        let (h, l) = Self::key(bytes);
+        self.entries.retain(|(eh, el, _)| (*eh, *el) != (h, l));
+        self.entries.push((h, l, img));
+        let mut total: u64 = self
+            .entries
+            .iter()
+            .map(|(_, _, e)| (e.embds.len() * 4) as u64)
+            .sum();
+        while self.entries.len() > Self::MAX_ENTRIES || total > Self::MAX_BYTES {
+            let (_, _, e) = self.entries.remove(0);
+            total -= (e.embds.len() * 4) as u64;
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+#[cfg(feature = "vulkan")]
+impl Default for VisionEmbCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "vulkan")]
+pub struct LoadedVision {
+    enc: model::vision::VisionEncoder,
+    cache: VisionEmbCache,
+}
+
+#[cfg(feature = "vulkan")]
+impl LoadedVision {
+    pub fn new(enc: model::vision::VisionEncoder) -> Self {
+        Self { enc, cache: VisionEmbCache::new() }
+    }
+
+    pub fn encode_image_bytes(&mut self, gpu: &vk::Gpu, bytes: &[u8]) -> Result<model::vision::EncodedImage> {
+        if let Some(img) = self.cache.get(bytes) {
+            return Ok(img);
+        }
+        let img = self.enc.encode_image_bytes(gpu, bytes)?;
+        self.cache.insert(bytes, img.clone());
+        Ok(img)
+    }
+}
+
 #[cfg(feature = "vulkan")]
 pub enum VisionSlot {
-    Loaded(model::vision::VisionEncoder),
+    Loaded(LoadedVision),
     Lazy(std::path::PathBuf),
     /// Materializing the encoder evicted the loaded model from the Metal 4 residency set.
     Failed(String),
@@ -1001,6 +1023,16 @@ pub enum Backend {
         graph: CudaGraph,
         vision: Option<Mutex<CudaVisionSlot>>,
     },
+}
+
+#[cfg(feature = "vulkan")]
+fn qwen4_auto_banks_enabled(slots: usize, n_conc_slots: usize) -> bool {
+    slots == 1 || (cfg!(target_os = "macos") && n_conc_slots == 0)
+}
+
+#[cfg(feature = "vulkan")]
+fn use_qwen35_metal_dense(arch: &str, slots_est: u64, has_nvfp4: bool) -> bool {
+    cfg!(target_os = "macos") && arch == "qwen35" && slots_est <= 1 && !has_nvfp4
 }
 
 /// Auto-discover a sibling `dflash` speculative drafter GGUF next to `model` (e.g. `qwen35-4b-dflash-Q4_K_M.gguf`).
@@ -1184,7 +1216,7 @@ fn drafter_bytes_finds_what_the_engine_will_load() {
 }
 
 /// Auto-discover a sibling `mmproj` GGUF for vision-capable models (`qwen4exp`, `inkling2_loop`, `qwen35`, `muse-glimmer`).
-fn discover_mmproj(model: &Path) -> Option<std::path::PathBuf> {
+pub fn discover_mmproj(model: &Path) -> Option<std::path::PathBuf> {
     if model.is_dir() {
         for cand in ["mmproj-F16.gguf", "mmproj-BF16.gguf", "mmproj-model-f16.gguf"] {
             let p = model.join(cand);
@@ -1485,7 +1517,7 @@ pub struct Engine {
 impl Engine {
     pub fn open(model: &Path, ctx: u32) -> Result<Self> {
         let (tp, devices) = Self::default_devices();
-        Self::open_impl(model, None, None, ctx, None, false, false, false, tp, devices.as_deref(), None, false)
+        Self::open_impl(model, None, None, ctx, None, false, false, false, tp, devices.as_deref(), None, false, None)
             .map(|mut me| {
                 me.restore_kv_snapshot();
                 me
@@ -1614,12 +1646,60 @@ impl Engine {
         mmproj_path: Option<&Path>,
         no_mmproj: bool,
     ) -> Result<Self> {
-        Self::open_impl(model, draft_path, Some(n_draft), ctx, chunk, bf16, kv_bf16, _kv_fp8_compat,
-            tp_size, devices_spec, mmproj_path, no_mmproj)
-            .map(|mut me| {
-                me.restore_kv_snapshot();
-                me
-            })
+        Self::open_with_cluster_opts(
+            model,
+            draft_path,
+            n_draft,
+            ctx,
+            chunk,
+            bf16,
+            kv_bf16,
+            _kv_fp8_compat,
+            tp_size,
+            devices_spec,
+            mmproj_path,
+            no_mmproj,
+            None,
+        )
+    }
+
+    /// Same as [`open_with_all_opts`](Self::open_with_all_opts), plus optional two-node cluster
+    /// peer specification (`--peer <host[:port]>` / `LUNATIC_PEER`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_with_cluster_opts(
+        model: &Path,
+        draft_path: Option<&Path>,
+        n_draft: usize,
+        ctx: u32,
+        chunk: Option<usize>,
+        bf16: bool,
+        kv_bf16: bool,
+        _kv_fp8_compat: bool,
+        tp_size: usize,
+        devices_spec: Option<&str>,
+        mmproj_path: Option<&Path>,
+        no_mmproj: bool,
+        peer: Option<&str>,
+    ) -> Result<Self> {
+        Self::open_impl(
+            model,
+            draft_path,
+            Some(n_draft),
+            ctx,
+            chunk,
+            bf16,
+            kv_bf16,
+            _kv_fp8_compat,
+            tp_size,
+            devices_spec,
+            mmproj_path,
+            no_mmproj,
+            peer,
+        )
+        .map(|mut me| {
+            me.restore_kv_snapshot();
+            me
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1627,9 +1707,74 @@ impl Engine {
         model: &Path, draft_path: Option<&Path>, requested_draft: Option<usize>, ctx: u32,
         chunk: Option<usize>, bf16: bool, kv_bf16: bool, _kv_fp8_compat: bool, tp_size: usize,
         devices_spec: Option<&str>, mmproj_path: Option<&Path>, no_mmproj: bool,
+        peer: Option<&str>,
     ) -> Result<Self> {
         let n_draft = requested_draft.unwrap_or(3); // preserve the library default on other backends
         let _ = (mmproj_path, no_mmproj);
+        #[cfg(not(feature = "cuda"))]
+        if peer.is_some() {
+            anyhow::bail!("--peer cluster TP=2 requires a CUDA build (--features cuda)");
+        }
+        #[cfg(feature = "cuda")]
+        let peer_spec: Option<cuda::cluster::PeerSpec> = peer
+            .map(cuda::cluster::PeerSpec::parse)
+            .transpose()?;
+        #[cfg(feature = "cuda")]
+        if let Some(ref spec) = peer_spec {
+            anyhow::ensure!(
+                tp_size == 2,
+                "--peer requires --tp 2 (got --tp {tp_size})"
+            );
+            let pp_env: usize = std::env::var("LUNATIC_PP")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(1);
+            anyhow::ensure!(
+                pp_env == 1,
+                "--peer does not support pipeline parallelism (--pp {pp_env}); only --pp 1 --tp 2 is supported"
+            );
+            let slots_env: usize = std::env::var("LUNATIC_SLOTS")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(1);
+            anyhow::ensure!(
+                slots_env == 1,
+                "--peer cluster TP=2 requires --slots 1 (got --slots {slots_env})"
+            );
+            let is_supported_cluster_gguf = model.is_file()
+                && gguf::Gguf::open(model)
+                    .ok()
+                    .and_then(|g| g.meta.get_str("general.architecture").map(str::to_string))
+                    .as_deref()
+                    .is_some_and(|a| {
+                        matches!(
+                            a,
+                            "qwen4exp"
+                                | "qwen35"
+                                | "qwen35moe"
+                                | "flint"
+                                | "inkling2"
+                                | "inkling2_loop"
+                                | "nemochonk"
+                                | "muse-glimmer"
+                                | "nemotron_h"
+                                | "nemotron_h_moe"
+                        )
+                    });
+            let is_supported_cluster_dir = model.is_dir()
+                && (cuda::qwen4_config::Qwen4HfConfig::is_qwen4_dir(model)
+                    || cuda::qwen35_hf::is_qwen35_hf_dir(model)
+                    || cuda::nemochonk_config::NemoChonkConfig::is_nemochonk_dir(model)
+                    || cuda::glimmer_hf::is_glimmer_hf_dir(model)
+                    || cuda::config::Inkling2Config::load(model).is_ok()
+                    || model.join("neutrino-2-mac.weights").is_file());
+            if !is_supported_cluster_gguf && !is_supported_cluster_dir {
+                anyhow::bail!(
+                    "--peer {spec:?} cluster TP=2 is not supported for {}",
+                    model.display()
+                );
+            }
+        }
         #[cfg(all(feature = "vulkan", target_os = "macos"))]
         if model.join("neutrino-2-mac.weights").is_file() {
             anyhow::ensure!(tp_size == 1 && mmproj_path.is_none(),
@@ -1739,13 +1884,24 @@ impl Engine {
                     if let Some(dp) = draft_path {
                         anyhow::ensure!(dp.is_file(), "Neutrino-2 draft checkpoint not found: {}", dp.display());
                     }
-                    let devs = cuda::tp::resolve_tp_devices(tp_size, devices_spec)?;
-                    let eng = cuda::neutrino::NeutrinoCuda::open_tp(
-                        &devs,
-                        &neutrino_w,
-                        ctx as usize,
-                        draft,
-                    )?;
+                    let eng = if let Some(ref spec) = peer_spec {
+                        let dev0 = cuda::tp::resolve_tp_devices(1, devices_spec)?[0];
+                        cuda::neutrino::NeutrinoCuda::open_cluster_on_device(
+                            dev0,
+                            &neutrino_w,
+                            draft,
+                            ctx as usize,
+                            spec,
+                        )?
+                    } else {
+                        let devs = cuda::tp::resolve_tp_devices(tp_size, devices_spec)?;
+                        cuda::neutrino::NeutrinoCuda::open_tp(
+                            &devs,
+                            &neutrino_w,
+                            ctx as usize,
+                            draft,
+                        )?
+                    };
                     let max_model_len = eng.slot_ctx_cap() as u32;
                     let extra_stops = tok.extra_stops().to_vec();
                     return Ok(Self {
@@ -1777,15 +1933,21 @@ impl Engine {
                     let lookup = |k: &str| std::env::var(k).ok();
                     // `--bf16` (or `LUNATIC_DORY_QUANT=bf16`) selects the BF16 cache pair.
                     let quant = dory2_quant(bf16, &lookup, true, false)?;
-                    let hf_bf16 = quant == model::dory2::Dory2Quant::Bf16;
+                    let hf_bf16 = matches!(
+                        quant,
+                        model::dory2::Dory2Quant::Bf16
+                            | model::dory2::Dory2Quant::Q8_0
+                            | model::dory2::Dory2Quant::Q4_1
+                    );
                     let (g, sc) = model::dory2_hf::open_or_build_dory2_hf_cache(model, hf_bf16)?;
                     let cfg = model::dory2::Dory2Config::from_gguf(&g)?;
                     let model_name = resolve_model_name(g.meta.get_str("general.name"), model);
-                    let eng = cuda::dory2::Dory2Cuda::open_default(
+                    let eng = cuda::dory2::Dory2Cuda::open_default_with_quant(
                         &g,
                         &sc,
                         ctx_usize,
                         chunk.unwrap_or(model::dory2::DORY2_DEFAULT_CHUNK),
+                        quant,
                         first_cuda_device_ordinal(devices_spec).unwrap_or(0) as u32,
                     )?;
                     let max_model_len = eng.slot_ctx_cap() as u32;
@@ -1832,14 +1994,29 @@ impl Engine {
                     } else {
                         2048
                     });
-                    let runner = cuda::NemoChonkEngine::open(
-                        model,
-                        ctx_usize,
-                        eff_chunk,
-                        opts,
-                        tp_size,
-                        devices_spec,
-                    )?;
+                    let runner = if let Some(ref spec) = peer_spec {
+                        anyhow::ensure!(
+                            slots == 1,
+                            "--peer cluster TP=2 requires --slots 1 (got --slots {slots})"
+                        );
+                        cuda::NemoChonkEngine::open_cluster(
+                            model,
+                            None,
+                            ctx_usize,
+                            eff_chunk,
+                            opts,
+                            spec,
+                        )?
+                    } else {
+                        cuda::NemoChonkEngine::open(
+                            model,
+                            ctx_usize,
+                            eff_chunk,
+                            opts,
+                            tp_size,
+                            devices_spec,
+                        )?
+                    };
                     let max_model_len = runner.slot_ctx_cap() as u32;
                     return Ok(Self {
                         backend: Backend::Cuda {
@@ -1859,7 +2036,8 @@ impl Engine {
                         .and_then(|s| s.to_str())
                         .unwrap_or("qwen4-35b-a3b")
                         .to_string();
-                    let vram0 = cuda::runtime::min_device_total_vram_bytes(tp_size.max(1), devices_spec);
+                    let local_tp = if peer_spec.is_some() { 1 } else { tp_size.max(1) };
+                    let vram0 = cuda::runtime::min_device_total_vram_bytes(local_tp, devices_spec);
                     let eff_chunk = chunk.unwrap_or(if vram0 > 0 && vram0 < 20 * (1usize << 30) {
                         1024
                     } else if tp_size <= 1
@@ -1872,14 +2050,29 @@ impl Engine {
                     });
                     if tp_size > 1 {
                         anyhow::ensure!(tp_size == 2, "HF Qwen4 CUDA currently supports --tp 1 or --tp 2, got --tp {tp_size}");
-                        let runner = cuda::engine::Tp2Qwen4Hf::open(
-                            model,
-                            draft_path,
-                            ctx_usize,
-                            eff_chunk,
-                            opts,
-                            devices_spec,
-                        )?;
+                        let runner = if let Some(ref spec) = peer_spec {
+                            anyhow::ensure!(
+                                slots == 1,
+                                "--peer cluster TP=2 requires --slots 1 (got --slots {slots})"
+                            );
+                            cuda::engine::Tp2Qwen4Hf::open_cluster(
+                                model,
+                                draft_path,
+                                ctx_usize,
+                                eff_chunk,
+                                opts,
+                                spec,
+                            )?
+                        } else {
+                            cuda::engine::Tp2Qwen4Hf::open(
+                                model,
+                                draft_path,
+                                ctx_usize,
+                                eff_chunk,
+                                opts,
+                                devices_spec,
+                            )?
+                        };
                         let max_model_len = runner.slot_ctx_cap() as u32;
                         return Ok(Self {
                             backend: Backend::Cuda {
@@ -1962,25 +2155,48 @@ impl Engine {
                         .and_then(|dev| cuda::runtime::Context::primary(&dev).ok())
                         .and_then(|c| c.memory_for_slots().ok())
                         .unwrap_or(0);
-                    let vram0 = cuda::runtime::min_device_total_vram_bytes_pp_tp(1, tp_size.max(1), devices_spec);
+                    let local_tp = if peer_spec.is_some() { 1 } else { tp_size.max(1) };
+                    let vram0 = cuda::runtime::min_device_total_vram_bytes_pp_tp(1, local_tp, devices_spec);
                     let def_chunk = if slot_mem.max(vram0) >= 30 * (1usize << 30) {
                         cuda::glimmer::GLIMMER_DEFAULT_CHUNK_LARGE_VRAM
                     } else {
                         cuda::glimmer::GLIMMER_DEFAULT_CHUNK_STD
                     };
-                    let mut gl = cuda::GlimmerCuda::open_with_tp_and_slots(
-                        &g,
-                        &sc,
-                        ctx_usize,
-                        chunk.unwrap_or(def_chunk),
-                        kv_bf16,
-                        df_loaded.as_ref().map(|(dg, dsc)| (dg, dsc)),
-                        n_draft,
-                        tp_size,
-                        devices_spec,
-                        slots,
-                    )?;
-                    gl.load_hf_input_scales(model);
+                    let mut gl = if let Some(ref spec) = peer_spec {
+                        anyhow::ensure!(
+                            slots == 1,
+                            "--peer cluster TP=2 requires --slots 1 (got --slots {slots})"
+                        );
+                        cuda::GlimmerCuda::open_cluster(
+                            spec,
+                            model,
+                            bf16,
+                            &g,
+                            &sc,
+                            ctx_usize,
+                            chunk.unwrap_or(def_chunk),
+                            kv_bf16,
+                            df_loaded.as_ref().map(|(dg, dsc)| (dg, dsc)),
+                            n_draft,
+                            first_cuda_device_ordinal(devices_spec),
+                        )?
+                    } else {
+                        cuda::GlimmerCuda::open_with_tp_and_slots(
+                            &g,
+                            &sc,
+                            ctx_usize,
+                            chunk.unwrap_or(def_chunk),
+                            kv_bf16,
+                            df_loaded.as_ref().map(|(dg, dsc)| (dg, dsc)),
+                            n_draft,
+                            tp_size,
+                            devices_spec,
+                            slots,
+                        )?
+                    };
+                    if peer_spec.is_none() {
+                        gl.load_hf_input_scales(model);
+                    }
                     let extra_stops = ["<|eot|>", "<|eom|>"]
                         .iter()
                         .filter_map(|s| tok.special_id(s))
@@ -2014,9 +2230,10 @@ impl Engine {
                         .and_then(|s| s.to_str())
                         .unwrap_or("qwen35")
                         .to_string();
-                    let vram0 = cuda::runtime::min_device_total_vram_bytes(tp_size, devices_spec);
+                    let local_tp = if peer_spec.is_some() { 1 } else { tp_size };
+                    let vram0 = cuda::runtime::min_device_total_vram_bytes(local_tp, devices_spec);
                     let def_chunk = cuda::runtime::default_prefill_chunk(tp_size, vram0);
-                    let df_cand = if n_draft > 0 && tp_size == 1 {
+                    let df_cand = if n_draft > 0 && matches!(tp_size, 1 | 2) {
                         cuda::dflash::discover_dflash_gguf(model, draft_path)
                     } else {
                         None
@@ -2029,21 +2246,38 @@ impl Engine {
                         n_draft
                     };
                     let eff_chunk = chunk.unwrap_or(def_chunk.min(1024));
-                    let mut eng = cuda::CudaEngine::open_qwen35_hf(
-                        model,
-                        ctx_usize,
-                        eff_chunk,
-                        eff_nd,
-                        tp_size,
-                        bf16,
-                        devices_spec,
-                    )?;
-                    if let Some(df_path) = df_cand {
-                        let (g_df, sc_df) = cuda::qwen35_hf::open_or_build_hf_cache(model, bf16)?;
-                        if let Err(e) = eng.attach_dflash(&df_path, &g_df, &sc_df) {
-                            eprintln!("lunatic-local serve CUDA: DFlash {} skipped: {e:#}", df_path.display());
+                    let eng = if let Some(ref spec) = peer_spec {
+                        anyhow::ensure!(
+                            slots == 1,
+                            "--peer cluster TP=2 requires --slots 1 (got --slots {slots})"
+                        );
+                        cuda::CudaEngine::open_qwen35_hf_cluster(
+                            model,
+                            df_cand.as_deref(),
+                            ctx_usize,
+                            eff_chunk,
+                            eff_nd,
+                            bf16,
+                            spec,
+                        )?
+                    } else {
+                        let mut eng = cuda::CudaEngine::open_qwen35_hf(
+                            model,
+                            ctx_usize,
+                            eff_chunk,
+                            eff_nd,
+                            tp_size,
+                            bf16,
+                            devices_spec,
+                        )?;
+                        if let Some(df_path) = df_cand {
+                            let (g_df, sc_df) = cuda::qwen35_hf::open_or_build_hf_cache(model, bf16)?;
+                            if let Err(e) = eng.attach_dflash(&df_path, &g_df, &sc_df) {
+                                eprintln!("lunatic-local serve CUDA: DFlash {} skipped: {e:#}", df_path.display());
+                            }
                         }
-                    }
+                        eng
+                    };
                     let max_model_len = eng.slot_ctx_cap() as u32;
                     return Ok(Self {
                         backend: Backend::Cuda {
@@ -2057,16 +2291,31 @@ impl Engine {
                     });
                 }
                 let eff_chunk = chunk.unwrap_or(if auto_long { 1024 } else { 4096 });
-                let runner = cuda::CudaEngine::open_auto(
-                    model,
-                    draft_path,
-                    ctx_usize,
-                    eff_chunk,
-                    opts,
-                    slots,
-                    tp_size,
-                    devices_spec,
-                )?;
+                let runner = if let Some(ref spec) = peer_spec {
+                    anyhow::ensure!(
+                        slots == 1,
+                        "--peer cluster TP=2 requires --slots 1 (got --slots {slots})"
+                    );
+                    cuda::CudaEngine::open_inkling_cluster(
+                        model,
+                        draft_path,
+                        ctx_usize,
+                        eff_chunk,
+                        opts,
+                        spec,
+                    )?
+                } else {
+                    cuda::CudaEngine::open_auto(
+                        model,
+                        draft_path,
+                        ctx_usize,
+                        eff_chunk,
+                        opts,
+                        slots,
+                        tp_size,
+                        devices_spec,
+                    )?
+                };
                 let vision = resolve_cuda_vision_slot(model, mmproj_path, no_mmproj, runner.n_embd(), devices_spec)?;
                 let mut extra_stops = Vec::new();
                 if let Ok(v) = tok.encode("<|end_message|>") {
@@ -2131,13 +2380,14 @@ impl Engine {
                     // cannot apply; `q8_0`/`q4_1` are refused here. The engine derives the precision
                     // from the loaded weights, so only validate the requested `--quant` value.
                     let nvfp4 = g.tensors.iter().any(|t| t.ty == Some(gguf::GgufType::Nvfp4));
-                    dory2_quant(bf16, &|k| std::env::var(k).ok(), false, nvfp4)?;
+                    let quant = dory2_quant(bf16, &|k| std::env::var(k).ok(), false, nvfp4)?;
                     let cfg = model::dory2::Dory2Config::from_gguf(&g)?;
-                    let eng = cuda::dory2::Dory2Cuda::open_default(
+                    let eng = cuda::dory2::Dory2Cuda::open_default_with_quant(
                         &g,
                         &sc,
                         ctx as usize,
                         chunk.unwrap_or(model::dory2::DORY2_DEFAULT_CHUNK),
+                        quant,
                         first_cuda_device_ordinal(devices_spec).unwrap_or(0) as u32,
                     )?;
                     let max_model_len = eng.slot_ctx_cap() as u32;
@@ -2211,15 +2461,26 @@ impl Engine {
                     } else {
                         2048
                     });
-                    let mut runner = cuda::NemoChonkEngine::open_gguf(
-                        model,
-                        mtp_path.as_deref(),
-                        ctx_usize,
-                        eff_chunk,
-                        opts,
-                        tp_size,
-                        devices_spec,
-                    )?;
+                    let mut runner = if let Some(ref spec) = peer_spec {
+                        cuda::NemoChonkEngine::open_cluster(
+                            model,
+                            mtp_path.as_deref(),
+                            ctx_usize,
+                            eff_chunk,
+                            opts,
+                            spec,
+                        )?
+                    } else {
+                        cuda::NemoChonkEngine::open_gguf(
+                            model,
+                            mtp_path.as_deref(),
+                            ctx_usize,
+                            eff_chunk,
+                            opts,
+                            tp_size,
+                            devices_spec,
+                        )?
+                    };
                     if n_draft == usize::MAX {
                         runner.set_mtp_depth(None);
                     } else if n_draft > 0 {
@@ -2346,9 +2607,22 @@ impl Engine {
                     } else {
                         None
                     };
-                    let vram0 = cuda::runtime::min_device_total_vram_bytes(tp_size.max(1), devices_spec);
+                    let local_tp = if peer_spec.is_some() { 1 } else { tp_size.max(1) };
+                    let vram0 = cuda::runtime::min_device_total_vram_bytes(local_tp, devices_spec);
                     let eff_chunk = chunk.unwrap_or(if vram0 >= 40 * (1usize << 30) { 2048 } else { 512 });
-                    let nh = if tp_size > 1 {
+                    let nh = if let Some(ref spec) = peer_spec {
+                        let dev0 = cuda::tp::resolve_tp_devices(1, devices_spec)?[0];
+                        cuda::NemotronHRunner::open_cluster(
+                            dev0,
+                            &g,
+                            &sc,
+                            ctx as usize,
+                            eff_chunk,
+                            ext_mtp_loaded.as_ref().map(|(mg, msc)| (mg, msc)),
+                            use_spec,
+                            spec,
+                        )?
+                    } else if tp_size > 1 {
                         anyhow::ensure!(tp_size == 2, "Nemotron-H CUDA supports --tp 1 or --tp 2, got --tp {tp_size}");
                         let devs = cuda::tp::resolve_tp_devices(2, devices_spec)?;
                         let devs: [cuda::runtime::Device; 2] = devs.try_into().map_err(|_| anyhow::anyhow!("--tp 2 requires 2 CUDA devices"))?;
@@ -2463,24 +2737,45 @@ impl Engine {
                         .and_then(|dev| cuda::runtime::Context::primary(&dev).ok())
                         .and_then(|c| c.memory_for_slots().ok())
                         .unwrap_or(0);
-                    let vram0 = cuda::runtime::min_device_total_vram_bytes_pp_tp(1, tp_size.max(1), devices_spec);
+                    let local_tp = if peer_spec.is_some() { 1 } else { tp_size.max(1) };
+                    let vram0 = cuda::runtime::min_device_total_vram_bytes_pp_tp(1, local_tp, devices_spec);
                     let def_chunk = if slot_mem.max(vram0) >= 30 * (1usize << 30) {
                         cuda::glimmer::GLIMMER_DEFAULT_CHUNK_LARGE_VRAM
                     } else {
                         cuda::glimmer::GLIMMER_DEFAULT_CHUNK_STD
                     };
-                    let gl = cuda::GlimmerCuda::open_with_tp_and_slots(
-                        &g,
-                        &sc,
-                        ctx as usize,
-                        chunk.unwrap_or(def_chunk),
-                        kv_bf16,
-                        df_loaded.as_ref().map(|(dg, dsc)| (dg, dsc)),
-                        n_draft,
-                        tp_size,
-                        devices_spec,
-                        glimmer_slots,
-                    )?;
+                    let gl = if let Some(ref spec) = peer_spec {
+                        anyhow::ensure!(
+                            glimmer_slots == 1,
+                            "--peer cluster TP=2 requires --slots 1 (got --slots {glimmer_slots})"
+                        );
+                        cuda::GlimmerCuda::open_cluster(
+                            spec,
+                            model,
+                            bf16,
+                            &g,
+                            &sc,
+                            ctx as usize,
+                            chunk.unwrap_or(def_chunk),
+                            kv_bf16,
+                            df_loaded.as_ref().map(|(dg, dsc)| (dg, dsc)),
+                            n_draft,
+                            first_cuda_device_ordinal(devices_spec),
+                        )?
+                    } else {
+                        cuda::GlimmerCuda::open_with_tp_and_slots(
+                            &g,
+                            &sc,
+                            ctx as usize,
+                            chunk.unwrap_or(def_chunk),
+                            kv_bf16,
+                            df_loaded.as_ref().map(|(dg, dsc)| (dg, dsc)),
+                            n_draft,
+                            tp_size,
+                            devices_spec,
+                            glimmer_slots,
+                        )?
+                    };
                     let extra_stops = ["<|eot|>", "<|eom|>"]
                         .iter()
                         .filter_map(|s| tok.special_id(s))
@@ -2509,7 +2804,8 @@ impl Engine {
                     let is_qwen35 = matches!(arch, "qwen35" | "qwen35moe");
                     drop(g);
                     let ctx_usize = ctx as usize;
-                    let vram0 = cuda::runtime::min_device_total_vram_bytes_pp_tp(pp_size, tp_size, devices_spec);
+                    let local_tp = if peer_spec.is_some() { 1 } else { tp_size };
+                    let vram0 = cuda::runtime::min_device_total_vram_bytes_pp_tp(pp_size, local_tp, devices_spec);
                     let def_qsc_chunk = cuda::runtime::default_prefill_chunk(tp_size, vram0);
                     let runner = if is_qwen4 {
                         let df_cand = if n_draft > 0 && matches!(tp_size, 1 | 2 | 4) && pp_size == 1 {
@@ -2534,31 +2830,49 @@ impl Engine {
                                 .ok_or_else(|| anyhow::anyhow!("invalid LUNATIC_SLOTS={raw}"))?,
                             None => 1,
                         };
-                        let mut eng = cuda::CudaEngine::open_qwen4_pp_tp_with_slots(
-                            model,
-                            ctx_usize,
-                            eff_chunk,
-                            eff_nd,
-                            None,
-                            cuda::PleModePref::from_env(),
-                            pp_size,
-                            tp_size,
-                            devices_spec,
-                            n_slots,
-                        )?;
-                        if let Some(df_path) = df_cand {
-                            let g_df = gguf::Gguf::open(model)?;
-                            let sc_df_path = if eng.moe_stream_stats().is_some() {
-                                sidecar::moe_sidecar_path(model)
-                            } else {
-                                model.with_extension("qsc")
-                            };
-                            let sc_df = sidecar::Sidecar::open(&sc_df_path)?;
-                            if let Err(e) = eng.attach_dflash(&df_path, &g_df, &sc_df) {
-                                eprintln!("lunatic-local serve CUDA: DFlash2 {} skipped: {e:#}", df_path.display());
+                        if let Some(ref spec) = peer_spec {
+                            anyhow::ensure!(
+                                n_slots == 1,
+                                "--peer cluster TP=2 requires --slots 1 (got --slots {n_slots})"
+                            );
+                            cuda::CudaEngine::open_qwen4_cluster(
+                                model,
+                                df_cand.as_deref(),
+                                None,
+                                ctx_usize,
+                                eff_chunk,
+                                None,
+                                cuda::PleModePref::from_env(),
+                                eff_nd,
+                                spec,
+                            )?
+                        } else {
+                            let mut eng = cuda::CudaEngine::open_qwen4_pp_tp_with_slots(
+                                model,
+                                ctx_usize,
+                                eff_chunk,
+                                eff_nd,
+                                None,
+                                cuda::PleModePref::from_env(),
+                                pp_size,
+                                tp_size,
+                                devices_spec,
+                                n_slots,
+                            )?;
+                            if let Some(df_path) = df_cand {
+                                let g_df = gguf::Gguf::open(model)?;
+                                let sc_df_path = if eng.moe_stream_stats().is_some() {
+                                    sidecar::moe_sidecar_path(model)
+                                } else {
+                                    model.with_extension("qsc")
+                                };
+                                let sc_df = sidecar::Sidecar::open(&sc_df_path)?;
+                                if let Err(e) = eng.attach_dflash(&df_path, &g_df, &sc_df) {
+                                    eprintln!("lunatic-local serve CUDA: DFlash2 {} skipped: {e:#}", df_path.display());
+                                }
                             }
+                            eng
                         }
-                        eng
                     } else if is_flint {
                         let df_cand = if n_draft > 0 && matches!(tp_size, 1 | 2) {
                             cuda::dflash::discover_dflash_gguf(model, draft_path)
@@ -2566,15 +2880,38 @@ impl Engine {
                             None
                         };
                         let eff_chunk = chunk.unwrap_or(def_qsc_chunk);
-                        let mut eng = cuda::CudaEngine::open_flint(model, ctx_usize, eff_chunk, tp_size, devices_spec)?;
-                        if let Some(df_path) = df_cand {
-                            let g_df = gguf::Gguf::open(model)?;
-                            let sc_df = sidecar::Sidecar::open(&model.with_extension("qsc"))?;
-                            if let Err(e) = eng.attach_dflash(&df_path, &g_df, &sc_df) {
-                                eprintln!("lunatic-local serve CUDA: Flint DFlash {} skipped: {e:#}", df_path.display());
+                        if let Some(ref spec) = peer_spec {
+                            let n_slots: usize = match std::env::var("LUNATIC_SLOTS").ok() {
+                                Some(raw) => raw
+                                    .trim()
+                                    .parse::<usize>()
+                                    .ok()
+                                    .filter(|&n| n >= 1)
+                                    .ok_or_else(|| anyhow::anyhow!("invalid LUNATIC_SLOTS={raw}"))?,
+                                None => 1,
+                            };
+                            anyhow::ensure!(
+                                n_slots == 1,
+                                "--peer cluster TP=2 requires --slots 1 (got --slots {n_slots})"
+                            );
+                            cuda::CudaEngine::open_flint_cluster(
+                                model,
+                                df_cand.as_deref(),
+                                ctx_usize,
+                                eff_chunk,
+                                spec,
+                            )?
+                        } else {
+                            let mut eng = cuda::CudaEngine::open_flint(model, ctx_usize, eff_chunk, tp_size, devices_spec)?;
+                            if let Some(df_path) = df_cand {
+                                let g_df = gguf::Gguf::open(model)?;
+                                let sc_df = sidecar::Sidecar::open(&model.with_extension("qsc"))?;
+                                if let Err(e) = eng.attach_dflash(&df_path, &g_df, &sc_df) {
+                                    eprintln!("lunatic-local serve CUDA: Flint DFlash {} skipped: {e:#}", df_path.display());
+                                }
                             }
+                            eng
                         }
-                        eng
                     } else if is_qwen35 {
                         let df_cand = if n_draft > 0 && matches!(tp_size, 1 | 2) {
                             cuda::dflash::discover_dflash_gguf(model, draft_path)
@@ -2589,20 +2926,44 @@ impl Engine {
                             n_draft
                         };
                         let eff_chunk = chunk.unwrap_or(def_qsc_chunk.min(1024));
-                        let mut eng = cuda::CudaEngine::open_qwen35(model, ctx_usize, eff_chunk, eff_nd, tp_size, devices_spec)?;
-                        if let Some(df_path) = df_cand {
-                            let g_df = gguf::Gguf::open(model)?;
-                            let sc_df_path = if eng.moe_stream_stats().is_some() {
-                                sidecar::moe_sidecar_path(model)
-                            } else {
-                                model.with_extension("qsc")
+                        if let Some(ref spec) = peer_spec {
+                            let n_slots: usize = match std::env::var("LUNATIC_SLOTS").ok() {
+                                Some(raw) => raw
+                                    .trim()
+                                    .parse::<usize>()
+                                    .ok()
+                                    .filter(|&n| n >= 1)
+                                    .ok_or_else(|| anyhow::anyhow!("invalid LUNATIC_SLOTS={raw}"))?,
+                                None => 1,
                             };
-                            let sc_df = sidecar::Sidecar::open(&sc_df_path)?;
-                            if let Err(e) = eng.attach_dflash(&df_path, &g_df, &sc_df) {
-                                eprintln!("lunatic-local serve CUDA: DFlash {} skipped: {e:#}", df_path.display());
+                            anyhow::ensure!(
+                                n_slots == 1,
+                                "--peer cluster TP=2 requires --slots 1 (got --slots {n_slots})"
+                            );
+                            cuda::CudaEngine::open_qwen35_cluster(
+                                model,
+                                df_cand.as_deref(),
+                                ctx_usize,
+                                eff_chunk,
+                                eff_nd,
+                                spec,
+                            )?
+                        } else {
+                            let mut eng = cuda::CudaEngine::open_qwen35(model, ctx_usize, eff_chunk, eff_nd, tp_size, devices_spec)?;
+                            if let Some(df_path) = df_cand {
+                                let g_df = gguf::Gguf::open(model)?;
+                                let sc_df_path = if eng.moe_stream_stats().is_some() {
+                                    sidecar::moe_sidecar_path(model)
+                                } else {
+                                    model.with_extension("qsc")
+                                };
+                                let sc_df = sidecar::Sidecar::open(&sc_df_path)?;
+                                if let Err(e) = eng.attach_dflash(&df_path, &g_df, &sc_df) {
+                                    eprintln!("lunatic-local serve CUDA: DFlash {} skipped: {e:#}", df_path.display());
+                                }
                             }
+                            eng
                         }
-                        eng
                     } else if is_glimmer {
                         let eff_chunk = chunk
                             .or_else(|| std::env::var("LUNATIC_GLIMMER_CHUNK").ok().and_then(|s| s.parse().ok()))
@@ -2615,15 +2976,27 @@ impl Engine {
                         } else {
                             None
                         };
-                        cuda::CudaEngine::open_glimmer(
-                            model,
-                            draft.as_deref(),
-                            n_draft,
-                            ctx_usize,
-                            eff_chunk,
-                            tp_size,
-                            devices_spec,
-                        )?
+                        if let Some(ref spec) = peer_spec {
+                            cuda::CudaEngine::open_glimmer_cluster(
+                                model,
+                                draft.as_deref(),
+                                n_draft,
+                                ctx_usize,
+                                eff_chunk,
+                                devices_spec,
+                                spec,
+                            )?
+                        } else {
+                            cuda::CudaEngine::open_glimmer(
+                                model,
+                                draft.as_deref(),
+                                n_draft,
+                                ctx_usize,
+                                eff_chunk,
+                                tp_size,
+                                devices_spec,
+                            )?
+                        }
                     } else {
                         let auto_fp8_kv = cuda::runner::should_auto_fp8_kv(vram0, tp_size, ctx_usize);
                         let def_ink_chunk = if auto_fp8_kv {
@@ -2649,16 +3022,31 @@ impl Engine {
                             opts.kv_fp8 = false;
                             opts.fp8_prefill_attn_auto = false;
                         }
-                        cuda::CudaEngine::open_auto(
-                            model,
-                            draft_path,
-                            ctx_usize,
-                            eff_chunk,
-                            opts,
-                            slots,
-                            tp_size,
-                            devices_spec,
-                        )?
+                        if let Some(ref spec) = peer_spec {
+                            anyhow::ensure!(
+                                slots == 1,
+                                "--peer cluster TP=2 requires --slots 1 (got --slots {slots})"
+                            );
+                            cuda::CudaEngine::open_inkling_cluster(
+                                model,
+                                draft_path,
+                                ctx_usize,
+                                eff_chunk,
+                                opts,
+                                spec,
+                            )?
+                        } else {
+                            cuda::CudaEngine::open_auto(
+                                model,
+                                draft_path,
+                                ctx_usize,
+                                eff_chunk,
+                                opts,
+                                slots,
+                                tp_size,
+                                devices_spec,
+                            )?
+                        }
                     };
                     let mut extra_stops = Vec::new();
                     let stop_strs: &[&str] = if is_qwen4 || is_qwen35 {
@@ -2707,24 +3095,49 @@ impl Engine {
             if g.meta.get_str("general.architecture") == Some("muse-glimmer") {
                 {
                     anyhow::ensure!(tp_size == 1, "native Glimmer is single-GPU only");
+                    let metal_slots = std::env::var("LUNATIC_SLOTS")
+                        .ok()
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(1)
+                        .max(1);
+                    anyhow::ensure!(
+                        (1..=4).contains(&metal_slots),
+                        "Muse Glimmer Metal supports --slots 1..=4 (got --slots {metal_slots})"
+                    );
                     let auto_df = if draft_path.is_none() && n_draft > 0 {
                         model::qwen4_dflash2_gpu::discover_qwen4_dflash2(model, None)
                     } else {
                         None
                     };
                     let eff_draft = draft_path.or(auto_df.as_deref());
-                    let (gpu, mut glimmer) = match model::glimmer::Glimmer::open_opts(&g, ctx, eff_draft, n_draft, draft_path.is_none()) {
+                    let (gpu, mut glimmer) = match model::glimmer::Glimmer::open_opts_slots(
+                        &g,
+                        ctx,
+                        eff_draft,
+                        n_draft,
+                        draft_path.is_none(),
+                        metal_slots,
+                        chunk,
+                    ) {
                         Ok(pair) => pair,
-                        Err(err) if draft_path.is_none() && eff_draft.is_some() => {
+                        Err(err)
+                            if draft_path.is_none()
+                                && eff_draft.is_some()
+                                && !err.to_string().contains("multi-slot")
+                                && !err.to_string().contains("--chunk") =>
+                        {
                             eprintln!(
                                 "lunatic-local: skipping auto-discovered Glimmer DFlash-2 {}: {err:#}",
                                 eff_draft.unwrap().display()
                             );
-                            model::glimmer::Glimmer::open(&g, ctx, None, 0)?
+                            model::glimmer::Glimmer::open_opts_slots(&g, ctx, None, 0, false, metal_slots, chunk)?
                         }
                         Err(err) => return Err(err),
                     };
                     glimmer.enable_auto_history_banks(&gpu);
+                    if let Err(e) = glimmer.restore_kv_snapshot(&gpu) {
+                        eprintln!("Glimmer: kv snapshot restore failed: {e:#}");
+                    }
                     let mp = if no_mmproj {
                         None
                     } else {
@@ -2792,8 +3205,15 @@ impl Engine {
                 {
                     // NemoChonk's `kv_est` already follows its shape. `kv_est` keeps its flat 16 KiB per
                     // token for the others, because it also decides on MoE streaming.
-                    let kv = model::weight_image::kv_bytes(&g, ctx, slots_est).unwrap_or(kv_est);
                     let drafter = drafter_bytes(&g, model, draft_path, n_draft);
+                    let kv = if arch_peek == "qwen4exp" {
+                        let cfg = model::qwen4::Qwen4Config::from_gguf(&g)?;
+                        // Before opening the drafter, allow for an MTP layer, including fallback from DFlash.
+                        let mtp = draft_path.is_some() || (n_draft > 0 && (cfg.nextn_layers > 0 || drafter > 0));
+                        model::qwen4_gpu::kv_reservation_bytes(&gpu, &cfg, ctx, slots_est as usize, mtp)
+                    } else {
+                        model::weight_image::kv_bytes(&g, ctx, slots_est).unwrap_or(kv_est)
+                    };
                     model::weight_image::open_trunk(&g, &gpu, 16_384, kv, drafter)?
                 }
                 #[cfg(not(target_os = "macos"))]
@@ -2856,6 +3276,9 @@ impl Engine {
                 } else {
                     None
                 };
+                if let Err(e) = ig.restore_kv_snapshot(&gpu, dspark.is_some()) {
+                    eprintln!("Inkling: kv snapshot restore failed: {e:#}");
+                }
                 let mut stops = Vec::new();
                 if let Ok(v) = tok.encode("<|end_message|>") {
                     if v.len() == 1 {
@@ -2889,7 +3312,7 @@ impl Engine {
                     slots,
                     #[cfg(target_os = "linux")] plan.as_ref(),
                 )?;
-                // Several slots decode together where the GPU can (`lanes.rs`); elsewhere they are only history banks.
+                // Several slots decode together via `lanes.rs` (M5+, 2..=4) or `n_conc_slots` (M1-M5+, 2..=8).
                 #[cfg(target_os = "macos")]
                 let mut q4 = model::qwen4_gpu::Qwen4Gpu::new_with_lanes(
                     &g,
@@ -2902,13 +3325,13 @@ impl Engine {
                     load_mtp,
                     draft_path,
                     slots,
-                    if slots > 1 { slots.min(model::qwen4_gpu::lanes::MAX_LANES) } else { 0 },
+                    if slots > 1 && slots <= model::qwen4_gpu::lanes::MAX_LANES { slots } else { 0 },
                 )?;
                 if chunk.is_some() {
                     q4.set_prefill_chunk_cap(chunk);
                 }
-                // Banks are a cache, and each lane writes in one: Macs with room get six.
-                let auto_banks = slots == 1 || cfg!(target_os = "macos");
+                // Banks are a cache, and each lane writes in one: Macs with room get six (off in multislot mode).
+                let auto_banks = qwen4_auto_banks_enabled(slots, q4.n_conc_slots());
                 #[cfg(target_os = "linux")]
                 let auto_banks = auto_banks && plan.as_ref().is_none_or(|p| p.history);
                 if auto_banks { q4.enable_auto_history_banks(&gpu, 6)?; }
@@ -2976,7 +3399,7 @@ impl Engine {
                 } else {
                     None
                 };
-                let nh = model::nemotron_h_gpu::NemotronHGpu::new(
+                let mut nh = model::nemotron_h_gpu::NemotronHGpu::new(
                     &g,
                     &cfg,
                     &sc,
@@ -2984,6 +3407,9 @@ impl Engine {
                     ctx,
                     ext_mtp_loaded.as_ref().map(|(mg, msc)| (mg, msc)),
                 )?;
+                if let Err(e) = nh.restore_kv_snapshot(&gpu) {
+                    eprintln!("NemotronH: kv snapshot restore failed: {e:#}");
+                }
                 let mut stops = Vec::new();
                 if let Ok(v) = tok.encode("<|im_end|>") {
                     if v.len() == 1 {
@@ -3043,13 +3469,21 @@ impl Engine {
                 } else {
                     model::dory2::Dory2Quant::from_lookup(&lookup)?
                 };
-                let engine = model::dory2_gpu::Dory2Gpu::new_with_quant(&gpu, &g, &sc, opts, quant)?;
+                let mut engine = model::dory2_gpu::Dory2Gpu::new_with_quant_and_spec(
+                    &gpu, &g, &sc, opts, quant, n_draft != 0,
+                )?;
+                if let Err(e) = engine.restore_kv_snapshot(&gpu) {
+                    eprintln!("Dory2: kv snapshot restore failed: {e:#}");
+                }
                 // Both of the template's stop ids (`</s>` and `<|im_end|>`), whichever the file
                 // declares as `eos_token_id`.
                 (ModelGraph::Dory2(Box::new(engine)), cfg.eos_ids.clone())
             } else if arch == "flint" {
                 let cfg = model::flint::FlintConfig::from_gguf(&g)?;
-                let fl = model::flint_gpu::FlintGpu::new(&g, &cfg, &sc, &gpu, ctx)?;
+                let mut fl = model::flint_gpu::FlintGpu::new(&g, &cfg, &sc, &gpu, ctx)?;
+                if let Err(e) = fl.restore_kv_snapshot(&gpu) {
+                    eprintln!("Flint: kv snapshot restore failed: {e:#}");
+                }
                 let mut stops = Vec::new();
                 for s in ["<|end_of_text|>", "<|user|>", "<|observation|>"] {
                     if let Ok(v) = tok.encode(s) {
@@ -3063,8 +3497,8 @@ impl Engine {
                 #[cfg(not(target_os = "macos"))]
                 {
                     let cfg = model::glimmer_vk::GlimmerConfig::from_gguf(&g)?;
-                    let gl = model::glimmer_gpu::GlimmerGpu::new(&g, &cfg, &sc, &gpu, ctx)?;
-                    let df2 = if n_draft > 0 {
+                    let mut gl = model::glimmer_gpu::GlimmerGpu::new(&g, &cfg, &sc, &gpu, ctx)?;
+                    let mut df2 = if n_draft > 0 {
                         if let Some(df_path) = model::qwen4_dflash2_gpu::discover_qwen4_dflash2(model, draft_path) {
                             match model::qwen4_dflash2_gpu::Qwen4DFlash2Gpu::open(&df_path, &g, &sc, &gpu, 256) {
                                 Ok(d) => {
@@ -3082,6 +3516,9 @@ impl Engine {
                     } else {
                         None
                     };
+                    if let Err(e) = gl.restore_kv_snapshot(&gpu, &sc, df2.as_mut()) {
+                        eprintln!("Glimmer: kv snapshot restore failed: {e:#}");
+                    }
                     let stops = ["<|eot|>", "<|eom|>"].iter().filter_map(|s| tok.special_id(s)).collect();
                     (ModelGraph::GlimmerVk(Box::new(gl), df2), stops)
                 }
@@ -3094,17 +3531,23 @@ impl Engine {
                     .iter().filter_map(|s| tok.special_id(s)).collect();
                 #[cfg(target_os = "macos")]
                 {
-                    let qm = model::qwen35_metal::Qwen35MetalEngine::open(&g, &sc, &gpu, ctx, None, false)?;
+                    let mut qm = model::qwen35_metal::Qwen35MetalEngine::open(&g, &sc, &gpu, ctx, None, false)?;
+                    if let Err(e) = qm.restore_kv_snapshot(&gpu) {
+                        eprintln!("Hy-MT3: kv snapshot restore failed: {e:#}");
+                    }
                     (ModelGraph::Qwen35Metal(Box::new(qm)), stops)
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
                     let hcfg = model::Config::from_gguf(&g)?;
                     anyhow::ensure!(ctx <= hcfg.ctx_len, "Hy-MT3 context exceeds {} tokens", hcfg.ctx_len);
-                    let hy = model::hunyuan_gpu::HunyuanGpu::new(&g, &hcfg, &sc, &gpu, ctx)?;
+                    let mut hy = model::hunyuan_gpu::HunyuanGpu::new(&g, &hcfg, &sc, &gpu, ctx)?;
+                    if let Err(e) = hy.restore_kv_snapshot(&gpu) {
+                        eprintln!("Hy-MT3: kv snapshot restore failed: {e:#}");
+                    }
                     (ModelGraph::Hunyuan(Box::new(hy)), stops)
                 }
-            } else if cfg!(target_os = "macos") && arch == "qwen35" {
+            } else if use_qwen35_metal_dense(arch, slots_est, g.tensors.iter().any(|t| t.ty == Some(gguf::GgufType::Nvfp4))) {
                 let enable_spec = n_draft > 0;
                 let auto_df = if draft_path.is_none() && enable_spec {
                     discover_dflash(model)
@@ -3112,7 +3555,10 @@ impl Engine {
                     None
                 };
                 let eff_df = draft_path.or(auto_df.as_deref());
-                let qm = model::qwen35_metal::Qwen35MetalEngine::open(&g, &sc, &gpu, ctx, eff_df, enable_spec)?;
+                let mut qm = model::qwen35_metal::Qwen35MetalEngine::open(&g, &sc, &gpu, ctx, eff_df, enable_spec)?;
+                if let Err(e) = qm.restore_kv_snapshot(&gpu) {
+                    eprintln!("Qwen35Metal: kv snapshot restore failed: {e:#}");
+                }
                 let mut stops = Vec::new();
                 if let Ok(v) = tok.encode("<|im_end|>") {
                     if v.len() == 1 {
@@ -3140,7 +3586,7 @@ impl Engine {
                 };
                 #[cfg(target_os = "linux")]
                 let mtp_nd = if plan.as_ref().is_some_and(|p| !p.draft) { 0 } else { mtp_nd };
-                let (q35, eff_nd) = if let Some(path) = df {
+                let (mut q35, eff_nd) = if let Some(path) = df {
                     let df_nd = if n_draft == usize::MAX {
                         if cfg!(target_os = "macos") && cfg.is_moe() {
                             7
@@ -3173,6 +3619,9 @@ impl Engine {
                     (model::qwen35_gpu::Qwen35Gpu::new_planned(&g, &cfg, &sc, &gpu, ctx, batch_m, load_mtp, None,
                         #[cfg(target_os = "linux")] plan.as_ref())?, mtp_nd)
                 };
+                if let Err(e) = q35.restore_kv_snapshot(&gpu) {
+                    eprintln!("Qwen35: kv snapshot restore failed: {e:#}");
+                }
                 let mut stops = Vec::new();
                 if let Ok(v) = tok.encode("<|im_end|>") {
                     if v.len() == 1 {
@@ -3230,7 +3679,7 @@ impl Engine {
                                 v.cfg.n_layer,
                                 v.cfg.proj_dim
                             );
-                            Some(Mutex::new(VisionSlot::Loaded(v)))
+                            Some(Mutex::new(VisionSlot::Loaded(LoadedVision::new(v))))
                         }
                         Ok(v) => {
                             if mmproj_path.is_some() {
@@ -3332,10 +3781,11 @@ impl Engine {
                     if let ModelGraph::Dory2(d) = graph {
                         let q = d.quant();
                         let w8 = if d.is_w8a8() { "+w8a8" } else { "" };
+                        let spec = if d.has_loop_drafter() { ", loop-spec q4_1" } else { "" };
                         if q == model::dory2::Dory2Quant::Bf16 {
-                            return format!("{rt} (dory2/per_loop, {} loops, max {})", d.default_loops(), d.max_loops());
+                            return format!("{rt} (dory2/per_loop{spec}, {} loops, max {})", d.default_loops(), d.max_loops());
                         }
-                        return format!("{rt} (dory2/per_loop, {}{w8}, {} loops, max {})", q.name(), d.default_loops(), d.max_loops());
+                        return format!("{rt} (dory2/per_loop, {}{w8}{spec}, {} loops, max {})", q.name(), d.default_loops(), d.max_loops());
                     }
                     return rt.into();
                 }
@@ -3518,12 +3968,33 @@ impl Engine {
             #[cfg(feature = "vulkan")]
             Backend::Vulkan { graph, gpu, .. } => match graph {
                 ModelGraph::Qwen4(q4, _) => q4.save_kv_snapshot(gpu),
+                ModelGraph::Qwen35(q35, _) => q35.save_kv_snapshot(gpu),
+                ModelGraph::Inkling(ig, ds) => ig.save_kv_snapshot(gpu, ds.is_some()),
+                #[cfg(not(target_os = "macos"))]
+                ModelGraph::GlimmerVk(gl, df2) => gl.save_kv_snapshot(gpu, df2.as_ref()),
+                #[cfg(target_os = "macos")]
+                ModelGraph::Glimmer(gl) => gl.save_kv_snapshot(gpu),
+                ModelGraph::Qwen35Metal(qm) => qm.save_kv_snapshot(gpu),
+                ModelGraph::Dory2(d2) => d2.save_kv_snapshot(gpu),
+                ModelGraph::Flint(fl) => fl.save_kv_snapshot(gpu),
+                #[cfg(not(target_os = "macos"))]
+                ModelGraph::Hunyuan(hy) => hy.save_kv_snapshot(gpu),
+                ModelGraph::NemotronH(nh, _) => nh.save_kv_snapshot(gpu),
                 _ => Ok(false),
             },
             #[cfg(feature = "cuda")]
             Backend::Cuda { graph, .. } => graph.save_kv_snapshot(),
             #[cfg(not(any(feature = "vulkan", feature = "cuda")))]
             _ => Ok(false),
+        }
+    }
+
+    /// Synchronously shuts down any remote two-node cluster worker (up to 5 s) on `SIGTERM`.
+    pub fn shutdown_cluster(&mut self) {
+        #[cfg(feature = "cuda")]
+        #[allow(irrefutable_let_patterns)]
+        if let Backend::Cuda { graph, .. } = &mut self.backend {
+            graph.shutdown_cluster();
         }
     }
 
@@ -3567,6 +4038,21 @@ impl Engine {
         self.is_nemotron_decision()
     }
 
+    /// Whether this engine applies OpenAI-style `presence_penalty` (`-2.0..=2.0`) during generation.
+    pub fn supports_presence_penalty(&self) -> bool {
+        if self.is_decision_only() {
+            return false;
+        }
+        match &self.backend {
+            #[cfg(feature = "vulkan")]
+            Backend::Vulkan { .. } => true,
+            #[cfg(feature = "cuda")]
+            Backend::Cuda { .. } => true,
+            #[allow(unreachable_patterns)]
+            _ => false,
+        }
+    }
+
     pub fn model_dialect(&self) -> ModelDialect {
         #[cfg(feature = "vulkan")]
         if matches!(&self.backend, Backend::Vulkan { graph: ModelGraph::Qwen35Metal(qm), .. } if qm.cfg.hunyuan) {
@@ -3606,6 +4092,8 @@ impl Engine {
     /// Active concurrent request slot count configured for this engine.
     pub fn num_slots(&self) -> usize {
         match &self.backend {
+            #[cfg(all(feature = "vulkan", target_os = "macos"))]
+            Backend::Vulkan { graph: ModelGraph::Glimmer(gl), .. } => gl.num_slots().max(1),
             #[cfg(feature = "vulkan")]
             Backend::Vulkan { graph: ModelGraph::Inkling(ig, _), .. } => ig.n_seq_slots,
             #[cfg(feature = "vulkan")]
@@ -3809,9 +4297,9 @@ impl Engine {
                     "lunatic-local: materialized lazy vision encoder {} on first image request",
                     path.display()
                 );
-                *guard = VisionSlot::Loaded(enc);
+                *guard = VisionSlot::Loaded(LoadedVision::new(enc));
             }
-            if let VisionSlot::Loaded(v) = &*guard {
+            if let VisionSlot::Loaded(v) = &mut *guard {
                 return v.encode_image_bytes(gpu, bytes);
             }
         }
@@ -3958,11 +4446,28 @@ impl Engine {
                     ModelGraph::Qwen35(q35, _) => q35.generate_stream_mm(gpu, &segs, max_new, sample, sink),
                     ModelGraph::Qwen4(q4, _) => q4.generate_stream_mm(gpu, &segs, max_new, sample, sink),
                     #[cfg(not(target_os = "macos"))]
-                    ModelGraph::GlimmerVk(gl, _) => {
+                    ModelGraph::GlimmerVk(gl, df2) => {
                         let sc_ref = sc.as_ref().expect("GlimmerVk requires sidecar");
                         mm_cached = gl.reusable_prefix_len_mm(g.as_ref().expect("gguf"), &segs)?;
+                        let prompt_tokens: usize = segs
+                            .iter()
+                            .map(|s| match s {
+                                model::vision::InputSegment::Text(t) => t.len(),
+                                model::vision::InputSegment::Image(i) => i.n_tokens,
+                            })
+                            .sum();
+                        let df_reusable = df2
+                            .as_ref()
+                            .is_some_and(|df| gl.df_can_reuse(mm_cached, df.cfg.sliding_window));
+                        let draft = match df2.as_mut() {
+                            Some(df) if df_reusable || mm_cached * 2 < prompt_tokens => Some(df),
+                            _ => None,
+                        };
+                        if draft.is_some() && !df_reusable {
+                            mm_cached = 0;
+                        }
                         publish_cached_out(cached_out, mm_cached);
-                        gl.generate_stream_mm(g.as_ref().expect("gguf"), sc_ref, gpu, &segs, max_new, sample, None, &[], sink).map(|v| v.len())
+                        gl.generate_stream_mm(g.as_ref().expect("gguf"), sc_ref, gpu, draft, &segs, max_new, sample, None, &[], sink).map(|v| v.len())
                     }
                     #[cfg(target_os = "macos")]
                     ModelGraph::Neutrino(_) => bail!("Neutrino-2 is text only"),
@@ -4161,6 +4666,10 @@ impl Engine {
         if let Backend::Cuda { graph: CudaGraph::Glimmer(r), .. } = &mut self.backend {
             return r.eval_logits_batch_with_cached(prefix, suffixes);
         }
+        #[cfg(feature = "cuda")]
+        if let Backend::Cuda { graph: CudaGraph::Engine(r), .. } = &mut self.backend {
+            return r.eval_logits_batch(prefix, suffixes);
+        }
         let mut out = Vec::with_capacity(suffixes.len());
         let mut total_cached = 0usize;
         for suf in suffixes {
@@ -4303,6 +4812,15 @@ impl Engine {
         }
     }
 
+    /// Supply stop token IDs for single-lane speculative GPU verification (`Qwen4` `DecodeAhead`).
+    pub fn set_stop_tokens(&mut self, stops: &[u32]) {
+        let _ = stops;
+        #[cfg(feature = "vulkan")]
+        if let Backend::Vulkan { graph: ModelGraph::Qwen4(q4, _), .. } = &mut self.backend {
+            q4.set_stop_tokens(stops);
+        }
+    }
+
     /// Attributed prefix-cache lookup report from the most recent generation or eval call.
     pub fn last_prefix_report(&self, prompt_tokens: usize) -> prefix_cache::PrefixReport {
         match &self.backend {
@@ -4357,7 +4875,9 @@ impl Engine {
                 }
                 ModelGraph::NemotronDecision { .. } => 0,
                 #[cfg(not(target_os = "macos"))]
-                ModelGraph::GlimmerVk(gl, df2) => gl.reusable_prefix_len_with_draft(ids, df2.is_some()),
+                ModelGraph::GlimmerVk(gl, df2) => {
+                    gl.reusable_prefix_len_with_draft(ids, df2.as_ref().map(|d| d.cfg.sliding_window))
+                }
                 #[cfg(not(target_os = "macos"))]
                 ModelGraph::Hunyuan(hy) => ids.len().saturating_sub(hy.uncached_tokens(ids)),
                 #[cfg(target_os = "macos")]
@@ -4497,7 +5017,8 @@ impl Engine {
                             cached = c_tok;
                         }
                         ModelGraph::Qwen35(q35, nd) => {
-                            let greedy = sample.map(|(sc, _)| sc.temp <= 0.0).unwrap_or(true);
+                            let greedy = sample.map(|(sc, _)| sc.is_greedy_plain()).unwrap_or(true);
+                            let has_pp = sample.is_some_and(|(sc, _)| sc.has_presence_penalty());
                             q35.set_prediction_tokens(prediction_tokens);
                             if !shadow_views.is_empty() {
                                 q35.set_shadow_views(shadow_views.to_vec());
@@ -4515,18 +5036,18 @@ impl Engine {
                                 Ok("1") | Ok("true") => true,
                                 _ => cfg!(target_os = "macos") || gpu.coopmat.f16_m == 16,
                             };
-                            if *nd > 0 && (q35.has_dflash() || (greedy && q35.has_mtp))
+                            if !has_pp && *nd > 0 && (q35.has_dflash() || (greedy && q35.has_mtp))
                                 && (greedy || sample_draft) && !cfg!(target_os = "macos") && gpu.coopmat.f16_m == 16
                                 && std::env::var("LUNATIC_SPEC_AUTO").as_deref() == Ok("1") {
                                 publish_cached_out(cached_out, q35.reusable_prefix_len(ids, greedy && q35.has_mtp));
                                 q35.generate_adaptive(gpu, g.as_ref().expect("gguf"), ids, max_new, *nd, sample, &mut s)?;
                                 cached = q35.last_prefix_hit;
-                            } else if q35.has_dflash() && *nd > 0 && (greedy || sample_draft) {
+                            } else if !has_pp && q35.has_dflash() && *nd > 0 && (greedy || sample_draft) {
                                 publish_cached_out(cached_out, q35.reusable_prefix_len(ids, false));
                                 q35.generate_dflash(gpu, g.as_ref().expect("gguf"), ids, max_new, *nd, sample, &mut s)?;
                                 cached = q35.last_prefix_hit;
                             } else {
-                                let use_mtp = greedy && q35.has_mtp && *nd > 0;
+                                let use_mtp = !has_pp && greedy && q35.has_mtp && *nd > 0;
                                 cached = q35.restore_prefix_for_chat(gpu, ids, use_mtp)?;
                                 publish_cached_out(cached_out, cached);
                                 let suffix = &ids[cached..];
@@ -4600,6 +5121,7 @@ impl Engine {
                                         top_k: sc.top_k as usize,
                                         min_p: sc.min_p,
                                         rep_penalty: 1.0,
+                                        presence_penalty: sc.presence_penalty,
                                     },
                                     seed,
                                 )
@@ -4649,7 +5171,10 @@ impl Engine {
                         #[cfg(not(target_os = "macos"))]
                         ModelGraph::GlimmerVk(gl, df2) => {
                             let greedy = sample.map(|(sc, _)| sc.temp <= 0.0).unwrap_or(true);
-                            cached = gl.reusable_prefix_len_with_draft(ids, df2.is_some());
+                            cached = gl.reusable_prefix_len_with_draft(
+                                ids,
+                                df2.as_ref().map(|d| d.cfg.sliding_window),
+                            );
                             publish_cached_out(cached_out, cached);
                             let sc_ref = sc.as_ref().expect("GlimmerVk requires sidecar");
                             let mut auto_views: Vec<Vec<u32>> = Vec::new();
@@ -4683,7 +5208,7 @@ impl Engine {
                             cached = gl.last_prefix_report().restored_tokens;
                         }
                         ModelGraph::NemotronH(nh, use_mtp) => {
-                            let greedy = sample.map(|(sc, _)| sc.temp <= 0.0).unwrap_or(true);
+                            let greedy = sample.map(|(sc, _)| sc.is_greedy_plain()).unwrap_or(true);
                             if greedy && *use_mtp {
                                 nh.set_prediction_tokens(prediction_tokens.map(|p| p.to_vec()));
                             } else {
@@ -4720,7 +5245,7 @@ impl Engine {
                 Backend::Cuda { graph: runner, .. } => {
                     let cuda_sc = sample.map(|(cfg, seed)| cuda_sample(cfg, seed));
                     let sc_ref = cuda_sc.as_ref().map(|(c, seed)| (c, *seed));
-                    let greedy = sample.map(|(sc, _)| sc.temp <= 0.0).unwrap_or(true);
+                    let greedy = sample.map(|(sc, _)| sc.is_greedy_plain()).unwrap_or(true);
                     let mut auto_views: Vec<Vec<u32>> = Vec::new();
                     let skip_auto_views = runner.is_glimmer() && runner.has_draft();
                     let eff_views: &[Vec<u32>] = if greedy && model::suffix::suffix_enabled() {
@@ -4743,7 +5268,6 @@ impl Engine {
                     } else {
                         None
                     };
-                    let mut glimmer_hit: Option<usize> = None;
                     match runner {
                         CudaGraph::Engine(r) => {
                             let hit = match &**r {
@@ -4758,7 +5282,6 @@ impl Engine {
                             if !ids.is_empty() {
                                 let hit = r.restore_prefix_or_reset(ids)?;
                                 publish_cached_out(cached_out, hit);
-                                glimmer_hit = Some(hit);
                             }
                         }
                         CudaGraph::NemotronH { runner: nh, use_spec } => {
@@ -4773,23 +5296,9 @@ impl Engine {
                         }
                         _ => {}
                     }
-                    match runner {
-                        CudaGraph::Glimmer(r) if glimmer_hit.is_some() => r
-                            .chat_stream_with_prediction_restored(
-                                ids,
-                                glimmer_hit.unwrap(),
-                                max_new,
-                                sc_ref,
-                                eff_pred,
-                                eff_views,
-                                &mut s,
-                            )?
-                            .1
-                            .cached_tokens,
-                        _ => runner
-                            .chat_stream_with_prediction(ids, max_new, sc_ref, eff_pred, eff_views, &mut s)?
-                            .cached_tokens,
-                    }
+                    runner
+                        .chat_stream_with_prediction(ids, max_new, sc_ref, eff_pred, eff_views, &mut s)?
+                        .cached_tokens
                 }
                 #[cfg(not(any(feature = "vulkan", feature = "cuda")))]
                 _ => unreachable!(),
@@ -4864,24 +5373,7 @@ impl Engine {
     /// Direct-answer text subset of the Glimmer recipient protocol. Supply BOS
     /// explicitly (the inkling2 tokenizer never prepends one automatically).
     pub fn render_chat_glimmer(system: Option<&str>, messages: &[(String, String)]) -> String {
-        let escape = |s: &str| s.replace("<|", "< |");
-        let mut prompt = String::from("<|begin_of_text|><|start|>system<|message|>You are an open source large language model trained by Meta Superintelligence Labs\n\nKnowledge cutoff: 2026-02-28.");
-        if let Some(text) = system {
-            prompt.push_str("\n\n");
-            prompt.push_str(&escape(text));
-        }
-        prompt.push_str("\n\nReasoning strength: 8.\n\n# Valid recipients: \"user\".<|eot|>");
-        for (role, text) in messages {
-            let role = match role.as_str() {
-                "assistant" => "assistant to=user",
-                "system" => "system",
-                "developer" => "developer",
-                _ => "user",
-            };
-            prompt.push_str(&format!("<|start|>{role}<|message|>{}<|eot|>", escape(text)));
-        }
-        prompt.push_str("<|start|>assistant to=user<|message|>");
-        prompt
+        crate::glimmer_chat::render_simple_glimmer(system, messages, None)
     }
 
     pub fn render_chat_glimmer_effort(
@@ -4889,55 +5381,7 @@ impl Engine {
         messages: &[(String, String)],
         reasoning_effort: Option<&str>,
     ) -> String {
-        let strength = match reasoning_effort.map(str::trim) {
-            None | Some("none" | "off" | "0" | "0.0") => {
-                return Self::render_chat_glimmer(system, messages);
-            }
-            Some("low") => 8,
-            Some("medium") => 32,
-            Some("high") => 256,
-            Some("xhigh" | "max") => 512,
-            Some(_) => 8,
-        };
-        let escape = |s: &str| s.replace("<|", "< |");
-        let cur_date = std::env::var("LUNATIC_GLIMMER_CURRENT_DATE").ok().unwrap_or_else(|| {
-            let secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0u64, |d| d.as_secs());
-            // Howard Hinnant's civil-from-days algorithm (UTC YYYY-MM-DD, zero external crate needed)
-            let z = (secs / 86_400) as i64 + 719_468;
-            let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-            let doe = (z - era * 146_097) as u64;
-            let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-            let y = yoe as i64 + era * 400;
-            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-            let mp = (5 * doy + 2) / 153;
-            let d = doy - (153 * mp + 2) / 5 + 1;
-            let m = if mp < 10 { mp + 3 } else { mp - 9 };
-            let year = if m <= 2 { y + 1 } else { y };
-            format!("{year:04}-{m:02}-{d:02}")
-        });
-        let mut prompt = format!(
-            "<|begin_of_text|><|start|>system<|message|>You are an open source large language model trained by Meta Superintelligence Labs\n\nKnowledge cutoff: 2026-02-28.\n\nCurrent date: {cur_date}."
-        );
-        if let Some(text) = system {
-            prompt.push_str("\n\n");
-            prompt.push_str(&escape(text));
-        }
-        prompt.push_str(&format!(
-            "\n\nReasoning strength: {strength}.\n\nUse the appropriate recipient for each message:\n\n- \"self\": private reasoning and tool planning.\n- \"commentary\": user-visible intermediate updates while the assistant will continue working, including messages sent to the user before or between tool calls.\n- \"user\": messages that end the assistant turn, such as a completed response or clarification question that waits for the user's reply; do not use for pre-tool updates or partial responses.\n\n# Valid recipients: \"self\", \"commentary\", \"user\".<|eot|>"
-        ));
-        for (role, text) in messages {
-            let role = match role.as_str() {
-                "assistant" => "assistant to=user",
-                "system" => "system",
-                "developer" => "developer",
-                _ => "user",
-            };
-            prompt.push_str(&format!("<|start|>{role}<|message|>{}<|eot|>", escape(text)));
-        }
-        prompt.push_str("<|start|>assistant");
-        prompt
+        crate::glimmer_chat::render_simple_glimmer(system, messages, reasoning_effort)
     }
 
     pub fn render_chat_flint(system: Option<&str>, messages: &[(String, String)]) -> String {
@@ -5028,15 +5472,20 @@ pub fn run_generation(
     })
 }
 
-/// A lost GPU device cannot recover: without this, every later request returns an
-/// empty 200 while `/health` still reports ok, so no supervisor ever restarts us.
-fn exit_if_device_lost(e: &anyhow::Error) {
+/// A lost GPU device or severed cluster peer cannot recover: without this, every later
+/// request returns an empty 200 while `/health` still reports ok, so no supervisor ever restarts us.
+pub(crate) fn exit_if_device_lost(e: &anyhow::Error) {
     #[cfg(feature = "vulkan")]
     if ::vk::is_device_lost(e) {
         eprintln!("lunatic: Vulkan device lost; exiting so a supervisor can restart the server");
         std::process::exit(70);
     }
-    #[cfg(not(feature = "vulkan"))]
+    #[cfg(feature = "cuda")]
+    if ::cuda::cluster::is_cluster_peer_lost(e) {
+        eprintln!("lunatic: cluster peer lost ({e:#}); exiting so a supervisor can restart the server");
+        std::process::exit(70);
+    }
+    #[cfg(not(any(feature = "vulkan", feature = "cuda")))]
     let _ = e;
 }
 
@@ -5112,7 +5561,7 @@ pub struct QueuedGenReq {
     pub stops: Vec<u32>,
     /// Request-owned compact scores, retained across prefill and decode yields.
     pub scores: Option<logprobs::Capture>,
-    pub tx: tokio::sync::mpsc::UnboundedSender<u32>,
+    pub tx: status::JobSender,
     /// The caller (user-agent, or the `LUNATIC_AGENT_HEADER` header), for the `done` line.
     pub agent: String,
     /// A batch caller: an eval, a replay, a companion side call, anything that is not a person waiting.
@@ -5383,6 +5832,59 @@ fn hunyuan_cuda_translation() -> Result<()> {
     Ok(())
 }
 
+/// Hy-MT3-1.8B Vulkan `--kv-snapshot` round-trip: save live KV after prefill, reload into a
+/// fresh `Engine`, verify `cached_tokens` and exact logit parity, and ignore corrupt headers.
+#[cfg(all(not(target_os = "macos"), feature = "vulkan"))]
+#[test]
+#[ignore = "set HY_MT3_GGUF to Tencent's Q4_K_M or Q8_0 checkpoint after running lunatic-local sidecar build"]
+fn hunyuan_vulkan_kv_snapshot_round_trip() -> Result<()> {
+    let path = std::env::var("HY_MT3_GGUF")?;
+    let tmp = tempfile::tempdir()?;
+    let snap = tmp.path().join("hy.kv");
+    let mut eng1 = Engine::open(Path::new(&path), 1024)?;
+    let prompt1 = eng1.render_for_model(None, &[("user".into(),
+        "将以下文本翻译成英语,注意只需要输出翻译后的结果,不要额外解释:\n\n今天天气真好。".into())]);
+    let p1 = eng1.tok.encode(&prompt1)?;
+    assert!(p1.len() >= 16);
+    let mut p2 = p1.clone();
+    p2.extend_from_slice(&p1[p1.len() - 4..]);
+
+    let in_mem = {
+        let Backend::Vulkan { graph: ModelGraph::Hunyuan(hy), gpu, g, .. } = &mut eng1.backend else {
+            panic!("hunyuan-dense must load as ModelGraph::Hunyuan on Vulkan")
+        };
+        let g = g.as_ref().expect("gguf");
+        hy.set_kv_snapshot(Some(snap.clone()), Path::new(&path));
+        let _ = hy.eval_logits(gpu, g, &p1)?;
+        assert!(hy.save_kv_snapshot(gpu)?, "save_kv_snapshot returned false");
+        let (logits, hit) = hy.eval_logits(gpu, g, &p2)?;
+        assert_eq!(hit, p1.len());
+        logits
+    };
+    drop(eng1);
+
+    let mut eng2 = Engine::open(Path::new(&path), 1024)?;
+    {
+        let Backend::Vulkan { graph: ModelGraph::Hunyuan(hy), gpu, g, .. } = &mut eng2.backend else {
+            panic!("hunyuan-dense must load as ModelGraph::Hunyuan on Vulkan")
+        };
+        let g = g.as_ref().expect("gguf");
+        hy.set_kv_snapshot(Some(snap.clone()), Path::new(&path));
+        assert!(hy.restore_kv_snapshot(gpu)?, "restore_kv_snapshot returned false");
+        let (restored, hit) = hy.eval_logits(gpu, g, &p2)?;
+        assert_eq!(hit, p1.len());
+        let max_diff = in_mem.iter().zip(&restored).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(max_diff < 1e-4, "Hy-MT3 kv_snapshot max_diff={max_diff}");
+
+        let mut bad = std::fs::read(&snap)?;
+        bad[0] ^= 0xff;
+        std::fs::write(&snap, &bad)?;
+        hy.invalidate_cache();
+        assert!(!hy.restore_kv_snapshot(gpu)?, "corrupt snapshot should be ignored");
+    }
+    Ok(())
+}
+
 /// Hy-MT3-1.8B on Vulkan (AMD RDNA Wave32 WMMA / Intel Xe XMX): WMMA prefill vs serial M=1
 /// parity, exact & shared-prefix KV reuse, segmented `eval_logits_batch` invariants, and
 /// multi-row `translate_batch` slot relocation, retirement, and shared-prefix groups.
@@ -5442,7 +5944,7 @@ fn hunyuan_vulkan_translation() -> Result<()> {
 
     // Greedy caches an ID, not scores. Sampling must replay the last prompt row
     // once, then reuse its full scores even after decoding the generated suffix.
-    let cfg = SampleCfg { temp: 0.7, top_k: 20, top_p: 0.8, min_p: 0.0 };
+    let cfg = SampleCfg { temp: 0.7, top_k: 20, top_p: 0.8, min_p: 0.0, presence_penalty: 0.0 };
     let sampled = |eng: &mut Engine| -> Result<(Vec<u32>, usize)> {
         let mut out = Vec::new();
         let (_, hit) = eng.chat_tokens_with_opts(&ids, 8, Some((&cfg, 42)), None, &[], &mut |id| {
@@ -5628,15 +6130,27 @@ fn publish_prefix_report(
 #[cfg(feature = "cuda")]
 const BATCH_SEED_STEP: u64 = 0x9E37_79B9_7F4A_7C15;
 
-/// A batched request never consults the prefix cache (its KV lives in the multi-slot pool, not the
-/// single-slot arena the cache anchors into), so `cached_tokens = 0` is truthful and the outcome
-/// is attributed as `disabled` at admit time, before the handler can read the report.
-fn publish_batched_disabled_prefix(tok: &Tokenizer, req: &QueuedGenReq) {
-    publish_prefix_report(
-        tok,
-        prefix_cache::PrefixReport::disabled(req.ids.len()),
-        &req.prefix_report_out,
-    );
+/// Publish a batched request's per-slot prefix reuse outcome (`hit == 0` stays `disabled`;
+/// `hit > 0` reports `prefix-hit`/`exact-hit` and stores `cached_tokens` before token 0 is sent).
+fn publish_batched_prefix(tok: &Tokenizer, req: &QueuedGenReq, hit: usize) {
+    let hit = hit.min(req.ids.len());
+    publish_cached_out(req.cached_out.as_deref(), hit);
+    let rep = if hit > 0 {
+        prefix_cache::PrefixReport {
+            prompt_tokens: req.ids.len(),
+            restored_tokens: hit,
+            best_lcp_tokens: hit,
+            reason: if hit >= req.ids.len() {
+                prefix_cache::MissReason::ExactHit
+            } else {
+                prefix_cache::MissReason::PrefixHit
+            },
+            ..Default::default()
+        }
+    } else {
+        prefix_cache::PrefixReport::disabled(req.ids.len())
+    };
+    publish_prefix_report(tok, rep, &req.prefix_report_out);
 }
 
 /// Index of the request to run next: the least uncached work, ties to the earliest queued.
@@ -5946,8 +6460,11 @@ fn clear_cancel_flag(eng: &mut Engine) {
 
 /// The engine or the worker is gone, and with it the queue. To its client, a reply that had begun must not look complete.
 fn drop_queue(queue: &Mutex<std::collections::VecDeque<QueuedGenReq>>) {
-    for r in queue.lock().unwrap_or_else(|p| p.into_inner()).drain(..).filter(|r| r.slice.is_some()) {
-        set_gen_error(&r.error_out, CUT_SHORT);
+    for r in queue.lock().unwrap_or_else(|p| p.into_inner()).drain(..) {
+        r.tx.mark_failed();
+        if r.slice.is_some() {
+            set_gen_error(&r.error_out, CUT_SHORT);
+        }
     }
 }
 
@@ -5992,8 +6509,10 @@ pub(crate) fn should_coalesce_lanes_only(
 
 /// Engine call for one step of the multi-slot continuous batcher.
 enum BatchedSlotCall<'a> {
+    Hint(&'a [u32], &'a [usize]),
     Reset(usize),
     Prefill(&'a [(usize, &'a [u32])]),
+    LastHits,
     Step(&'a [usize], &'a [u32], &'a [usize]),
 }
 
@@ -6009,6 +6528,504 @@ fn pop_admit(
     let blocker = q.iter().position(|r| stop(r)).unwrap_or(q.len());
     let pick = (0..blocker).find(|&i| !q[i].batch).unwrap_or(0);
     q.remove(pick)
+}
+
+/// Whether a queued request cannot run in a Metal Glimmer batched slot and must take the `c = 1`
+/// slot 0 path (which retains full `ctx`, multimodal, logprobs, BurstEdit, and presence penalty).
+///
+/// `max_new` is intentionally not gated against `slot_ctx_cap`: clients routinely send a large
+/// ceiling (e.g. `max_tokens: 65536`) for short prompts whose actual reply fits inside the slot.
+/// If an admitted slot actually reaches `slot_ctx_cap` before finishing, it hands off cleanly to
+/// `c = 1` slot 0 with the tokens emitted so far appended to `ids`.
+#[cfg(any(test, all(feature = "vulkan", target_os = "macos")))]
+fn metal_glimmer_needs_c1(r: &QueuedGenReq, slot_ctx_cap: usize) -> bool {
+    r.mm.is_some()
+        || r.alone
+        || r.ids.len() >= slot_ctx_cap
+        || r.scores.is_some()
+        || r.prediction_tokens.is_some()
+        || r.sample.as_ref().is_some_and(|(s, _)| s.has_presence_penalty())
+}
+
+/// Whether the outer scheduler should serve one request on the `c = 1` slot 0 path instead of
+/// entering a Metal Glimmer multi-slot wave.
+#[cfg(any(test, all(feature = "vulkan", target_os = "macos")))]
+fn metal_glimmer_take_c1(
+    q: &std::collections::VecDeque<QueuedGenReq>,
+    slot_ctx_cap: usize,
+    c1_due: bool,
+    max_wait: Option<std::time::Duration>,
+) -> bool {
+    let mut eligible = 0usize;
+    let mut has_c1 = false;
+    let mut has_urgent_c1 = false;
+    for r in q.iter() {
+        if metal_glimmer_needs_c1(r, slot_ctx_cap) {
+            has_c1 = true;
+            if r.slice.is_some()
+                || r.mm.is_some()
+                || max_wait.is_some_and(|mw| past_wait_bound(r, mw))
+            {
+                has_urgent_c1 = true;
+            }
+        } else {
+            eligible += 1;
+        }
+    }
+    if has_urgent_c1 || (c1_due && has_c1) {
+        return true;
+    }
+    eligible < 2
+}
+
+/// Pop the next `c = 1`-only request that must run now (in-flight continuation, deferred `c = 1`
+/// request after a batched wave, or overdue `c = 1`-only request). Returns `None` when normal
+/// queue order should decide.
+#[cfg(any(test, all(feature = "vulkan", target_os = "macos")))]
+fn pop_metal_glimmer_c1(
+    q: &mut std::collections::VecDeque<QueuedGenReq>,
+    slot_ctx_cap: usize,
+    c1_due: bool,
+    max_wait: Option<std::time::Duration>,
+) -> Option<QueuedGenReq> {
+    if let Some(i) = q.iter().position(|r| r.slice.is_some() && metal_glimmer_needs_c1(r, slot_ctx_cap)) {
+        return q.remove(i);
+    }
+    if c1_due {
+        if let Some(i) = q.iter().position(|r| metal_glimmer_needs_c1(r, slot_ctx_cap)) {
+            return q.remove(i);
+        }
+    }
+    if let Some(mw) = max_wait {
+        if let Some(i) = q.iter().position(|r| metal_glimmer_needs_c1(r, slot_ctx_cap) && past_wait_bound(r, mw)) {
+            return q.remove(i);
+        }
+    }
+    None
+}
+
+/// Pop the next batch-eligible request for a Metal Glimmer multi-slot wave without letting an
+/// over-cap or `c = 1`-only request at the queue head block eligible peers behind it.
+///
+/// To prevent starvation of waiting `c = 1`-only requests, stops admitting past them once
+/// `max_slots` eligible requests have been admitted while a `c = 1`-only request waits, or
+/// immediately when an in-flight continuation, multimodal, or overdue `c = 1` request is queued.
+#[cfg(any(test, all(feature = "vulkan", target_os = "macos")))]
+fn pop_metal_glimmer_admit(
+    q: &mut std::collections::VecDeque<QueuedGenReq>,
+    slot_ctx_cap: usize,
+    max_slots: usize,
+    admitted_while_c1_waiting: &mut usize,
+    max_wait: Option<std::time::Duration>,
+) -> Option<QueuedGenReq> {
+    let mut c1_waiting = false;
+    for r in q.iter() {
+        if metal_glimmer_needs_c1(r, slot_ctx_cap) {
+            c1_waiting = true;
+            if r.slice.is_some()
+                || r.mm.is_some()
+                || max_wait.is_some_and(|mw| past_wait_bound(r, mw))
+            {
+                return None;
+            }
+        }
+    }
+    if !c1_waiting {
+        *admitted_while_c1_waiting = 0;
+    } else if *admitted_while_c1_waiting >= max_slots {
+        return None;
+    }
+    let pick = q
+        .iter()
+        .position(|r| !r.batch && !metal_glimmer_needs_c1(r, slot_ctx_cap))
+        .or_else(|| q.iter().position(|r| !metal_glimmer_needs_c1(r, slot_ctx_cap)))?;
+    if c1_waiting {
+        *admitted_while_c1_waiting += 1;
+    }
+    q.remove(pick)
+}
+
+/// Minimum remaining output tokens required before a solo `c = 1` Metal Glimmer request steps
+/// aside into multi-slot batching (mirroring Qwen4 `lanes::WORTH_MOVING`).
+#[cfg(any(test, all(feature = "vulkan", target_os = "macos")))]
+const GLIMMER_STEP_ASIDE_MIN_LEFT: usize = 16;
+/// Minimum context headroom below `slot_ctx_cap` required to step aside into multi-slot batching
+/// (avoids stepping aside only to hand right back to `c = 1`).
+#[cfg(any(test, all(feature = "vulkan", target_os = "macos")))]
+const GLIMMER_STEP_ASIDE_CAP_HEADROOM: usize = 16;
+
+/// Whether a solo batch-eligible Metal Glimmer request decoding on `c = 1` should step aside so it
+/// and a newly arrived batch-eligible peer can immediately enter multi-slot batching together.
+#[cfg(any(test, all(feature = "vulkan", target_os = "macos")))]
+fn metal_glimmer_single_steps_aside(
+    item: &QueuedGenReq,
+    written: usize,
+    slot_ctx_cap: usize,
+    q: &std::collections::VecDeque<QueuedGenReq>,
+) -> bool {
+    if metal_glimmer_needs_c1(item, slot_ctx_cap) {
+        return false;
+    }
+    if item.max_new.saturating_sub(written) < GLIMMER_STEP_ASIDE_MIN_LEFT {
+        return false;
+    }
+    if item.ids.len().saturating_add(written).saturating_add(GLIMMER_STEP_ASIDE_CAP_HEADROOM) > slot_ctx_cap {
+        return false;
+    }
+    let mut has_eligible_peer = false;
+    for r in q.iter() {
+        if r.tx.is_closed() || r.cancel.load(std::sync::atomic::Ordering::Acquire) {
+            continue;
+        }
+        if metal_glimmer_needs_c1(r, slot_ctx_cap) {
+            if r.slice.is_some() || r.mm.is_some() {
+                return false;
+            }
+        } else {
+            has_eligible_peer = true;
+        }
+    }
+    has_eligible_peer
+}
+
+#[cfg(any(test, all(feature = "vulkan", target_os = "macos")))]
+struct MetalGlimmerPrefillItem {
+    slot: usize,
+    order: u64,
+    overtaken_ms: f64,
+    req: QueuedGenReq,
+    seg: slice::Segment,
+    #[cfg_attr(not(all(feature = "vulkan", target_os = "macos")), allow(dead_code))]
+    sample: Option<(model::sample::SampleCfg, model::sample::Rng)>,
+    #[cfg(all(feature = "vulkan", target_os = "macos"))]
+    state: model::glimmer::GlimmerPrefillSlot,
+    #[cfg(not(all(feature = "vulkan", target_os = "macos")))]
+    cached_hit: usize,
+    #[cfg(not(all(feature = "vulkan", target_os = "macos")))]
+    offset: usize,
+    #[cfg(not(all(feature = "vulkan", target_os = "macos")))]
+    oldest: usize,
+    #[cfg(not(all(feature = "vulkan", target_os = "macos")))]
+    draft_invalid_end: usize,
+}
+
+#[cfg(any(test, all(feature = "vulkan", target_os = "macos")))]
+impl MetalGlimmerPrefillItem {
+    #[cfg(test)]
+    fn new_for_test(
+        slot: usize,
+        order: u64,
+        cached_hit: usize,
+        offset: usize,
+        oldest: usize,
+        draft_invalid_end: usize,
+        req: QueuedGenReq,
+    ) -> Self {
+        #[cfg(all(feature = "vulkan", target_os = "macos"))]
+        let prompt_len = req.ids.len();
+        let seg = slice::Segment {
+            toks: Vec::new(),
+            cached: cached_hit,
+            started: std::time::Instant::now(),
+            first_ms: None,
+        };
+        Self {
+            slot,
+            order,
+            overtaken_ms: 0.0,
+            req,
+            seg,
+            sample: None,
+            #[cfg(all(feature = "vulkan", target_os = "macos"))]
+            state: model::glimmer::GlimmerPrefillSlot {
+                slot,
+                prompt_len,
+                cached_hit,
+                offset,
+                oldest,
+                draft_invalid_end,
+                bank_hint: None,
+            },
+            #[cfg(not(all(feature = "vulkan", target_os = "macos")))]
+            cached_hit,
+            #[cfg(not(all(feature = "vulkan", target_os = "macos")))]
+            offset,
+            #[cfg(not(all(feature = "vulkan", target_os = "macos")))]
+            oldest,
+            #[cfg(not(all(feature = "vulkan", target_os = "macos")))]
+            draft_invalid_end,
+        }
+    }
+
+    fn cached_hit(&self) -> usize {
+        #[cfg(all(feature = "vulkan", target_os = "macos"))]
+        {
+            self.state.cached_hit
+        }
+        #[cfg(not(all(feature = "vulkan", target_os = "macos")))]
+        {
+            self.cached_hit
+        }
+    }
+
+    fn current_offset(&self) -> usize {
+        #[cfg(all(feature = "vulkan", target_os = "macos"))]
+        {
+            self.state.offset
+        }
+        #[cfg(not(all(feature = "vulkan", target_os = "macos")))]
+        {
+            self.offset
+        }
+    }
+
+    fn current_oldest(&self) -> usize {
+        #[cfg(all(feature = "vulkan", target_os = "macos"))]
+        {
+            self.state.oldest
+        }
+        #[cfg(not(all(feature = "vulkan", target_os = "macos")))]
+        {
+            self.oldest
+        }
+    }
+
+    fn draft_kv_valid(&self, swa_ring: usize) -> bool {
+        #[cfg(all(feature = "vulkan", target_os = "macos"))]
+        {
+            self.state.draft_kv_valid(swa_ring)
+        }
+        #[cfg(not(all(feature = "vulkan", target_os = "macos")))]
+        {
+            self.draft_invalid_end <= self.offset.saturating_sub(swa_ring)
+        }
+    }
+
+    fn remaining_rows(&self) -> usize {
+        self.req.ids.len().saturating_sub(self.current_offset())
+    }
+
+    fn lane_view(&self) -> crate::interleave::PrefillLaneView {
+        crate::interleave::PrefillLaneView {
+            order: self.order,
+            remaining_rows: self.remaining_rows(),
+            overtaken_ms: self.overtaken_ms,
+        }
+    }
+}
+
+/// Remove any cancelled/disconnected mid-prefill requests, immediately returning their slots to
+/// `free_slots` and returning `(slot, Option<(committed_prefix_tokens, oldest)>)`.
+///
+/// Only requests that actually prefilled new tokens beyond `cached_hit` (with `offset >= 256`) and
+/// have valid Draft SWA KV (`!has_draft || draft_kv_valid(swa_ring)`) return `Some(...)` for bank
+/// sync — preventing zero-progress cancels from truncating a bank tip and preventing draft-skipped
+/// waves from poisoning `bank_cache` with stale Draft SWA rows.
+#[cfg(any(test, all(feature = "vulkan", target_os = "macos")))]
+fn prune_cancelled_glimmer_prefills(
+    prefilling: &mut Vec<MetalGlimmerPrefillItem>,
+    free_slots: &mut Vec<usize>,
+    swa_ring: usize,
+    has_draft: bool,
+) -> Vec<(usize, Option<(Vec<u32>, usize)>)> {
+    let mut cancelled = Vec::new();
+    let mut live = Vec::with_capacity(prefilling.len());
+    for pf in std::mem::take(prefilling) {
+        if pf.req.tx.is_closed() || pf.req.cancel.load(std::sync::atomic::Ordering::Acquire) {
+            let off = pf.current_offset().min(pf.req.ids.len());
+            let sync_payload = if off >= 256
+                && off > pf.cached_hit()
+                && (!has_draft || pf.draft_kv_valid(swa_ring))
+            {
+                Some((pf.req.ids[..off].to_vec(), pf.current_oldest()))
+            } else {
+                None
+            };
+            pf.req.log_done(&pf.seg);
+            free_slots.push(pf.slot);
+            cancelled.push((pf.slot, sync_payload));
+        } else {
+            live.push(pf);
+        }
+    }
+    *prefilling = live;
+    cancelled
+}
+
+/// Reorder pending Metal Glimmer prefills in place using `interleave`'s shortest-remaining-first +
+/// anti-starvation overtake policy.
+#[cfg(any(test, all(feature = "vulkan", target_os = "macos")))]
+fn order_glimmer_prefills(
+    prefilling: &mut Vec<MetalGlimmerPrefillItem>,
+    interleave: &crate::interleave::InterleaveState,
+    chunk_rows: usize,
+) {
+    if prefilling.len() <= 1 {
+        return;
+    }
+    let views: Vec<_> = prefilling.iter().map(MetalGlimmerPrefillItem::lane_view).collect();
+    let order = interleave.order_prefill_lanes(&views, chunk_rows);
+    let mut slots: Vec<Option<MetalGlimmerPrefillItem>> =
+        std::mem::take(prefilling).into_iter().map(Some).collect();
+    for idx in order {
+        prefilling.push(slots[idx].take().expect("valid permutation index"));
+    }
+}
+
+#[cfg(any(test, all(feature = "vulkan", target_os = "macos")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GlimmerSlotStep {
+    Continue,
+    Done,
+    Handoff,
+}
+
+#[cfg(any(test, all(feature = "vulkan", target_os = "macos")))]
+struct MetalGlimmerSlot {
+    #[cfg_attr(not(all(feature = "vulkan", target_os = "macos")), allow(dead_code))]
+    slot: usize,
+    cur_tok: u32,
+    pos: usize,
+    emitted: usize,
+    kv_tokens: Vec<u32>,
+    kv_oldest: usize,
+    #[cfg_attr(not(all(feature = "vulkan", target_os = "macos")), allow(dead_code))]
+    sample: Option<(model::sample::SampleCfg, model::sample::Rng)>,
+    req: QueuedGenReq,
+    seg: slice::Segment,
+}
+
+#[cfg(any(test, all(feature = "vulkan", target_os = "macos")))]
+impl MetalGlimmerSlot {
+    fn new_after_prefill(
+        slot: usize,
+        tok0: u32,
+        pos: usize,
+        kv_oldest: usize,
+        #[cfg_attr(not(all(feature = "vulkan", target_os = "macos")), allow(dead_code))]
+    sample: Option<(model::sample::SampleCfg, model::sample::Rng)>,
+        req: QueuedGenReq,
+        seg: slice::Segment,
+    ) -> Self {
+        let kv_tokens = req.ids.clone();
+        Self {
+            slot,
+            cur_tok: tok0,
+            pos,
+            emitted: 1,
+            kv_tokens,
+            kv_oldest,
+            sample,
+            req,
+            seg,
+        }
+    }
+
+    fn accept_token(&mut self, tok: u32, slot_ctx_cap: usize, full_ctx: usize) -> GlimmerSlotStep {
+        self.pos += 1;
+        if self.req.stops.contains(&tok) {
+            return GlimmerSlotStep::Done;
+        }
+        if self.req.tx.send(tok).is_err() {
+            return GlimmerSlotStep::Done;
+        }
+        self.seg.wrote(tok);
+        self.emitted += 1;
+        self.cur_tok = tok;
+        if self.emitted >= self.req.max_new {
+            GlimmerSlotStep::Done
+        } else if self.pos >= slot_ctx_cap {
+            if self.pos < full_ctx {
+                GlimmerSlotStep::Handoff
+            } else {
+                GlimmerSlotStep::Done
+            }
+        } else {
+            GlimmerSlotStep::Continue
+        }
+    }
+
+    /// Record a plain 1-token batched decode step (`step_batched_slots`): `self.cur_tok` was
+    /// written into KV at `self.pos`, producing `next_tok`.
+    #[cfg(all(feature = "vulkan", target_os = "macos"))]
+    fn record_plain_step(
+        &mut self,
+        next_tok: u32,
+        swa_ring: usize,
+        slot_ctx_cap: usize,
+        full_ctx: usize,
+    ) -> GlimmerSlotStep {
+        let start = self.pos;
+        self.kv_tokens.push(self.cur_tok);
+        self.kv_oldest = self.kv_oldest.max((start + 1).saturating_sub(swa_ring));
+        self.accept_token(next_tok, slot_ctx_cap, full_ctx)
+    }
+
+    /// Record a batched DFlash-2 tree verify step (`step_batched_spec_slots_with_samples`):
+    /// the verify kernel wrote up to `start + tree_size` rows in SWA and compacted the accepted
+    /// path (`[prev_cur, toks[0], ..., toks[len - 2]]`) into `start .. start + toks.len()`.
+    fn record_spec_step(
+        &mut self,
+        toks: Vec<u32>,
+        tree_size: usize,
+        swa_ring: usize,
+        slot_ctx_cap: usize,
+        full_ctx: usize,
+    ) -> GlimmerSlotStep {
+        let start = self.pos;
+        self.kv_oldest = self.kv_oldest.max((start + tree_size).saturating_sub(swa_ring));
+        // `self.cur_tok` (emitted on the previous step) was committed at `start + 0`.
+        self.kv_tokens.push(self.cur_tok);
+
+        let n_toks = toks.len();
+        let mut outcome = GlimmerSlotStep::Continue;
+        for (ti, tok) in toks.into_iter().enumerate() {
+            if self.req.cancel.load(std::sync::atomic::Ordering::Acquire) {
+                outcome = GlimmerSlotStep::Done;
+                break;
+            }
+            let prev_emitted = self.emitted;
+            outcome = self.accept_token(tok, slot_ctx_cap, full_ctx);
+            let was_sent = self.emitted > prev_emitted;
+            // Every accepted token before the final produced token (`ti + 1 < n_toks`) was also
+            // compacted into KV at `start + 1 + ti`.
+            if was_sent && ti + 1 < n_toks {
+                self.kv_tokens.push(tok);
+            }
+            if outcome != GlimmerSlotStep::Continue {
+                break;
+            }
+        }
+        outcome
+    }
+
+    /// Convert a slot that reached `slot_ctx_cap` before `max_new` into a continuation request
+    /// that resumes seamlessly on `c = 1` slot 0 (full `ctx`).
+    fn into_handoff(mut self) -> QueuedGenReq {
+        if let (Some((_, seed)), Some((_, rng))) = (self.req.sample.as_mut(), self.sample.as_mut()) {
+            *seed = rng.next_u64();
+        }
+        self.req.step_aside(&self.seg, true);
+        self.req.alone = true;
+        self.req
+    }
+}
+
+/// Query each request against the remaining free slots in admission order.
+/// A miss must not consume a later request's cached prefix. Reserve every hit
+/// first, then fill the holes in the usual last-free order without reordering rows.
+fn assign_batched_slots(
+    free: &mut Vec<usize>,
+    wave: Vec<QueuedGenReq>,
+    mut hint: impl FnMut(&[u32], &[usize]) -> Option<usize>,
+) -> Vec<(usize, QueuedGenReq)> {
+    let reserved: Vec<_> = wave.iter().map(|req| {
+        let candidate = hint(&req.ids, free);
+        reserve_batched_hint(free, candidate)
+    }).collect();
+    reserved.into_iter().zip(wave).map(|(slot, req)| {
+        (slot.unwrap_or_else(|| free.pop().expect("free batched slot")), req)
+    }).collect()
 }
 
 /// Multi-slot continuous batching for greedy, text-only Vulkan requests (Inkling, Qwen4): admits
@@ -6029,21 +7046,22 @@ fn drive_batched_slots(
         max_new: usize,
         stops: Vec<u32>,
         error_out: Option<Arc<Mutex<Option<String>>>>,
-        tx: tokio::sync::mpsc::UnboundedSender<u32>,
+        tx: status::JobSender,
     }
     let mut free_slots: Vec<usize> = (0..max_slots).rev().collect();
     let mut active: Vec<SlotState> = Vec::with_capacity(max_slots);
 
     loop {
         // Admit any waiting greedy requests into free slots & ragged-prefill them together!
-        let mut to_admit: Vec<(usize, QueuedGenReq)> = Vec::new();
+        let mut wave = Vec::new();
         {
             let mut q = queue.lock().unwrap();
-            while !free_slots.is_empty() && !q.is_empty() {
+            while wave.len() < free_slots.len() && !q.is_empty() {
                 // This arm decodes greedily (kernels are argmax-only): leave sampled requests queued for the c=1
-                // fast path, and a multimodal request (whose ragged prefill would drop its image payload) with
-                // everything behind it. Interactive requests jump ahead of batch ones, a person's chat first.
-                let Some(req) = pop_admit(&mut q, |r| r.sample.is_some() || r.mm.is_some()) else { break; };
+                // fast path, BurstEdit (`prediction`) requests on c=1, and a multimodal request (whose ragged
+                // prefill would drop its image payload) with everything behind it. Interactive requests jump
+                // ahead of batch ones, a person's chat first.
+                let Some(req) = pop_admit(&mut q, |r| r.sample.is_some() || r.mm.is_some() || r.prediction_tokens.is_some()) else { break; };
                 if req.tx.is_closed() || req.cancel.load(std::sync::atomic::Ordering::Acquire) {
                     continue;
                 }
@@ -6059,11 +7077,12 @@ fn drive_batched_slots(
                     );
                     continue;
                 }
-                publish_batched_disabled_prefix(eng_tok.as_ref(), &req);
-                let sl = free_slots.pop().unwrap();
-                to_admit.push((sl, req));
+                wave.push(req);
             }
         }
+        let to_admit = assign_batched_slots(&mut free_slots, wave, |ids, free| {
+            call(BatchedSlotCall::Hint(ids, free)).ok().and_then(|v| v.first().map(|&s| s as usize))
+        });
 
         if !to_admit.is_empty() {
             let mut ok = true;
@@ -6072,6 +7091,7 @@ fn drive_batched_slots(
                     let msg = format!("{e:#}");
                     eprintln!("reset_seq_slot failed: {msg}");
                     for (_, req) in &to_admit {
+                        publish_batched_prefix(eng_tok.as_ref(), req, 0);
                         set_gen_error(&req.error_out, &msg);
                     }
                     ok = false;
@@ -6089,11 +7109,15 @@ fn drive_batched_slots(
                                 to_admit.len()
                             );
                             for (sl, req) in &to_admit {
+                                publish_batched_prefix(eng_tok.as_ref(), req, 0);
                                 set_gen_error(&req.error_out, &msg);
                                 free_slots.push(*sl);
                             }
                         } else {
-                            for ((sl, req), tok0) in to_admit.into_iter().zip(first_toks) {
+                            let hits = call(BatchedSlotCall::LastHits).unwrap_or_default();
+                            for (idx, ((sl, req), tok0)) in to_admit.into_iter().zip(first_toks).enumerate() {
+                                let hit = hits.get(idx).copied().unwrap_or(0) as usize;
+                                publish_batched_prefix(eng_tok.as_ref(), &req, hit);
                                 if req.stops.contains(&tok0) || !req.tx.send(tok0).is_ok() || req.max_new <= 1 {
                                     free_slots.push(sl);
                                 } else {
@@ -6118,6 +7142,7 @@ fn drive_batched_slots(
                         let msg = format!("{e:#}");
                         eprintln!("prefill_ragged_slots failed: {msg}");
                         for (_, req) in &to_admit {
+                            publish_batched_prefix(eng_tok.as_ref(), req, 0);
                             set_gen_error(&req.error_out, &msg);
                         }
                         for (sl, _) in &to_admit {
@@ -6178,6 +7203,8 @@ pub fn drain_generation_queue(
     let slice_cold = Mutex::new(std::collections::HashSet::new());
     #[cfg(all(feature = "vulkan", target_os = "macos"))]
     let mut lanes = lanes::Lanes::default();
+    #[cfg(all(feature = "vulkan", target_os = "macos"))]
+    let mut glimmer_c1_due = false;
     loop {
         // Brief coalescing window when idle so simultaneous client bursts (c4/c8/c32) batch together
         let init_len = { queue.lock().unwrap().len() };
@@ -6351,7 +7378,15 @@ pub fn drain_generation_queue(
                 }
             }
         }
-        let (q_len, has_queued_mm, front_is_sampled_cuda, front_is_sampled_vulkan) = {
+        let (
+            q_len,
+            has_queued_mm,
+            sampled_cuda,
+            sampled_vulkan,
+            glimmer_take_c1,
+            glimmer_batch_cap,
+            front_vulkan_batch_solo,
+        ) = {
             let mut q = queue.lock().unwrap();
             // Drop dead (disconnected/cancelled) entries before counting so a lone live request
             // is not pushed into the multi-slot batcher by a stale entry, logging each dropped client.
@@ -6388,15 +7423,82 @@ pub fn drain_generation_queue(
                         Backend::Vulkan { graph: ModelGraph::Qwen35(q35, _), .. } => q35.n_conc_slots() > 1,
                         _ => false,
                     };
-                    is_argmax_only_multislot && q.front().is_some_and(|r| r.sample.is_some())
+                    is_argmax_only_multislot && q.front().is_some_and(|r| r.sample.is_some() || r.prediction_tokens.is_some())
                 }
                 #[cfg(not(feature = "vulkan"))]
                 {
                     false
                 }
             };
-            (q.len(), is_mm, sampled_cuda, sampled_vulkan)
+            // Metal Glimmer multi-slot: only route to `c = 1` when fewer than 2 batch-eligible
+            // requests are queued or an urgent/deferred `c = 1`-only request is due. Do NOT reject
+            // requests based on `ids.len() + max_new > slot_ctx_cap`, and do NOT let an over-cap
+            // request at `q.front()` serialize batchable peers behind it.
+            let (glimmer_take_c1, glimmer_batch_cap) = {
+                #[cfg(all(feature = "vulkan", target_os = "macos"))]
+                {
+                    if let Backend::Vulkan { graph: ModelGraph::Glimmer(gl), .. } = &eng.backend {
+                        if gl.num_slots() > 1 {
+                            let cap = gl.slot_ctx_cap();
+                            (metal_glimmer_take_c1(&q, cap, glimmer_c1_due, queue_max_wait()), Some(cap))
+                        } else {
+                            (false, None)
+                        }
+                    } else {
+                        (false, None)
+                    }
+                }
+                #[cfg(not(all(feature = "vulkan", target_os = "macos")))]
+                {
+                    (false, None::<usize>)
+                }
+            };
+            // Route a solo greedy text request into Vulkan `drive_batched_slots` when per-slot
+            // prefix snapshots apply: either `--no-draft` (no spec decode to lose; builds & reuses
+            // snapshots and allows peers to join mid-decode), or a draft-enabled server where a
+            // batched slot already holds a cached prefix that c=1 does not.
+            let vulkan_batch_solo = {
+                #[cfg(feature = "vulkan")]
+                {
+                    if max_slots > 1 && !is_mm && q.len() == 1 {
+                        q.front().is_some_and(|r| {
+                            r.sample.is_none() && r.prediction_tokens.is_none() && match &eng.backend {
+                                Backend::Vulkan { graph: ModelGraph::Qwen4(q4, _), .. } if q4.n_conc_slots() > 1 => {
+                                    let all: Vec<usize> = (0..q4.n_conc_slots()).collect();
+                                    !eng.has_draft()
+                                        || (eng.reusable_prefix_len(&r.ids) == 0
+                                            && q4.batched_slot_hint(&r.ids, &all).is_some())
+                                }
+                                Backend::Vulkan { graph: ModelGraph::Qwen35(q35, _), .. } if q35.n_conc_slots() > 1 => {
+                                    let all: Vec<usize> = (0..q35.n_conc_slots()).collect();
+                                    !eng.has_draft()
+                                        || (eng.reusable_prefix_len(&r.ids) == 0
+                                            && q35.batched_slot_hint(&r.ids, &all).is_some())
+                                }
+                                Backend::Vulkan { graph: ModelGraph::Inkling(ig, _), .. } if ig.n_seq_slots > 1 => {
+                                    let all: Vec<usize> = (0..ig.n_seq_slots).collect();
+                                    !eng.has_draft()
+                                        || (eng.reusable_prefix_len(&r.ids) == 0
+                                            && ig.batched_slot_hint(&r.ids, &all).is_some())
+                                }
+                                _ => false,
+                            }
+                        })
+                    } else {
+                        false
+                    }
+                }
+                #[cfg(not(feature = "vulkan"))]
+                {
+                    false
+                }
+            };
+            (q.len(), is_mm, sampled_cuda, sampled_vulkan, glimmer_take_c1, glimmer_batch_cap, vulkan_batch_solo)
         };
+        let (front_is_sampled_cuda, front_is_sampled_vulkan, front_exceeds_batch_cap) =
+            (sampled_cuda, sampled_vulkan, glimmer_take_c1);
+        #[cfg(not(all(feature = "vulkan", target_os = "macos")))]
+        let _ = glimmer_batch_cap;
         if q_len == 0 && mem_alone_item.is_none() {
             // Another look if a client left just now, for whom lanes were waiting.
             #[cfg(all(feature = "vulkan", target_os = "macos"))]
@@ -6405,12 +7507,27 @@ pub fn drain_generation_queue(
             }
             break;
         }
-        if mem_alone_item.is_some() || has_queued_mm || max_slots <= 1 || front_is_sampled_vulkan || (q_len == 1 && !front_is_sampled_cuda) {
+        if mem_alone_item.is_some()
+            || has_queued_mm
+            || max_slots <= 1
+            || front_is_sampled_vulkan
+            || front_exceeds_batch_cap
+            || (q_len == 1 && !front_is_sampled_cuda && !front_vulkan_batch_solo)
+        {
             let from_mem_alone = mem_alone_item.is_some();
-            // A queued image or a sampled request that forces the single path drains in plain FIFO order: otherwise
-            // the class order could hold it behind newer chat and pin a multi-slot server to the serial path.
-            let classed = !(has_queued_mm || front_is_sampled_vulkan);
+            // A queued image, oversized prompt, or sampled request that forces the single path drains in plain FIFO
+            // order: otherwise the class order could hold it behind newer chat and pin a multi-slot server to the
+            // serial path.
+            let classed = !(has_queued_mm || front_is_sampled_vulkan || front_exceeds_batch_cap);
             let Some(mut item) = mem_alone_item.or_else(|| {
+                #[cfg(all(feature = "vulkan", target_os = "macos"))]
+                if let Some(cap) = glimmer_batch_cap {
+                    let due = glimmer_c1_due;
+                    glimmer_c1_due = false;
+                    if let Some(req) = pop_metal_glimmer_c1(&mut queue.lock().unwrap(), cap, due, queue_max_wait()) {
+                        return Some(req);
+                    }
+                }
                 pop_next(&eng, queue, queue_policy_sjf() && !has_queued_mm, &slice_cold, slice_tokens > 0, classed)
             }) else {
                 continue;
@@ -6427,7 +7544,7 @@ pub fn drain_generation_queue(
             #[cfg(feature = "vulkan")]
             let can_park = if let Backend::Vulkan { graph: ModelGraph::Qwen4(q4, _), .. } = &mut eng.backend {
                 item.park = None;
-                q4.can_park()
+                q4.can_park() && !item.sample.as_ref().is_some_and(|(s, _)| s.has_presence_penalty())
             } else {
                 false
             };
@@ -6556,6 +7673,7 @@ pub fn drain_generation_queue(
                     Ok(n)
                 })();
                 clear_cancel_flag(&mut eng);
+            eng.set_stop_tokens(&[]);
                 let gone = tx.is_closed() || cancel.load(std::sync::atomic::Ordering::Acquire);
                 eprintln!(
                     "{}",
@@ -6581,14 +7699,20 @@ pub fn drain_generation_queue(
                 continue;
             }
             eng.set_prompt_hints(item.prompt_hints.clone());
+            eng.set_stop_tokens(&item.stops);
             // Decode slices: once this segment has written a slice, step aside for a waiter that can start soon.
             // The tokens written so far join the prompt and the request rejoins the queue (below).
             let slice_q = if can_park && !item.slice.is_some_and(|c| c.hold) { slice_tokens } else { 0 };
             let ctx = eng.max_model_len as usize;
             // Lanes: step aside as soon as another request can run beside this one.
             let may_join = use_lanes && !item.alone && item.scores.is_none();
+            #[cfg(all(feature = "vulkan", target_os = "macos"))]
+            let glimmer_may_join =
+                glimmer_batch_cap.is_some_and(|cap| !metal_glimmer_needs_c1(&item, cap));
             let mut seg = slice::Segment::start();
             let mut stepped_aside = false;
+            #[cfg(all(feature = "vulkan", target_os = "macos"))]
+            let mut glimmer_stepped_aside = false;
             let first_seg_cached_out = if item.slice.is_none() {
                 item.cached_out.as_deref()
             } else {
@@ -6624,6 +7748,19 @@ pub fn drain_generation_queue(
                             stepped_aside = true;
                         }
                         stepped_aside |= may_join && lanes::single_steps_aside(&item, n, ctx, queue);
+                        if !stepped_aside && glimmer_may_join {
+                            if let Some(cap) = glimmer_batch_cap {
+                                if metal_glimmer_single_steps_aside(
+                                    &item,
+                                    n,
+                                    cap,
+                                    &queue.lock().unwrap(),
+                                ) {
+                                    stepped_aside = true;
+                                    glimmer_stepped_aside = true;
+                                }
+                            }
+                        }
                     }
                     !stepped_aside
                 },
@@ -6631,6 +7768,7 @@ pub fn drain_generation_queue(
             #[cfg(not(all(feature = "vulkan", target_os = "macos")))]
             let _ = (may_join, ctx, from_mem_alone);
             clear_cancel_flag(&mut eng);
+            eng.set_stop_tokens(&[]);
             let gone = tx.is_closed() || cancel.load(std::sync::atomic::Ordering::Acquire);
             seg.cached = res.as_ref().map(|(_, c)| *c).unwrap_or(0);
             // The first segment's report is the request's: later ones find their own reply in the cache.
@@ -6646,6 +7784,15 @@ pub fn drain_generation_queue(
                 if from_mem_alone {
                     item.step_aside(&seg, false);
                     lanes.return_mem_alone(item);
+                    continue;
+                }
+                #[cfg(all(feature = "vulkan", target_os = "macos"))]
+                if glimmer_stepped_aside {
+                    if item.slice.is_none() {
+                        publish_cached_out(item.cached_out.as_deref(), seg.cached);
+                    }
+                    item.step_aside(&seg, false);
+                    queue.lock().unwrap().push_front(item);
                     continue;
                 }
                 if use_lanes {
@@ -6685,14 +7832,486 @@ pub fn drain_generation_queue(
             continue;
         }
 
-        // Multi-slot continuous batching for Vulkan engines (`--slots > 1`, greedy text-only).
+        // Multi-slot continuous batching for native macOS Metal Glimmer (`--slots 2..=4`,
+        // greedy & stochastic sampling + batched DFlash-2 tree speculative decoding).
         let eng_tok = eng.tok.clone();
+        #[cfg(all(feature = "vulkan", target_os = "macos"))]
+        let full_ctx = eng.max_model_len as usize;
+        #[cfg(all(feature = "vulkan", target_os = "macos"))]
+        if let Backend::Vulkan { gpu, graph: ModelGraph::Glimmer(gl), .. } = &mut eng.backend {
+            if gl.num_slots() > 1 {
+                let slot_ctx_cap = gl.slot_ctx_cap();
+                let swa_ring = gl.swa_ring_len();
+                let max_wave_rows = gl.max_prefill_wave_rows();
+                let mut free_slots: Vec<usize> = (0..max_slots).rev().collect();
+                let mut prefilling: Vec<MetalGlimmerPrefillItem> = Vec::with_capacity(max_slots);
+                let mut active: Vec<MetalGlimmerSlot> = Vec::with_capacity(max_slots);
+                let mut interleave = crate::interleave::InterleaveState::new(
+                    crate::interleave::InterleaveConfig::from_env_glimmer(max_slots),
+                );
+                let mut next_order: u64 = 0;
+                let mut spec_cooldown: usize = 0;
+                let mut spec_low_streak: usize = 0;
+                let mut admitted_while_c1_waiting: usize = 0;
+
+                loop {
+                    // 1. Prune cancelled/disconnected clients from both active decoders and
+                    //    in-flight prefills between EVERY chunk/decode step.
+                    let mut live_active = Vec::with_capacity(active.len());
+                    for st in active {
+                        if st.req.tx.is_closed()
+                            || st.req.cancel.load(std::sync::atomic::Ordering::Acquire)
+                        {
+                            let _ = gl.sync_slot_to_bank(
+                                gpu,
+                                st.slot,
+                                &st.kv_tokens,
+                                st.kv_oldest,
+                                false,
+                            );
+                            st.req.log_done(&st.seg);
+                            let _ = gl.reset_seq_slot(st.slot);
+                            free_slots.push(st.slot);
+                        } else {
+                            live_active.push(st);
+                        }
+                    }
+                    active = live_active;
+
+                    for (sl, sync_payload) in prune_cancelled_glimmer_prefills(
+                        &mut prefilling,
+                        &mut free_slots,
+                        swa_ring,
+                        gl.has_draft(),
+                    ) {
+                        if let Some((committed, oldest)) = sync_payload {
+                            let _ = gl.sync_slot_to_bank(gpu, sl, &committed, oldest, false);
+                        }
+                        let _ = gl.reset_seq_slot(sl);
+                    }
+
+                    // If no prefill lanes were waiting through prior decode steps, drop idle
+                    // decode time before admitting new prefills so they never inherit false
+                    // overtake credit on wave 1.
+                    interleave.clear_prefill_wait_if_idle(!prefilling.is_empty());
+
+                    // 2. Admit newly arrived batch-eligible requests into free slots so warm/short
+                    //    turns pack into the very next wave.
+                    let mut newly_admitted: Vec<(usize, QueuedGenReq)> = Vec::new();
+                    {
+                        let mut q = queue.lock().unwrap();
+                        for line in prune_gone_lines(&mut q, unix_ms()) {
+                            eprintln!("{line}");
+                        }
+                        let max_wait = queue_max_wait();
+                        while !free_slots.is_empty() && !q.is_empty() {
+                            let Some(req) = pop_metal_glimmer_admit(
+                                &mut q,
+                                slot_ctx_cap,
+                                max_slots,
+                                &mut admitted_while_c1_waiting,
+                                max_wait,
+                            ) else {
+                                break;
+                            };
+                            if req.ids.is_empty() || req.max_new == 0 {
+                                set_gen_error(
+                                    &req.error_out,
+                                    &format!(
+                                        "prompt length {} / max_new {} cannot be admitted to a batched slot",
+                                        req.ids.len(),
+                                        req.max_new,
+                                    ),
+                                );
+                                continue;
+                            }
+                            let sl = free_slots.pop().unwrap();
+                            newly_admitted.push((sl, req));
+                        }
+                    }
+                    for (sl, req) in newly_admitted {
+                        let t_admit = std::time::Instant::now();
+                        if let Err(e) = gl.reset_seq_slot(sl) {
+                            let msg = format!("{e:#}");
+                            eprintln!("glimmer reset_seq_slot({sl}) failed: {msg}");
+                            set_gen_error(&req.error_out, &msg);
+                            free_slots.push(sl);
+                            continue;
+                        }
+                        match gl.begin_prefill_slot(gpu, sl, &req.ids) {
+                            Ok(state) => {
+                                if req.slice.is_none() {
+                                    publish_batched_prefix(eng_tok.as_ref(), &req, state.cached_hit);
+                                }
+                                let seg = slice::Segment {
+                                    toks: Vec::new(),
+                                    cached: state.cached_hit,
+                                    started: t_admit,
+                                    first_ms: None,
+                                };
+                                let sample = req
+                                    .sample
+                                    .as_ref()
+                                    .map(|(c, s)| (c.clone(), model::sample::Rng::new(*s)));
+                                next_order += 1;
+                                prefilling.push(MetalGlimmerPrefillItem {
+                                    slot: sl,
+                                    order: next_order,
+                                    overtaken_ms: 0.0,
+                                    req,
+                                    seg,
+                                    sample,
+                                    state,
+                                });
+                            }
+                            Err(e) => {
+                                let msg = format!("{e:#}");
+                                eprintln!("glimmer begin_prefill_slot({sl}) failed: {msg}");
+                                exit_if_device_lost(&e);
+                                set_gen_error(&req.error_out, &msg);
+                                let _ = gl.reset_seq_slot(sl);
+                                free_slots.push(sl);
+                            }
+                        }
+                    }
+
+                    if active.is_empty() && prefilling.is_empty() {
+                        break;
+                    }
+
+                    // 3. Decide next work unit via shared Splash-style debt/gap policy.
+                    interleave.clear_debt_if_no_decoders(!active.is_empty());
+                    let Some(work) =
+                        interleave.next_work(!prefilling.is_empty(), !active.is_empty())
+                    else {
+                        break;
+                    };
+
+                    if work == crate::interleave::WorkKind::Prefill {
+                        let contended = !active.is_empty();
+                        let chunk_rows = interleave.prefill_chunk_rows(max_wave_rows, contended);
+                        order_glimmer_prefills(&mut prefilling, &interleave, chunk_rows);
+                        let leader_view = prefilling[0].lane_view();
+                        let leader_is_overdue_long = interleave.is_overdue(leader_view, chunk_rows)
+                            && leader_view.remaining_rows > chunk_rows
+                            && prefilling[1..]
+                                .iter()
+                                .any(|p| p.remaining_rows() < leader_view.remaining_rows);
+                        let offsets_before: Vec<usize> =
+                            prefilling.iter().map(|p| p.state.offset).collect();
+
+                        let t_wave = std::time::Instant::now();
+                        let wave_res = {
+                            let mut pend: Vec<(
+                                &mut model::glimmer::GlimmerPrefillSlot,
+                                &[u32],
+                                Option<(&model::sample::SampleCfg, &mut model::sample::Rng)>,
+                            )> = prefilling
+                                .iter_mut()
+                                .map(|pf| {
+                                    (
+                                        &mut pf.state,
+                                        pf.req.ids.as_slice(),
+                                        pf.sample.as_mut().map(|(c, rng)| (&*c, rng)),
+                                    )
+                                })
+                                .collect();
+                            gl.advance_prefill_wave(gpu, &mut pend, chunk_rows)
+                        };
+                        let wave_ms = t_wave.elapsed().as_secs_f64() * 1e3;
+
+                        match wave_res {
+                            Ok(wave) => {
+                                interleave.record_prefill(wave.rows_processed, wave_ms, contended);
+                                let served_rows: Vec<usize> = prefilling
+                                    .iter()
+                                    .zip(&offsets_before)
+                                    .map(|(p, &prev)| p.state.offset.saturating_sub(prev))
+                                    .collect();
+                                let mut views: Vec<_> = prefilling
+                                    .iter()
+                                    .map(MetalGlimmerPrefillItem::lane_view)
+                                    .collect();
+                                interleave.account_overtake(
+                                    &mut views,
+                                    &served_rows,
+                                    wave_ms,
+                                    chunk_rows,
+                                    leader_is_overdue_long,
+                                );
+                                for (pf, v) in prefilling.iter_mut().zip(views) {
+                                    pf.overtaken_ms = v.overtaken_ms;
+                                }
+
+                                if !wave.finished.is_empty() {
+                                    let mut fin_tok: Vec<Option<u32>> =
+                                        vec![None; prefilling.len()];
+                                    for (idx, tok0) in wave.finished {
+                                        fin_tok[idx] = Some(tok0);
+                                    }
+                                    let mut still_prefilling = Vec::with_capacity(prefilling.len());
+                                    for (pf, tok0_opt) in
+                                        std::mem::take(&mut prefilling).into_iter().zip(fin_tok)
+                                    {
+                                        let Some(tok0) = tok0_opt else {
+                                            still_prefilling.push(pf);
+                                            continue;
+                                        };
+                                        let MetalGlimmerPrefillItem {
+                                            slot: sl,
+                                            req,
+                                            mut seg,
+                                            sample,
+                                            state,
+                                            ..
+                                        } = pf;
+                                        // `advance_prefill_wave` already captured `prompt_anchor`
+                                        // and synced prompt KV into `bank_cache`.
+                                        if req.stops.contains(&tok0) {
+                                            req.log_done(&seg);
+                                            let _ = gl.reset_seq_slot(sl);
+                                            free_slots.push(sl);
+                                        } else if req.tx.send(tok0).is_err() {
+                                            req.cancel.store(
+                                                true,
+                                                std::sync::atomic::Ordering::Release,
+                                            );
+                                            req.log_done(&seg);
+                                            let _ = gl.reset_seq_slot(sl);
+                                            free_slots.push(sl);
+                                        } else {
+                                            seg.wrote(tok0);
+                                            if req.max_new <= 1 {
+                                                req.log_done(&seg);
+                                                let _ = gl.reset_seq_slot(sl);
+                                                free_slots.push(sl);
+                                            } else {
+                                                let pos = req.ids.len();
+                                                active.push(MetalGlimmerSlot::new_after_prefill(
+                                                    sl,
+                                                    tok0,
+                                                    pos,
+                                                    state.oldest,
+                                                    sample,
+                                                    req,
+                                                    seg,
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    prefilling = still_prefilling;
+                                }
+                            }
+                            Err(e) => {
+                                let msg = format!("{e:#}");
+                                eprintln!("glimmer advance_prefill_wave failed: {msg}");
+                                exit_if_device_lost(&e);
+                                for pf in prefilling.drain(..) {
+                                    set_gen_error(&pf.req.error_out, &msg);
+                                    let _ = gl.reset_seq_slot(pf.slot);
+                                    free_slots.push(pf.slot);
+                                }
+                                for st in active.drain(..) {
+                                    set_gen_error(&st.req.error_out, &msg);
+                                    let _ = gl.reset_seq_slot(st.slot);
+                                    free_slots.push(st.slot);
+                                }
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+
+                    // Decode step across all active slots.
+                    let b_slots: Vec<usize> = active.iter().map(|s| s.slot).collect();
+                    let b_toks: Vec<u32> = active.iter().map(|s| s.cur_tok).collect();
+                    let b_pos: Vec<usize> = active.iter().map(|s| s.pos).collect();
+
+                    if spec_cooldown == 0
+                        && gl.can_batched_spec_with_samples(&b_slots, &b_pos, active.len())
+                    {
+                        let tree_size = gl.batch_spec_tree_size(b_slots.len());
+                        let t_dec = std::time::Instant::now();
+                        let spec_res = {
+                            let mut b_samp: Vec<
+                                Option<(&model::sample::SampleCfg, &mut model::sample::Rng)>,
+                            > = active
+                                .iter_mut()
+                                .map(|s| s.sample.as_mut().map(|(c, rng)| (&*c, rng)))
+                                .collect();
+                            gl.step_batched_spec_slots_with_samples(
+                                gpu,
+                                &b_slots,
+                                &b_toks,
+                                &b_pos,
+                                &mut b_samp,
+                            )
+                        };
+                        let dec_ms = t_dec.elapsed().as_secs_f64() * 1e3;
+                        let multi_preds = match spec_res {
+                            Ok(p) => p,
+                            Err(e) => {
+                                let msg = format!("{e:#}");
+                                eprintln!(
+                                    "glimmer step_batched_spec_slots_with_samples failed: {msg}"
+                                );
+                                exit_if_device_lost(&e);
+                                for st in &active {
+                                    set_gen_error(&st.req.error_out, &msg);
+                                    let _ = gl.reset_seq_slot(st.slot);
+                                }
+                                for pf in &prefilling {
+                                    set_gen_error(&pf.req.error_out, &msg);
+                                    let _ = gl.reset_seq_slot(pf.slot);
+                                }
+                                break;
+                            }
+                        };
+                        interleave.record_decode(dec_ms);
+                        let tot_prod: usize = multi_preds.iter().map(|v| v.len()).sum();
+                        if tot_prod * 20 < multi_preds.len() * 23 {
+                            spec_low_streak += 1;
+                            if spec_low_streak >= 6 {
+                                spec_cooldown = 4;
+                                spec_low_streak = 0;
+                            }
+                        } else {
+                            spec_low_streak = 0;
+                        }
+                        let mut next_active = Vec::with_capacity(active.len());
+                        let mut handoffs: Vec<QueuedGenReq> = Vec::new();
+                        for (mut st, toks) in active.into_iter().zip(multi_preds) {
+                            let outcome =
+                                st.record_spec_step(toks, tree_size, swa_ring, slot_ctx_cap, full_ctx);
+                            match outcome {
+                                GlimmerSlotStep::Continue => next_active.push(st),
+                                GlimmerSlotStep::Done => {
+                                    let _ = gl.sync_slot_to_bank(
+                                        gpu,
+                                        st.slot,
+                                        &st.kv_tokens,
+                                        st.kv_oldest,
+                                        false,
+                                    );
+                                    st.req.log_done(&st.seg);
+                                    let _ = gl.reset_seq_slot(st.slot);
+                                    free_slots.push(st.slot);
+                                }
+                                GlimmerSlotStep::Handoff => {
+                                    let _ = gl.sync_slot_to_bank(
+                                        gpu,
+                                        st.slot,
+                                        &st.kv_tokens,
+                                        st.kv_oldest,
+                                        false,
+                                    );
+                                    let sl = st.slot;
+                                    handoffs.push(st.into_handoff());
+                                    let _ = gl.reset_seq_slot(sl);
+                                    free_slots.push(sl);
+                                }
+                            }
+                        }
+                        if !handoffs.is_empty() {
+                            let mut q = queue.lock().unwrap();
+                            for req in handoffs.into_iter().rev() {
+                                q.push_front(req);
+                            }
+                        }
+                        active = next_active;
+                        continue;
+                    }
+
+                    spec_cooldown = spec_cooldown.saturating_sub(1);
+                    let t_dec = std::time::Instant::now();
+                    let plain_res = {
+                        let mut b_samp: Vec<
+                            Option<(&model::sample::SampleCfg, &mut model::sample::Rng)>,
+                        > = active
+                            .iter_mut()
+                            .map(|s| s.sample.as_mut().map(|(c, rng)| (&*c, rng)))
+                            .collect();
+                        gl.step_batched_slots(gpu, &b_slots, &b_toks, &b_pos, &mut b_samp)
+                    };
+                    let dec_ms = t_dec.elapsed().as_secs_f64() * 1e3;
+                    let preds = match plain_res {
+                        Ok(p) => p,
+                        Err(e) => {
+                            let msg = format!("{e:#}");
+                            eprintln!("glimmer step_batched_slots failed: {msg}");
+                            exit_if_device_lost(&e);
+                            for st in &active {
+                                set_gen_error(&st.req.error_out, &msg);
+                                let _ = gl.reset_seq_slot(st.slot);
+                            }
+                            for pf in &prefilling {
+                                set_gen_error(&pf.req.error_out, &msg);
+                                let _ = gl.reset_seq_slot(pf.slot);
+                            }
+                            break;
+                        }
+                    };
+                    interleave.record_decode(dec_ms);
+                    let mut next_active = Vec::with_capacity(active.len());
+                    let mut handoffs: Vec<QueuedGenReq> = Vec::new();
+                    for (mut st, tok) in active.into_iter().zip(preds) {
+                        match st.record_plain_step(tok, swa_ring, slot_ctx_cap, full_ctx) {
+                            GlimmerSlotStep::Continue => next_active.push(st),
+                            GlimmerSlotStep::Done => {
+                                let _ = gl.sync_slot_to_bank(
+                                    gpu,
+                                    st.slot,
+                                    &st.kv_tokens,
+                                    st.kv_oldest,
+                                    false,
+                                );
+                                st.req.log_done(&st.seg);
+                                let _ = gl.reset_seq_slot(st.slot);
+                                free_slots.push(st.slot);
+                            }
+                            GlimmerSlotStep::Handoff => {
+                                let _ = gl.sync_slot_to_bank(
+                                    gpu,
+                                    st.slot,
+                                    &st.kv_tokens,
+                                    st.kv_oldest,
+                                    false,
+                                );
+                                let sl = st.slot;
+                                handoffs.push(st.into_handoff());
+                                let _ = gl.reset_seq_slot(sl);
+                                free_slots.push(sl);
+                            }
+                        }
+                    }
+                    if !handoffs.is_empty() {
+                        let mut q = queue.lock().unwrap();
+                        for req in handoffs.into_iter().rev() {
+                            q.push_front(req);
+                        }
+                    }
+                    active = next_active;
+                }
+                glimmer_c1_due = queue
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|r| metal_glimmer_needs_c1(r, slot_ctx_cap));
+                continue;
+            }
+        }
+
+        // Multi-slot continuous batching for Vulkan engines (`--slots > 1`, greedy text-only).
         #[cfg(feature = "vulkan")]
         if let Backend::Vulkan { gpu, graph: ModelGraph::Inkling(ig, _), .. } = &mut eng.backend {
             let ctx_cap = ig.ctx;
             drive_batched_slots(ctx_cap, max_slots, queue, &eng_tok, &mut |c| match c {
+                BatchedSlotCall::Hint(ids, cands) => {
+                    Ok(ig.batched_slot_hint(ids, cands).map(|s| vec![s as u32]).unwrap_or_default())
+                }
                 BatchedSlotCall::Reset(s) => ig.reset_seq_slot(gpu, s).map(|_| Vec::new()),
                 BatchedSlotCall::Prefill(pairs) => ig.prefill_ragged_slots(gpu, pairs).map(|(v, _)| v),
+                BatchedSlotCall::LastHits => Ok(ig.last_batch_prefix_hits().into_iter().map(|h| h as u32).collect()),
                 BatchedSlotCall::Step(slots, toks, pos) => {
                     let active: Vec<(usize, u32, u32)> = slots
                         .iter()
@@ -6710,8 +8329,12 @@ pub fn drain_generation_queue(
             if q4.n_conc_slots() > 1 {
                 let ctx_cap = q4.ctx_cap();
                 drive_batched_slots(ctx_cap, max_slots, queue, &eng_tok, &mut |c| match c {
+                    BatchedSlotCall::Hint(ids, cands) => {
+                        Ok(q4.batched_slot_hint(ids, cands).map(|s| vec![s as u32]).unwrap_or_default())
+                    }
                     BatchedSlotCall::Reset(s) => q4.reset_seq_slot(gpu, s).map(|_| Vec::new()),
                     BatchedSlotCall::Prefill(pairs) => q4.prefill_ragged_slots(gpu, pairs),
+                    BatchedSlotCall::LastHits => Ok(q4.last_batch_prefix_hits().iter().map(|&h| h as u32).collect()),
                     BatchedSlotCall::Step(slots, toks, pos) => q4.step_decode_slots(gpu, slots, toks, pos),
                 });
                 continue;
@@ -6722,8 +8345,12 @@ pub fn drain_generation_queue(
             if q35.n_conc_slots() > 1 {
                 let ctx_cap = q35.ctx_cap();
                 drive_batched_slots(ctx_cap, max_slots, queue, &eng_tok, &mut |c| match c {
+                    BatchedSlotCall::Hint(ids, cands) => {
+                        Ok(q35.batched_slot_hint(ids, cands).map(|s| vec![s as u32]).unwrap_or_default())
+                    }
                     BatchedSlotCall::Reset(s) => q35.reset_seq_slot(gpu, s).map(|_| Vec::new()),
                     BatchedSlotCall::Prefill(pairs) => q35.prefill_ragged_slots(gpu, pairs),
+                    BatchedSlotCall::LastHits => Ok(q35.last_batch_prefix_hits().iter().map(|&h| h as u32).collect()),
                     BatchedSlotCall::Step(slots, toks, pos) => q35.step_decode_slots(gpu, slots, toks, pos),
                 });
                 continue;
@@ -6743,7 +8370,7 @@ pub fn drain_generation_queue(
                 sample: Option<(cuda::CudaSampleCfg, u64)>,
                 stops: Vec<u32>,
                 error_out: Option<Arc<Mutex<Option<String>>>>,
-                tx: tokio::sync::mpsc::UnboundedSender<u32>,
+                tx: status::JobSender,
             }
             let slot_ctx_cap = runner.slot_ctx_cap();
             let mut free_slots: Vec<usize> = (0..max_slots).rev().collect();
@@ -6752,11 +8379,10 @@ pub fn drain_generation_queue(
             let mut spec_low_streak: usize = 0;
 
             loop {
-                let mut to_admit: Vec<(usize, QueuedGenReq)> = Vec::new();
+                let mut wave = Vec::new();
                 {
                     let mut q = queue.lock().unwrap();
-                    let mut wave: Vec<QueuedGenReq> = Vec::new();
-                    while !free_slots.is_empty() && wave.len() < free_slots.len() && !q.is_empty() {
+                    while wave.len() < free_slots.len() && !q.is_empty() {
                         // A multimodal request needs the c=1 image path, so leave it (and everything behind it)
                         // queued; a person's chat goes before batch requests that arrived first.
                         let Some(req) = pop_admit(&mut q, |r| r.mm.is_some()) else { break; };
@@ -6777,77 +8403,8 @@ pub fn drain_generation_queue(
                         }
                         wave.push(req);
                     }
-                    if !wave.is_empty() {
-                        // Reserve matching free slots across the whole wave before assigning misses:
-                        // restorable prefixes first (longest, then queue order, retrying remaining
-                        // candidates), then the engine's miss victim (empty snapshot before LRU).
-                        let slots = {
-                            let ids: Vec<&[u32]> = wave.iter().map(|r| r.ids.as_slice()).collect();
-                            plan_batched_slots(
-                                &mut free_slots,
-                                wave.len(),
-                                |i, cands| runner.batched_slot_hint(ids[i], cands),
-                                |cands| runner.batched_slot_victim(cands),
-                            )
-                        };
-                        for (sl, req) in slots.into_iter().zip(wave) {
-                            to_admit.push((sl, req));
-                        }
-                    }
                 }
-
-                // Idle lone sample request on a multi-slot Glimmer engine: one real single-stream
-                // restore + linear prefill (saving a prompt checkpoint even on a cold turn), then
-                // hand the prompt state to a paged slot so peers can join the reply mid-stream.
-                if to_admit.len() == 1 && active.is_empty() && runner.supports_linear_handoff() {
-                    let (sl, req) = to_admit.pop().unwrap();
-                    let cs = req.sample.as_ref().map(|(c, seed)| {
-                        (
-                            cuda::CudaSampleCfg {
-                                temp: c.temp,
-                                top_k: c.top_k as usize,
-                                top_p: c.top_p,
-                                min_p: c.min_p,
-                            },
-                            *seed,
-                        )
-                    });
-                    let res = runner
-                        .reset_seq_slot(sl)
-                        .and_then(|_| runner.glimmer_prefill_linear_handoff(sl, &req.ids, cs));
-                    match res {
-                        Ok(row) => {
-                            publish_cached_out(req.cached_out.as_deref(), row.restored_tokens);
-                            publish_prefix_report(eng_tok.as_ref(), row.prefix_report, &req.prefix_report_out);
-                            let tok0 = row.first_token;
-                            if req.stops.contains(&tok0) || req.tx.send(tok0).is_err() || req.max_new <= 1 {
-                                let _ = runner.reset_seq_slot(sl);
-                                free_slots.push(sl);
-                            } else {
-                                let next_cs = cs.map(|(cfg, s)| (cfg, s.wrapping_add(BATCH_SEED_STEP)));
-                                active.push(CudaSlotState {
-                                    slot: sl,
-                                    cur_tok: tok0,
-                                    pos: req.ids.len(),
-                                    emitted: 1,
-                                    max_new: req.max_new,
-                                    sample: next_cs,
-                                    stops: req.stops,
-                                    error_out: req.error_out,
-                                    tx: req.tx,
-                                });
-                            }
-                        }
-                        Err(e) => {
-                            let msg = format!("{e:#}");
-                            eprintln!("cuda linear handoff failed: {msg}");
-                            set_gen_error(&req.error_out, &msg);
-                            let _ = runner.reset_seq_slot(sl);
-                            free_slots.push(sl);
-                        }
-                    }
-                    continue;
-                }
+                let to_admit = assign_batched_slots(&mut free_slots, wave, |ids, free| runner.batched_slot_hint(ids, free));
 
                 if !to_admit.is_empty() {
                     let mut ok = true;
@@ -6856,6 +8413,7 @@ pub fn drain_generation_queue(
                             let msg = format!("{e:#}");
                             eprintln!("cuda reset_seq_slot({sl}) failed: {msg}");
                             for (_, req) in &to_admit {
+                                publish_batched_prefix(eng_tok.as_ref(), req, 0);
                                 set_gen_error(&req.error_out, &msg);
                             }
                             ok = false;
@@ -6876,6 +8434,7 @@ pub fn drain_generation_queue(
                                             top_k: c.top_k as usize,
                                             top_p: c.top_p,
                                             min_p: c.min_p,
+                                            presence_penalty: c.presence_penalty,
                                         },
                                         *seed,
                                     )
@@ -6888,33 +8447,28 @@ pub fn drain_generation_queue(
                                 .zip(&admit_samples)
                                 .map(|((sl, r), cs)| (*sl, r.ids.as_slice(), *cs))
                                 .collect();
-                            runner.prefill_ragged_slots_detailed(&req_views)
+                            runner.prefill_ragged_slots(&req_views)
                         };
                         match prefill_res {
-                            Ok(rows) => {
-                                if rows.len() != to_admit.len() {
+                            Ok(first_toks) => {
+                                if first_toks.len() != to_admit.len() {
                                     let msg = format!(
                                         "cuda prefill_ragged_slots returned {} token(s) for {} request(s)",
-                                        rows.len(),
+                                        first_toks.len(),
                                         to_admit.len()
                                     );
                                     for (sl, req) in &to_admit {
+                                        publish_batched_prefix(eng_tok.as_ref(), req, 0);
                                         set_gen_error(&req.error_out, &msg);
                                         free_slots.push(*sl);
                                     }
                                 } else {
-                                    for (((sl, req), row), cs) in
-                                        to_admit.into_iter().zip(rows).zip(admit_samples)
+                                    let hits = runner.last_batch_prefix_hits().to_vec();
+                                    for (idx, (((sl, req), tok0), cs)) in
+                                        to_admit.into_iter().zip(first_toks).zip(admit_samples).enumerate()
                                     {
-                                        // Publish this row's actual restored length and attributed
-                                        // report before token 0 (even when it ends the reply).
-                                        publish_cached_out(req.cached_out.as_deref(), row.restored_tokens);
-                                        publish_prefix_report(
-                                            eng_tok.as_ref(),
-                                            row.prefix_report,
-                                            &req.prefix_report_out,
-                                        );
-                                        let tok0 = row.first_token;
+                                        let hit = hits.get(idx).copied().unwrap_or(0);
+                                        publish_batched_prefix(eng_tok.as_ref(), &req, hit);
                                         if req.stops.contains(&tok0) || req.tx.send(tok0).is_err() || req.max_new <= 1 {
                                             let _ = runner.reset_seq_slot(sl);
                                             free_slots.push(sl);
@@ -6941,6 +8495,7 @@ pub fn drain_generation_queue(
                                 let msg = format!("{e:#}");
                                 eprintln!("cuda prefill_ragged_slots failed: {msg}");
                                 for (_, req) in &to_admit {
+                                    publish_batched_prefix(eng_tok.as_ref(), req, 0);
                                     set_gen_error(&req.error_out, &msg);
                                 }
                                 for (sl, _) in &to_admit {
@@ -6997,7 +8552,7 @@ pub fn drain_generation_queue(
                     }
                     let batch_n = active.len();
                     let mut next_active = Vec::with_capacity(batch_n);
-                    let mut deferred_finals: Vec<(tokio::sync::mpsc::UnboundedSender<u32>, Option<u32>, usize)> = Vec::new();
+                    let mut deferred_finals: Vec<(status::JobSender, Option<u32>, usize)> = Vec::new();
                     for (mut st, toks) in active.into_iter().zip(multi_preds) {
                         let mut valid_toks = Vec::with_capacity(toks.len());
                         let mut done = false;
@@ -7129,6 +8684,7 @@ mod queue_order_tests {
 
     fn req(agent: &str, n: usize) -> (QueuedGenReq, tokio::sync::mpsc::UnboundedReceiver<u32>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let tx = crate::status::JobSender::untracked(tx);
         let r = QueuedGenReq {
             ids: vec![1; n],
             mm: None,
@@ -7167,7 +8723,7 @@ mod queue_order_tests {
             first_ms: Some(20),
         };
         let (mut r, _rx) = req("a", 5);
-        (r.max_new, r.sample) = (10, Some((model::sample::SampleCfg { temp: 1.0, top_k: 0, top_p: 1.0, min_p: 0.0 }, 7)));
+        (r.max_new, r.sample) = (10, Some((model::sample::SampleCfg { temp: 1.0, top_k: 0, top_p: 1.0, min_p: 0.0, presence_penalty: 0.0 }, 7)));
         r.step_aside(&seg(&[8, 9], 3, 0), false);
         r.step_aside(&seg(&[4], 7, 500), true);
         assert_eq!((&r.ids[..], r.max_new, r.sample.as_ref().unwrap().1), (&[1, 1, 1, 1, 1, 8, 9, 4][..], 7, 9));
@@ -7747,5 +9303,529 @@ mod queue_order_tests {
         let (mut q, _rxs) = queue(&[("eval", true, false), ("img", false, true), ("chat", false, false)]);
         assert_eq!(pop_admit(&mut q, |r| r.mm.is_some()).map(|r| r.agent).as_deref(), Some("eval"));
         assert!(pop_admit(&mut q, |r| r.mm.is_some()).is_none());
+    }
+
+    #[cfg(feature = "vulkan")]
+    #[test]
+    fn macos_multislot_routing_and_qwen4_auto_banks() {
+        use super::{qwen4_auto_banks_enabled, use_qwen35_metal_dense};
+        // Single-slot always enables auto_banks; multislot (`n_conc_slots > 0`) disables them.
+        assert!(qwen4_auto_banks_enabled(1, 0));
+        assert!(!qwen4_auto_banks_enabled(4, 4));
+        assert!(!qwen4_auto_banks_enabled(6, 6));
+        // On macOS, lanes mode (`slots > 1, n_conc_slots == 0`) still enables auto_banks.
+        assert_eq!(qwen4_auto_banks_enabled(4, 0), cfg!(target_os = "macos"));
+        // Dense qwen35 stays on Qwen35MetalEngine only for non-NVFP4 slots <= 1 on macOS.
+        assert_eq!(use_qwen35_metal_dense("qwen35", 1, false), cfg!(target_os = "macos"));
+        assert!(!use_qwen35_metal_dense("qwen35", 1, true));
+        assert!(!use_qwen35_metal_dense("qwen35", 2, false));
+        assert!(!use_qwen35_metal_dense("qwen35moe", 1, false));
+    }
+
+    #[test]
+    fn assign_batched_slots_leaves_busy_slots_alone_and_preserves_miss_order() {
+        let (stale, _rx0) = req("stale", 50);
+        let (miss, _rx1) = req("miss", 60);
+        let (hit, _rx2) = req("hit", 70);
+        let mut free = vec![4, 3, 2, 0];
+        let rows = super::assign_batched_slots(&mut free, vec![stale, miss, hit], |ids, available| {
+            assert!(!available.contains(&1));
+            match ids.len() {
+                50 => Some(1), // busy
+                60 => None,
+                _ => Some(0),
+            }
+        });
+        assert_eq!(rows.iter().map(|(s, _)| *s).collect::<Vec<_>>(), [2, 3, 0]);
+        assert_eq!(free, [4]);
+    }
+
+    #[test]
+    fn drive_batched_slots_reserves_hits_before_assigning_misses() {
+        use super::{BatchedSlotCall, drive_batched_slots};
+        use std::sync::Mutex;
+
+        // The cold request would normally pop slot 0. Both extensions prefer 0
+        // and can use a shorter prefix in slot 1 if 0 was already reserved.
+        let (mut cold, mut rx0) = req("cold", 50);
+        let (mut first, mut rx1) = req("first", 60);
+        let (mut second, mut rx2) = req("second", 61);
+        for r in [&mut cold, &mut first, &mut second] {
+            r.max_new = 1;
+        }
+        let q = Mutex::new(std::collections::VecDeque::from([cold, first, second]));
+        let tok = Arc::new(qwen35_protocol_special_false_tokenizer());
+        drive_batched_slots(256, 3, &q, &tok, &mut |call| match call {
+            BatchedSlotCall::Hint(ids, free) if ids.len() >= 60 => {
+                Ok((0..2).find(|s| free.contains(s)).map(|s| s as u32).into_iter().collect())
+            }
+            BatchedSlotCall::Hint(..) | BatchedSlotCall::Reset(_) => Ok(Vec::new()),
+            BatchedSlotCall::Prefill(rows) => {
+                let slots: Vec<_> = rows.iter().map(|(slot, _)| *slot).collect();
+                assert_eq!(slots, [2, 0, 1]);
+                Ok(vec![11, 22, 33])
+            }
+            BatchedSlotCall::LastHits => Ok(vec![0, 42, 30]),
+            BatchedSlotCall::Step(..) => unreachable!(),
+        });
+        assert_eq!(rx0.try_recv().unwrap(), 11);
+        assert_eq!(rx1.try_recv().unwrap(), 22);
+        assert_eq!(rx2.try_recv().unwrap(), 33);
+    }
+
+    #[test]
+    fn drive_batched_slots_publishes_per_slot_prefix_hits() {
+        use std::sync::Mutex;
+        use super::{drive_batched_slots, BatchedSlotCall};
+        let tok = Arc::new(qwen35_protocol_special_false_tokenizer());
+        let make_tracked = |agent: &str, len: usize| {
+            let (mut r, rx) = req(agent, len);
+            let cached = Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX));
+            let rep = Arc::new(Mutex::new(None));
+            let err = Arc::new(Mutex::new(None));
+            r.cached_out = Some(cached.clone());
+            r.prefix_report_out = Some(rep.clone());
+            r.error_out = Some(err.clone());
+            r.max_new = 1;
+            (r, rx, cached, rep, err)
+        };
+
+        // 1. Two concurrent requests in one ragged batch: slot A misses (0), slot B hits 42/60.
+        let (r0, mut rx0, c0, rep0, err0) = make_tracked("cold", 50);
+        let (r1, mut rx1, c1, rep1, err1) = make_tracked("warm", 60);
+        let q = Mutex::new(std::collections::VecDeque::from([r0, r1]));
+        let mut last_hits: Vec<u32> = Vec::new();
+        drive_batched_slots(256, 2, &q, &tok, &mut |call| match call {
+            BatchedSlotCall::Hint(_, _) => Ok(Vec::new()),
+            BatchedSlotCall::Reset(_) => Ok(Vec::new()),
+            BatchedSlotCall::Prefill(pairs) => {
+                assert_eq!(pairs.len(), 2);
+                last_hits = vec![0, 42];
+                Ok(vec![11, 22])
+            }
+            BatchedSlotCall::LastHits => Ok(last_hits.clone()),
+            BatchedSlotCall::Step(_, _, _) => unreachable!("max_new == 1 finishes after prefill"),
+        });
+        assert_eq!(rx0.try_recv().unwrap(), 11);
+        assert_eq!(rx1.try_recv().unwrap(), 22);
+        assert_eq!(c0.load(std::sync::atomic::Ordering::Acquire), 0);
+        assert_eq!(c1.load(std::sync::atomic::Ordering::Acquire), 42);
+        let p0 = rep0.lock().unwrap().clone().unwrap();
+        let p1 = rep1.lock().unwrap().clone().unwrap();
+        assert_eq!((p0.prompt_tokens, p0.restored_tokens, p0.reason), (50, 0, prefix_cache::MissReason::Disabled));
+        assert_eq!((p1.prompt_tokens, p1.restored_tokens, p1.reason), (60, 42, prefix_cache::MissReason::PrefixHit));
+        assert!(err0.lock().unwrap().is_none() && err1.lock().unwrap().is_none());
+
+        // 2. Hit >= prompt_tokens clamps to prompt_tokens and reports ExactHit.
+        let (r2, mut rx2, c2, rep2, _) = make_tracked("exact", 30);
+        let q2 = Mutex::new(std::collections::VecDeque::from([r2]));
+        drive_batched_slots(256, 2, &q2, &tok, &mut |call| match call {
+            BatchedSlotCall::Prefill(_) => Ok(vec![33]),
+            BatchedSlotCall::LastHits => Ok(vec![99]),
+            _ => Ok(Vec::new()),
+        });
+        assert_eq!(rx2.try_recv().unwrap(), 33);
+        assert_eq!(c2.load(std::sync::atomic::Ordering::Acquire), 30);
+        let p2 = rep2.lock().unwrap().clone().unwrap();
+        assert_eq!((p2.restored_tokens, p2.reason), (30, prefix_cache::MissReason::ExactHit));
+
+        // 3. Prefill failure publishes disabled/0 alongside error_out.
+        let (r3, _rx3, c3, rep3, err3) = make_tracked("fail", 40);
+        let q3 = Mutex::new(std::collections::VecDeque::from([r3]));
+        drive_batched_slots(256, 2, &q3, &tok, &mut |call| match call {
+            BatchedSlotCall::Prefill(_) => anyhow::bail!("boom"),
+            _ => Ok(Vec::new()),
+        });
+        assert_eq!(c3.load(std::sync::atomic::Ordering::Acquire), 0);
+        assert_eq!(rep3.lock().unwrap().as_ref().unwrap().reason, prefix_cache::MissReason::Disabled);
+        assert!(err3.lock().unwrap().as_deref().unwrap().contains("boom"));
+    }
+
+    #[test]
+    fn metal_glimmer_admits_large_max_tokens_and_skips_head_of_line_over_cap() {
+        use super::{
+            metal_glimmer_needs_c1, metal_glimmer_take_c1, pop_metal_glimmer_admit, pop_metal_glimmer_c1,
+        };
+        const SLOT_CAP: usize = 65_536;
+
+        // Typical pi / coding-agent request: small prompt + max_tokens == slot_ctx_cap (prompt + max_new > cap).
+        let (mut r1, _rx1) = req("pi-1", 1_024);
+        r1.max_new = 65_536;
+        let (mut r2, _rx2) = req("pi-2", 2_048);
+        r2.max_new = 65_536;
+        let (mut r3, _rx3) = req("pi-3", 512);
+        r3.max_new = 65_536;
+        assert!(!metal_glimmer_needs_c1(&r1, SLOT_CAP));
+        assert!(!metal_glimmer_needs_c1(&r2, SLOT_CAP));
+        assert!(!metal_glimmer_needs_c1(&r3, SLOT_CAP));
+
+        // Truly c=1-only requests: prompt >= slot_ctx_cap, presence penalty, scores, prediction, mm, alone.
+        let (mut over_prompt, _rx_over) = req("over-prompt", SLOT_CAP);
+        over_prompt.max_new = 256;
+        assert!(metal_glimmer_needs_c1(&over_prompt, SLOT_CAP));
+
+        let (mut with_pp, _rx_pp) = req("presence", 128);
+        with_pp.sample = Some((
+            model::sample::SampleCfg { temp: 0.7, top_k: 0, top_p: 1.0, min_p: 0.0, presence_penalty: 0.5 },
+            42,
+        ));
+        assert!(metal_glimmer_needs_c1(&with_pp, SLOT_CAP));
+
+        let (mut with_scores, _rx_sc) = req("scores", 128);
+        with_scores.scores = Some(crate::logprobs::Capture::new(1));
+        assert!(metal_glimmer_needs_c1(&with_scores, SLOT_CAP));
+
+        let (mut with_pred, _rx_pr) = req("pred", 128);
+        with_pred.prediction_tokens = Some(vec![1, 2, 3]);
+        assert!(metal_glimmer_needs_c1(&with_pred, SLOT_CAP));
+
+        // 3 concurrent large-max_tokens requests enter multi-slot batching immediately.
+        let mut q = std::collections::VecDeque::from([r1, r2, r3]);
+        assert!(!metal_glimmer_take_c1(&q, SLOT_CAP, false, None));
+        let mut admitted_while_c1 = 0usize;
+        let picked: Vec<String> = std::iter::from_fn(|| {
+            pop_metal_glimmer_admit(&mut q, SLOT_CAP, 4, &mut admitted_while_c1, None)
+        })
+        .map(|r| r.agent)
+        .collect();
+        assert_eq!(picked, ["pi-1", "pi-2", "pi-3"]);
+        assert_eq!(admitted_while_c1, 0);
+
+        // Over-cap prompt at the queue head must NOT block eligible peers behind it,
+        // interactive peers still jump ahead of batch peers, and anti-starvation caps
+        // admissions past the waiting c=1 request at `max_slots` before draining to c=1.
+        let (mut b1, _rb1) = req("batch-1", 1_000);
+        b1.max_new = 65_536;
+        b1.batch = true;
+        let (mut c1, _rc1) = req("chat-1", 1_000);
+        c1.max_new = 65_536;
+        let (mut c2, _rc2) = req("chat-2", 1_000);
+        c2.max_new = 65_536;
+        let (mut c3, _rc3) = req("chat-3", 1_000);
+        c3.max_new = 65_536;
+        let (mut c4, _rc4) = req("chat-4", 1_000);
+        c4.max_new = 65_536;
+        let mut q2 = std::collections::VecDeque::from([over_prompt, b1, c1, c2, c3, c4]);
+        assert!(!metal_glimmer_take_c1(&q2, SLOT_CAP, false, None));
+
+        let mut bypasses = 0usize;
+        let mut wave = Vec::new();
+        while let Some(r) = pop_metal_glimmer_admit(&mut q2, SLOT_CAP, 4, &mut bypasses, None) {
+            wave.push(r.agent);
+        }
+        // Admitted 4 eligible peers (chat-1..3 + chat-4 before batch-1), stopped at max_slots == 4.
+        assert_eq!(wave, ["chat-1", "chat-2", "chat-3", "chat-4"]);
+        assert_eq!(bypasses, 4);
+        assert_eq!(q2.len(), 2); // over-prompt + batch-1 remain
+
+        // Even if a new short request sits ahead of over-prompt, `c1_due = true` forces c=1
+        // and pops `over-prompt` so it cannot starve.
+        let (mut newcomer, _rn) = req("newcomer", 256);
+        newcomer.max_new = 65_536;
+        q2.push_front(newcomer);
+        assert!(metal_glimmer_take_c1(&q2, SLOT_CAP, true, None));
+        let next_c1 = pop_metal_glimmer_c1(&mut q2, SLOT_CAP, true, None).unwrap();
+        assert_eq!(next_c1.agent, "over-prompt");
+    }
+
+    #[test]
+    fn metal_glimmer_slot_hands_off_cleanly_at_slot_ctx_cap_and_prioritizes_continuation() {
+        use super::{
+            metal_glimmer_needs_c1, metal_glimmer_take_c1, pop_metal_glimmer_admit, pop_metal_glimmer_c1,
+            GlimmerSlotStep, MetalGlimmerSlot,
+        };
+        const SLOT_CAP: usize = 16;
+        const FULL_CTX: usize = 64;
+
+        // Request with prompt=14, max_new=10 (> SLOT_CAP - prompt) admitted to a batched slot.
+        let (mut r, mut rx) = req("long-gen", 14);
+        r.max_new = 10;
+        r.stops = vec![999];
+        r.sample = Some((
+            model::sample::SampleCfg { temp: 0.6, top_k: 40, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 },
+            1234,
+        ));
+        let mut rng = model::sample::Rng::new(1234);
+        let _ = rng.next_u64();
+        let samp = Some((r.sample.as_ref().unwrap().0.clone(), rng));
+        let mut seg = crate::slice::Segment {
+            toks: Vec::new(),
+            cached: 10,
+            started: std::time::Instant::now(),
+            first_ms: None,
+        };
+        // Prefill emitted tok0 = 100 at pos = 14 (emitted = 1).
+        r.tx.send(100).unwrap();
+        seg.wrote(100);
+        let mut st = MetalGlimmerSlot::new_after_prefill(1, 100, 14, 0, samp, r, seg);
+
+        // Decode step 1: pos 14 -> 15 (< SLOT_CAP), continues in batched slot.
+        assert_eq!(st.accept_token(101, SLOT_CAP, FULL_CTX), GlimmerSlotStep::Continue);
+        assert_eq!((st.pos, st.emitted, st.cur_tok), (15, 2, 101));
+
+        // Decode step 2: pos 15 -> 16 (== SLOT_CAP) with emitted=3 < max_new=10 and pos < FULL_CTX -> Handoff!
+        assert_eq!(st.accept_token(102, SLOT_CAP, FULL_CTX), GlimmerSlotStep::Handoff);
+        assert_eq!((st.pos, st.emitted, st.cur_tok), (16, 3, 102));
+
+        let cont = st.into_handoff();
+        assert!(cont.alone);
+        assert!(metal_glimmer_needs_c1(&cont, SLOT_CAP));
+        // Continuation prompt has original 14 tokens + 3 already-streamed tokens = 17 (<= FULL_CTX).
+        assert_eq!(cont.ids.len(), 17);
+        assert_eq!(&cont.ids[14..], &[100, 101, 102]);
+        assert_eq!(cont.max_new, 7);
+        assert_ne!(cont.sample.as_ref().unwrap().1, 1234);
+        let carry = cont.slice.unwrap();
+        assert_eq!((carry.prompt_len, carry.cached, carry.written, carry.slices), (14, 10, 3, 1));
+        // Stream stayed open and delivered all 3 tokens so far.
+        assert_eq!(rx.try_recv().unwrap(), 100);
+        assert_eq!(rx.try_recv().unwrap(), 101);
+        assert_eq!(rx.try_recv().unwrap(), 102);
+        assert!(rx.try_recv().is_err());
+
+        // A queued continuation halts further batched admissions and preempts even 2+ eligible peers.
+        let (p1, _rp1) = req("p1", 8);
+        let (p2, _rp2) = req("p2", 8);
+        let mut q = std::collections::VecDeque::from([p1, p2, cont]);
+        let mut bypasses = 0usize;
+        assert!(pop_metal_glimmer_admit(&mut q, SLOT_CAP, 4, &mut bypasses, None).is_none());
+        assert!(metal_glimmer_take_c1(&q, SLOT_CAP, false, None));
+        let popped = pop_metal_glimmer_c1(&mut q, SLOT_CAP, false, None).unwrap();
+        assert_eq!(popped.agent, "long-gen");
+
+        // When slot_ctx_cap == full_ctx (no larger c=1 context exists), hitting slot_ctx_cap finishes cleanly.
+        let (r_full, _rx_full) = req("at-full-ctx", 15);
+        let mut seg_full = crate::slice::Segment::start();
+        r_full.tx.send(200).unwrap();
+        seg_full.wrote(200);
+        let mut st_full = MetalGlimmerSlot::new_after_prefill(0, 200, 15, 0, None, r_full, seg_full);
+        assert_eq!(st_full.accept_token(201, SLOT_CAP, SLOT_CAP), GlimmerSlotStep::Done);
+
+        // Hitting max_new on the exact same token as slot_ctx_cap finishes Done (no spurious handoff).
+        let (mut r_exact, _rx_exact) = req("exact-budget", 15);
+        r_exact.max_new = 2;
+        let mut seg_exact = crate::slice::Segment::start();
+        r_exact.tx.send(300).unwrap();
+        seg_exact.wrote(300);
+        let mut st_exact = MetalGlimmerSlot::new_after_prefill(0, 300, 15, 0, None, r_exact, seg_exact);
+        assert_eq!(st_exact.accept_token(301, SLOT_CAP, FULL_CTX), GlimmerSlotStep::Done);
+    }
+
+    #[test]
+    fn metal_glimmer_mid_prefill_cancel_short_join_and_c1_step_aside() {
+        use super::{
+            metal_glimmer_single_steps_aside, order_glimmer_prefills,
+            prune_cancelled_glimmer_prefills, GlimmerSlotStep, MetalGlimmerPrefillItem,
+            MetalGlimmerSlot,
+        };
+        use crate::interleave::{InterleaveConfig, InterleaveState};
+        const SLOT_CAP: usize = 65_536;
+        const FULL_CTX: usize = 262_144;
+        const SWA_RING: usize = 3_072;
+
+        // 1. Mid-prefill cancellation frees slot immediately on the next chunk boundary and returns
+        //    its partial committed KV range for optional bank sync.
+        let (r_long, _rx_long) = req("cold-32k", 32_000);
+        let (r_cancel, _rx_cancel) = req("cancel-16k", 16_000);
+        r_cancel.cancel.store(true, std::sync::atomic::Ordering::Release);
+        let mut prefilling = vec![
+            MetalGlimmerPrefillItem::new_for_test(0, 1, 0, 512, 0, 0, r_long),
+            MetalGlimmerPrefillItem::new_for_test(1, 2, 0, 1024, 0, 0, r_cancel),
+        ];
+        let mut free_slots = vec![3, 2];
+        let cancelled =
+            prune_cancelled_glimmer_prefills(&mut prefilling, &mut free_slots, SWA_RING, true);
+        assert_eq!(cancelled.len(), 1);
+        assert_eq!(cancelled[0].0, 1);
+        assert_eq!(cancelled[0].1.as_ref().unwrap().0.len(), 1024);
+        assert_eq!(prefilling.len(), 1);
+        assert_eq!(prefilling[0].slot, 0);
+        assert!(free_slots.contains(&1), "cancelled prefill slot must return to free_slots immediately");
+
+        // 2. Newly arrived warm/short prompt joins into the freed slot and jumps ahead of the long
+        //    cold prefill in the very next wave.
+        let (r_short, _rx_short) = req("warm-short", 10_000);
+        let sl = free_slots.pop().unwrap();
+        // Simulated 9,800-token cache hit -> only 200 tokens remaining!
+        prefilling.push(MetalGlimmerPrefillItem::new_for_test(
+            sl,
+            3,
+            9_800,
+            9_800,
+            9_800 - SWA_RING,
+            0,
+            r_short,
+        ));
+        let st_il = InterleaveState::new(InterleaveConfig::default());
+        order_glimmer_prefills(&mut prefilling, &st_il, 512);
+        assert_eq!(
+            prefilling[0].req.agent, "warm-short",
+            "newly arrived short/warm turn must lead ahead of long cold prefill"
+        );
+        assert_eq!(prefilling[1].req.agent, "cold-32k");
+
+        // 3. c=1 step-aside conditions:
+        //    - eligible solo item + eligible peer -> triggers step-aside!
+        let (mut solo, _rx_solo) = req("solo", 1_000);
+        solo.max_new = 500;
+        let (peer_ok, _rx_peer) = req("peer-ok", 2_000);
+        let q_ok = std::collections::VecDeque::from([peer_ok]);
+        assert!(metal_glimmer_single_steps_aside(&solo, 10, SLOT_CAP, &q_ok));
+
+        //    - c=1-only peer (prompt >= slot_ctx_cap) does NOT trigger step-aside.
+        let (peer_big, _rx_pb) = req("peer-big", SLOT_CAP);
+        let q_big = std::collections::VecDeque::from([peer_big]);
+        assert!(!metal_glimmer_single_steps_aside(&solo, 10, SLOT_CAP, &q_big));
+
+        //    - urgent c=1 continuation or multimodal peer does NOT trigger step-aside.
+        let (mut peer_mm, _rx_pmm) = req("peer-mm", 128);
+        peer_mm.mm = Some(("hi".to_string(), vec![]));
+        let (peer_ok2, _rx_p2) = req("peer-ok2", 256);
+        let q_mm = std::collections::VecDeque::from([peer_mm, peer_ok2]);
+        assert!(!metal_glimmer_single_steps_aside(&solo, 10, SLOT_CAP, &q_mm));
+
+        //    - solo item with too few tokens remaining (< 16) does NOT step aside.
+        solo.max_new = 20;
+        assert!(!metal_glimmer_single_steps_aside(&solo, 10, SLOT_CAP, &q_ok));
+        solo.max_new = 500;
+
+        //    - solo item near slot_ctx_cap (< 16 tokens headroom) does NOT step aside.
+        let (mut near_cap, _rx_nc) = req("near-cap", SLOT_CAP - 10);
+        near_cap.max_new = 500;
+        assert!(!metal_glimmer_single_steps_aside(&near_cap, 2, SLOT_CAP, &q_ok));
+
+        //    - c=1-only current item (e.g. alone or presence penalty) does NOT step aside.
+        let (mut solo_alone, _rx_sa) = req("solo-alone", 1_000);
+        solo_alone.max_new = 500;
+        solo_alone.alone = true;
+        assert!(!metal_glimmer_single_steps_aside(&solo_alone, 10, SLOT_CAP, &q_ok));
+
+        // 4. MetalGlimmerSlot exact kv_tokens and kv_oldest watermark tracking across spec tree
+        //    verify (start + tree_size > swa_ring) and partial stop-token termination.
+        let (mut r_spec, mut rx_spec) = req("spec-slot", SWA_RING - 4);
+        r_spec.max_new = 20;
+        r_spec.stops = vec![777];
+        let mut seg = crate::slice::Segment::start();
+        r_spec.tx.send(100).unwrap();
+        seg.wrote(100);
+        let mut slot = MetalGlimmerSlot::new_after_prefill(
+            1,
+            100,
+            SWA_RING - 4,
+            0,
+            None,
+            r_spec,
+            seg,
+        );
+        // Spec wave at start = 3068 with tree_size = 16 writes up to 3084 -> oldest >= 12!
+        // Produced tokens: [101, 777 (STOP), 102].
+        // Committed in KV: prompt (3068) + prev cur_tok (100 at 3068) + accepted 101 (at 3069).
+        // Stop token 777 terminates cleanly without pushing 777 or 102 into emitted/kv_tokens!
+        let outcome = slot.record_spec_step(vec![101, 777, 102], 16, SWA_RING, SLOT_CAP, FULL_CTX);
+        assert_eq!(outcome, GlimmerSlotStep::Done);
+        assert_eq!(slot.kv_oldest, 12, "tree verify watermark must reflect (start + tree_size) - swa_ring");
+        assert_eq!(slot.kv_tokens.len(), SWA_RING - 2);
+        assert_eq!(&slot.kv_tokens[SWA_RING - 4..], &[100, 101]);
+        assert_eq!(rx_spec.try_recv().unwrap(), 100);
+        assert_eq!(rx_spec.try_recv().unwrap(), 101);
+        assert!(rx_spec.try_recv().is_err());
+    }
+
+    #[test]
+    fn cancelled_prefill_with_zero_new_work_or_skipped_draft_does_not_sync_back_to_bank() {
+        use super::{prune_cancelled_glimmer_prefills, MetalGlimmerPrefillItem};
+        const SWA_RING: usize = 3_072;
+
+        // 1. Request hit prompt_anchor at 4096 tokens and was cancelled BEFORE any new prefill wave
+        //    advanced (`offset == cached_hit == 4096`). Syncing it back would truncate the bank tip!
+        let (r_warm_cancel, _rx1) = req("warm-cancel-zero-progress", 4_500);
+        r_warm_cancel.cancel.store(true, std::sync::atomic::Ordering::Release);
+
+        // 2. Cold 8K prompt cancelled at offset 1024 after a draft-skipped wave (`draft_invalid_end = 1024`):
+        //    with a draft model attached, Draft SWA KV in `[0..1024)` is unencoded/stale -> must NOT sync!
+        let (r_draft_skip, _rx2) = req("cold-cancel-draft-skipped", 8_000);
+        r_draft_skip.cancel.store(true, std::sync::atomic::Ordering::Release);
+
+        // 3. Cold 8K prompt cancelled at offset 4096 after draft was skipped up to 1024, then
+        //    encoded across `[1024..4096)` (`4096 - 3072 == 1024 >= draft_invalid_end`): safe to sync!
+        let (r_draft_recovered, _rx3) = req("cold-cancel-draft-recovered", 8_000);
+        r_draft_recovered.cancel.store(true, std::sync::atomic::Ordering::Release);
+
+        let mut prefilling = vec![
+            MetalGlimmerPrefillItem::new_for_test(1, 1, 4_096, 4_096, 4_096 - SWA_RING, 0, r_warm_cancel),
+            MetalGlimmerPrefillItem::new_for_test(2, 2, 0, 1_024, 0, 1_024, r_draft_skip),
+            MetalGlimmerPrefillItem::new_for_test(3, 3, 0, 4_096, 1_024, 1_024, r_draft_recovered),
+        ];
+        let mut free_slots = vec![0];
+        let cancelled =
+            prune_cancelled_glimmer_prefills(&mut prefilling, &mut free_slots, SWA_RING, true);
+        assert!(prefilling.is_empty());
+        assert!(free_slots.contains(&1) && free_slots.contains(&2) && free_slots.contains(&3));
+        assert_eq!(cancelled.len(), 3, "every cancelled slot must still be returned for reset_seq_slot");
+        assert!(
+            cancelled[0].1.is_none(),
+            "zero-progress warm cancel must not sync back and truncate bank tip"
+        );
+        assert!(
+            cancelled[1].1.is_none(),
+            "cancelled prefill with unencoded draft-skipped SWA rows must not poison bank_cache"
+        );
+        assert_eq!(
+            cancelled[2].1.as_ref().map(|(toks, oldest)| (toks.len(), *oldest)),
+            Some((4_096, 1_024)),
+            "cancelled prefill whose live swa_ring window is fully draft-encoded may safely sync"
+        );
+
+        // 4. Without a draft model (`has_draft = false`), draft_invalid_end does not block sync.
+        let (r_nodraft, _rx4) = req("cold-cancel-nodraft", 8_000);
+        r_nodraft.cancel.store(true, std::sync::atomic::Ordering::Release);
+        let mut pf_nodraft = vec![MetalGlimmerPrefillItem::new_for_test(
+            1,
+            4,
+            0,
+            1_024,
+            0,
+            1_024,
+            r_nodraft,
+        )];
+        let mut free2 = vec![];
+        let res_nd = prune_cancelled_glimmer_prefills(&mut pf_nodraft, &mut free2, SWA_RING, false);
+        assert_eq!(res_nd[0].1.as_ref().map(|(t, _)| t.len()), Some(1_024));
+    }
+}
+
+#[cfg(all(test, feature = "vulkan"))]
+mod vision_cache_tests {
+    use super::VisionEmbCache;
+    use model::vision::EncodedImage;
+
+    fn img(n: usize, v: f32) -> EncodedImage {
+        EncodedImage { embds: vec![v; n], nx: 1, ny: 1, n_tokens: 1, is_mrope: false, encode_ms: 12.5 }
+    }
+
+    #[test]
+    fn hits_only_identical_bytes_and_bounds_entries_and_bytes() {
+        let mut c = VisionEmbCache::new();
+        assert!(c.get(b"a").is_none());
+        c.insert(b"a", img(4, 1.0));
+        let hit = c.get(b"a").unwrap();
+        assert_eq!(hit.embds, vec![1.0; 4]);
+        assert_eq!(hit.encode_ms, 0.0);
+        assert!(c.get(b"b").is_none());
+        assert!(c.get(b"a").is_some());
+        // Entry cap: distinct images evict the oldest.
+        for i in 0..VisionEmbCache::MAX_ENTRIES + 2 {
+            c.insert(format!("k{i}").as_bytes(), img(4, i as f32));
+        }
+        assert!(c.len() <= VisionEmbCache::MAX_ENTRIES);
+        assert!(c.get(b"a").is_none());
+        // Byte cap: an oversized image evicts the others and is itself not retained.
+        let big = (VisionEmbCache::MAX_BYTES as usize / 4) + 4;
+        c.insert(b"big", img(big, 2.0));
+        assert_eq!(c.len(), 0);
+        assert!(c.get(b"big").is_none());
+        // The cache is still usable afterwards.
+        c.insert(b"a", img(4, 3.0));
+        assert_eq!(c.get(b"a").unwrap().embds, vec![3.0; 4]);
     }
 }

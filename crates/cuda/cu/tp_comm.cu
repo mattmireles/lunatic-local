@@ -3,6 +3,11 @@
 #include "common.cuh"
 
 #define TP2_RING_SLOTS 4
+// Descriptor word index inside each 128B (16 x uint64_t) flag slot.
+// Word [0] holds `seq`; words [0..3] are used by 4-slice pipelined HostDmaFp8
+// (`tp2_dma_signal_sub` / `tp2_dma_wait_sub`). Word [7] (byte offset 56) sits in the
+// same 64B cacheline as word [0] while staying disjoint from [0..3].
+#define TP2_FLAG_DESC_WORD 7
 
 struct Tp2State {
     uint64_t step_gen;
@@ -104,6 +109,30 @@ LF_DEV uint64_t tp2_ld_acquire_sys_u64(const uint64_t* p) {
 #endif
 }
 
+// Writes the 64-bit RDMA proxy descriptor into `rem_flag[TP2_FLAG_DESC_WORD]` (word [7], byte
+// offset 56 — same 64B cacheline as `rem_flag[0]`, disjoint from `rem_flag[0..3]` used by
+// 4-slice pipelined HostDmaFp8) immediately before the system-scope release store to `rem_flag[0]`.
+// Layout: bits [63:56] = region_id (0=inbox, 1=pkt, 2=bulk, 3=flag_only),
+//         bits [55:32] = byte_off within slot (24 bits),
+//         bits [31:0]  = byte_len.
+LF_DEV void tp2_release_desc(
+    uint64_t* rem_flag,
+    uint64_t seq,
+    uint32_t region_id,
+    uint32_t byte_off,
+    uint32_t byte_len
+) {
+    uint64_t desc = ((uint64_t)(region_id & 0xFFu) << 56)
+                  | ((uint64_t)(byte_off & 0xFFFFFFu) << 32)
+                  | (uint64_t)byte_len;
+#if LF_ARCH >= 700
+    asm volatile("st.global.wt.u64 [%0], %1;" :: "l"(rem_flag + TP2_FLAG_DESC_WORD), "l"(desc) : "memory");
+#else
+    *(volatile uint64_t*)(rem_flag + TP2_FLAG_DESC_WORD) = desc;
+#endif
+    tp2_st_release_sys_u64(rem_flag, seq);
+}
+
 LF_DEV void tp2_st_wt_u4(uint4* dst, uint4 v) {
 #if LF_ARCH >= 700
     asm volatile("st.global.wt.v4.u32 [%0], {%1, %2, %3, %4};"
@@ -160,6 +189,7 @@ LF_KERNEL(tp2_begin_step, Tp2StepArgs) {
 template <bool FAST_RELEASE>
 LF_DEV void tp2_push_sum_bf16_impl(const Tp2AllReduceArgs& a) {
     __shared__ float s_red[32];
+    __shared__ uint32_t s_aborted;
 
     int total = a.rows * a.hidden;
     if (total <= 0) return;
@@ -221,12 +251,13 @@ LF_DEV void tp2_push_sum_bf16_impl(const Tp2AllReduceArgs& a) {
     // -> last-CTA `st.release.sys.global.u64` transitively orders all CTA payload writes before
     // the peer GPU's `ld.acquire.sys` without a 256-thread `fence.sc.sys` (`__threadfence_system()`).
     __syncthreads();
+    uint32_t byte_len = (uint32_t)total * 2u;
     if (gridDim.x == 1) {
         if constexpr (!FAST_RELEASE) {
             __threadfence_system();
         }
         if (tid == 0) {
-            tp2_st_release_sys_u64(rem_flag, seq);
+            tp2_release_desc(rem_flag, seq, 0u, 0u, byte_len);
         }
     } else {
         // Multi-CTA release has no upstream precedent for the fast-release path; keep the
@@ -250,23 +281,26 @@ LF_DEV void tp2_push_sum_bf16_impl(const Tp2AllReduceArgs& a) {
                 if constexpr (!FAST_RELEASE) {
                     __threadfence_system();
                 }
-                tp2_st_release_sys_u64(rem_flag, seq);
+                tp2_release_desc(rem_flag, seq, 0u, 0u, byte_len);
             }
         }
     }
 
     // 3. Single-leader PCIe acquire; sibling CTAs wake via on-card GPU-L2 `cta_done_seq[slot]`.
     if (tid == 0) {
+        uint64_t f;
         if (gridDim.x == 1 || blockIdx.x == 0) {
-            while (tp2_ld_acquire_sys_u64(loc_flag) < seq) {}
+            while ((f = tp2_ld_acquire_sys_u64(loc_flag)) < seq) {}
             if (gridDim.x > 1) {
-                tp2_st_release_gpu_u64(&a.state->cta_done_seq[slot], seq);
+                tp2_st_release_gpu_u64(&a.state->cta_done_seq[slot], f);
             }
         } else {
-            while (tp2_ld_acquire_gpu_u64(&a.state->cta_done_seq[slot]) < seq) {}
+            while ((f = tp2_ld_acquire_gpu_u64(&a.state->cta_done_seq[slot])) < seq) {}
         }
+        s_aborted = (f == UINT64_MAX) ? 1u : 0u;
     }
     __syncthreads();
+    if (s_aborted) return;
 
     // 4. Coherent `ld.global.cv` sum (+ optional residual + optional single-CTA fused RMSNorm/Q8_1_16)
     const uint4* peer_u4 = (const uint4*)loc_buf;
@@ -505,6 +539,7 @@ LF_DEV uint8_t tp2_quant_e4m3_b32(float v, uint16_t& sc_u16, float& d) {
 //   `q8_ds_out`   = `float2*       [rows, 4, hidden/16]` (`d_xn_ds`, optional)
 extern "C" __global__ __launch_bounds__(1024, 1) void tp2_ar_hc_combine_norm_q8_v4(const __grid_constant__ Tp2AllReduceArgs a) {
     __shared__ float s_red[4][32];
+    __shared__ uint32_t s_aborted;
     lf_pdl_wait();
 
     int n4 = a.hidden >> 2;
@@ -537,10 +572,16 @@ extern "C" __global__ __launch_bounds__(1024, 1) void tp2_ar_hc_combine_norm_q8_
 
     __syncthreads();
     if (tid == 0) {
-        tp2_st_release_sys_u64(rem_flag, seq);
-        while (tp2_ld_acquire_sys_u64(loc_flag) < seq) {}
+        tp2_release_desc(rem_flag, seq, 0u, 0u, (uint32_t)total * 2u);
+        uint64_t f;
+        while ((f = tp2_ld_acquire_sys_u64(loc_flag)) < seq) {}
+        s_aborted = (f == UINT64_MAX) ? 1u : 0u;
     }
     __syncthreads();
+    if (s_aborted) {
+        lf_pdl_launch();
+        return;
+    }
 
     float4* res4 = (float4*)a.sum_out;
     const float* inj = (const float*)a.residual_in;
@@ -634,6 +675,7 @@ extern "C" __global__ __launch_bounds__(1024, 1) void tp2_ar_hc_combine_norm_q8_
 //   - `[align16(total) .. +2*(total/32))` bytes: `f16` per-32-elem scales
 // `grid = [1..64, 1, 1], block = [256, 1, 1]`.
 LF_KERNEL(tp2_push_sum_fp8, Tp2AllReduceArgs) {
+    __shared__ uint32_t s_aborted;
     int total = a.rows * a.hidden;
     int n_b32 = total >> 5;
     if (n_b32 <= 0) return;
@@ -679,9 +721,10 @@ LF_KERNEL(tp2_push_sum_fp8, Tp2AllReduceArgs) {
 
     // 2. System fence + release flag + acquire peer flag
     __syncthreads();
+    uint32_t fp8_bytes = (uint32_t)((scale_byte_off + (int64_t)n_b32 * 2 + 15LL) & ~15LL);
     if (gridDim.x == 1) {
         __threadfence_system();
-        if (tid == 0) tp2_st_release_sys_u64(rem_flag, seq);
+        if (tid == 0) tp2_release_desc(rem_flag, seq, 0u, 0u, fp8_bytes);
     } else {
         __threadfence_system();
         if (tid == 0) {
@@ -689,14 +732,17 @@ LF_KERNEL(tp2_push_sum_fp8, Tp2AllReduceArgs) {
             if (prev + 1u == gridDim.x) {
                 a.state->cta_arrive[slot] = 0u;
                 __threadfence_system();
-                tp2_st_release_sys_u64(rem_flag, seq);
+                tp2_release_desc(rem_flag, seq, 0u, 0u, fp8_bytes);
             }
         }
     }
     if (tid == 0) {
-        while (tp2_ld_acquire_sys_u64(loc_flag) < seq) {}
+        uint64_t f;
+        while ((f = tp2_ld_acquire_sys_u64(loc_flag)) < seq) {}
+        s_aborted = (f == UINT64_MAX) ? 1u : 0u;
     }
     __syncthreads();
+    if (s_aborted) return;
 
     // 3. Coherent `ld.global.cv` E4M3 dequant + symmetric sum (+ optional residual) -> `sum_out`
     const uint4* peer_c4 = (const uint4*)loc_raw;
@@ -765,9 +811,12 @@ LF_KERNEL(tp2_dma_sync_flag, Tp2AllReduceArgs) {
     uint64_t seq = a.state->step_gen * (uint64_t)a.syncs_per_step + (uint64_t)a.sync_idx;
     uint64_t* rem_flag = a.remote_flags + slot * 16;
     const uint64_t* loc_flag = a.local_flags + slot * 16;
+    uint32_t byte_len = (a.rows > 0 && a.hidden > 0) ? (uint32_t)((int64_t)a.rows * a.hidden * 2) : 0u;
     __threadfence_system();
-    tp2_st_release_sys_u64(rem_flag, seq);
-    while (tp2_ld_acquire_sys_u64(loc_flag) < seq) {}
+    tp2_release_desc(rem_flag, seq, 0u, 0u, byte_len);
+    uint64_t f;
+    while ((f = tp2_ld_acquire_sys_u64(loc_flag)) < seq) {}
+    if (f == UINT64_MAX) return;
 }
 
 // Wave 4B: Split signal & wait for Full-Duplex 4-Slice Pipelined PCIe DMA AllReduce!
@@ -862,6 +911,7 @@ LF_KERNEL(tp2_vocab_argmax_reduce, Tp2VocabRedArgs) {
     __shared__ float s_val[8];
     __shared__ int32_t s_idx[8];
     __shared__ Tp2VocabPacket s_lp;
+    __shared__ uint32_t s_aborted;
 
     int tid = (int)threadIdx.x;
     int wid = tid >> 5;
@@ -983,19 +1033,23 @@ LF_KERNEL(tp2_vocab_argmax_reduce, Tp2VocabRedArgs) {
     // CTAs `r >= rows` returned early above, so exactly `rows` CTAs arrive here.
     if (tid == 0) {
         __threadfence_system();
+        uint32_t pkt_bytes = (uint32_t)rows * 16u;
         if (rows == 1) {
-            tp2_st_release_sys_u64(rem_flag, seq);
+            tp2_release_desc(rem_flag, seq, 1u, 0u, pkt_bytes);
         } else {
             uint32_t prev = atomicAdd(&a.state->cta_arrive[slot], 1u);
             if (prev + 1u == (uint32_t)rows) {
                 a.state->cta_arrive[slot] = 0u;
                 __threadfence_system();
-                tp2_st_release_sys_u64(rem_flag, seq);
+                tp2_release_desc(rem_flag, seq, 1u, 0u, pkt_bytes);
             }
         }
-        while (tp2_ld_acquire_sys_u64(loc_flag) < seq) {}
+        uint64_t f;
+        while ((f = tp2_ld_acquire_sys_u64(loc_flag)) < seq) {}
+        s_aborted = (f == UINT64_MAX) ? 1u : 0u;
     }
     __syncthreads();
+    if (s_aborted) return;
 
     if (tid == 0) {
         Tp2VocabPacket lp = s_lp;
@@ -1135,6 +1189,7 @@ LF_KERNEL(tp2_sample_reduce, Tp2VocabRedArgs) {
     __shared__ float s_v[256];
     __shared__ int32_t s_i[256];
     __shared__ float s_p[128];
+    __shared__ uint32_t s_aborted;
 
     int tid = (int)threadIdx.x;
     const float* in_v = a.local_logits;
@@ -1180,10 +1235,13 @@ LF_KERNEL(tp2_sample_reduce, Tp2VocabRedArgs) {
         __syncthreads();
         if (tid == 0) {
             __threadfence_system();
-            tp2_st_release_sys_u64(rem_flag, seq);
-            while (tp2_ld_acquire_sys_u64(loc_flag) < seq) {}
+            tp2_release_desc(rem_flag, seq, 1u, 0u, 64u * 16u);
+            uint64_t f;
+            while ((f = tp2_ld_acquire_sys_u64(loc_flag)) < seq) {}
+            s_aborted = (f == UINT64_MAX) ? 1u : 0u;
         }
         __syncthreads();
+        if (s_aborted) return;
         if (tid >= 64 && tid < 128) {
             uint4 pu4 = tp2_ld_cv_u4(((const uint4*)loc_pkt) + (tid - 64));
             Tp2VocabPacket pp = *(const Tp2VocabPacket*)&pu4;
@@ -1308,6 +1366,7 @@ LF_KERNEL(tp2_sample_verify_reduce, Tp2VocabRedArgs) {
     __shared__ int32_t my_i[4][64];
     __shared__ float s_p[128];
     __shared__ int32_t s_done;
+    __shared__ uint32_t s_aborted;
 
     int tid = (int)threadIdx.x;
     int rows = min(a.rows, 4);
@@ -1359,15 +1418,19 @@ LF_KERNEL(tp2_sample_verify_reduce, Tp2VocabRedArgs) {
     }
 
     // 2. Single PCIe release/acquire for all `rows` top-64 packets!
+    // Note: `a.remote_pkt_base` points into the inbox slot (`region_id = 0`), `rows * 64` `uint2`s = `rows * 512` B.
     if (a.remote_pkt_base != nullptr) {
         uint64_t* rem_flag = a.remote_flags + slot * 16;
         const uint64_t* loc_flag = a.local_flags + slot * 16;
         if (tid == 0) {
             __threadfence_system();
-            tp2_st_release_sys_u64(rem_flag, seq);
-            while (tp2_ld_acquire_sys_u64(loc_flag) < seq) {}
+            tp2_release_desc(rem_flag, seq, 0u, 0u, (uint32_t)rows * 64u * 8u);
+            uint64_t f;
+            while ((f = tp2_ld_acquire_sys_u64(loc_flag)) < seq) {}
+            s_aborted = (f == UINT64_MAX) ? 1u : 0u;
         }
         __syncthreads();
+        if (s_aborted) return;
     }
 
     if (tid == 0) {
@@ -1711,13 +1774,16 @@ LF_KERNEL(tp2_q8p_sync_thr, Tp2VocabRedArgs) {
         uint32_t t3 = (rows > 3) ? (uint32_t)meta[3 * 4 + 3] : 0u;
         uint4 my = make_uint4(t0, t1, t2, t3);
         tp2_st_wt_u4(rem_pkt, my);
-        tp2_st_release_sys_u64(rem_flag, seq);
-        while (tp2_ld_acquire_sys_u64(loc_flag) < seq) {}
-        uint4 pr = tp2_ld_cv_u4(loc_pkt);
-        if (rows > 0) meta[0 * 4 + 3] = (uint64_t)__float_as_uint(fmaxf(__uint_as_float(my.x), __uint_as_float(pr.x)));
-        if (rows > 1) meta[1 * 4 + 3] = (uint64_t)__float_as_uint(fmaxf(__uint_as_float(my.y), __uint_as_float(pr.y)));
-        if (rows > 2) meta[2 * 4 + 3] = (uint64_t)__float_as_uint(fmaxf(__uint_as_float(my.z), __uint_as_float(pr.z)));
-        if (rows > 3) meta[3 * 4 + 3] = (uint64_t)__float_as_uint(fmaxf(__uint_as_float(my.w), __uint_as_float(pr.w)));
+        tp2_release_desc(rem_flag, seq, 1u, 0u, 16u);
+        uint64_t f;
+        while ((f = tp2_ld_acquire_sys_u64(loc_flag)) < seq) {}
+        if (f != UINT64_MAX) {
+            uint4 pr = tp2_ld_cv_u4(loc_pkt);
+            if (rows > 0) meta[0 * 4 + 3] = (uint64_t)__float_as_uint(fmaxf(__uint_as_float(my.x), __uint_as_float(pr.x)));
+            if (rows > 1) meta[1 * 4 + 3] = (uint64_t)__float_as_uint(fmaxf(__uint_as_float(my.y), __uint_as_float(pr.y)));
+            if (rows > 2) meta[2 * 4 + 3] = (uint64_t)__float_as_uint(fmaxf(__uint_as_float(my.z), __uint_as_float(pr.z)));
+            if (rows > 3) meta[3 * 4 + 3] = (uint64_t)__float_as_uint(fmaxf(__uint_as_float(my.w), __uint_as_float(pr.w)));
+        }
     }
     lf_pdl_launch();
 }

@@ -43,10 +43,38 @@ pub(super) struct View {
     pub(super) live: BTreeMap<String, Live>,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct BankedStatus {
+    pub(super) submitted: u64,
+    pub(super) completed: u64,
+    pub(super) cancelled: u64,
+    pub(super) failed: u64,
+    pub(super) decode_tokens: u64,
+    pub(super) decode_wall_ms: u64,
+    pub(super) emitted_tokens: u64,
+}
+
+impl BankedStatus {
+    pub(super) fn add_json(&mut self, cs: &Value) {
+        if let Some(req) = cs.get("requests") {
+            self.submitted += req["submitted"].as_u64().unwrap_or(0);
+            self.completed += req["completed"].as_u64().unwrap_or(0);
+            self.cancelled += req["cancelled"].as_u64().unwrap_or(0);
+            self.failed += req["failed"].as_u64().unwrap_or(0);
+        }
+        if let Some(met) = cs.get("metrics") {
+            self.decode_tokens += met["decode_tokens"].as_u64().unwrap_or(0);
+            self.decode_wall_ms += met["decode_wall_ms"].as_u64().unwrap_or(0);
+            self.emitted_tokens += met["emitted_tokens"].as_u64().unwrap_or(0);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct Views {
     pub(super) groups: BTreeMap<String, View>,
     pub(super) starting: BTreeSet<String>,
+    pub(super) banked: BankedStatus,
 }
 
 fn not_found(message: &str) -> Problem {
@@ -153,15 +181,78 @@ fn props(r: &Registry, views: &Views) -> Value {
     }
 }
 
-fn health(views: &Views) -> Value {
-    let status = if views.groups.values().any(|view| view.phase == Phase::Failed) {
+fn health_status(views: &Views) -> &'static str {
+    if views.groups.values().any(|view| view.phase == Phase::Failed) {
         "degraded"
     } else if !views.starting.is_empty() {
         "starting"
     } else {
         "ok"
-    };
-    json!({ "status": status })
+    }
+}
+
+fn health(views: &Views) -> Value {
+    json!({ "status": health_status(views) })
+}
+
+pub(super) fn live_status_targets(r: &Registry, views: &Views) -> Vec<(String, SocketAddr)> {
+    r.entries
+        .values()
+        .filter_map(|entry| live_for(entry, views).map(|live| (entry.id.clone(), live.addr)))
+        .collect()
+}
+
+/// Build proxy `GET /status` (`GET /v1/status`) from cold/live views, counters banked from
+/// gracefully evicted groups, and any live child `/status` snapshots. Unloaded groups are never woken.
+pub(super) fn status(
+    r: &Registry,
+    views: &Views,
+    started_ms: u128,
+    child_status: &BTreeMap<String, Value>,
+) -> Value {
+    let mut totals = views.banked;
+    let mut models = serde_json::Map::new();
+    for entry in r.entries.values() {
+        let phase = views
+            .groups
+            .get(&entry.group)
+            .map(|v| v.phase.as_str())
+            .unwrap_or("unloaded");
+        let mut m = serde_json::Map::new();
+        m.insert("status".to_string(), json!(phase));
+        m.insert("group".to_string(), json!(entry.group));
+        if live_for(entry, views).is_some() {
+            if let Some(cs) = child_status.get(&entry.id) {
+                if let Some(ms) = cs.get("started_ms") {
+                    m.insert("started_ms".to_string(), ms.clone());
+                }
+                if let Some(req) = cs.get("requests") {
+                    m.insert("requests".to_string(), req.clone());
+                }
+                if let Some(met) = cs.get("metrics") {
+                    m.insert("metrics".to_string(), met.clone());
+                }
+                totals.add_json(cs);
+            }
+        }
+        models.insert(entry.id.clone(), Value::Object(m));
+    }
+    json!({
+        "status": health_status(views),
+        "started_ms": started_ms,
+        "requests": {
+            "submitted": totals.submitted,
+            "completed": totals.completed,
+            "cancelled": totals.cancelled,
+            "failed": totals.failed,
+        },
+        "metrics": {
+            "decode_tokens": totals.decode_tokens,
+            "decode_wall_ms": totals.decode_wall_ms,
+            "emitted_tokens": totals.emitted_tokens,
+        },
+        "models": models,
+    })
 }
 
 pub(super) fn get(r: &Registry, views: &Views, path: &str) -> Result<Value, Problem> {

@@ -3397,10 +3397,12 @@ fn qwen4_vocab_shape_q8p_screen_matches_unscreened_argmax() -> Result<()> {
 #[test]
 fn qsc_nvfp4_smallm128_w4a4_and_w4a16_m1_to_192_parity() -> Result<()> {
     assert!(!QscLinear::nvfp4_rep_needs_q8(Sm::Sm121a, 68));
-    assert!(QscLinear::nvfp4_rep_needs_q8(Sm::Sm120a, 68));
+    assert!(!QscLinear::nvfp4_rep_needs_q8(Sm::Sm120a, 68));
+    assert!(!QscLinear::nvfp4_rep_needs_q8(Sm::Sm120a, 64));
     assert!(!QscLinear::nvfp4_rep_needs_q8(Sm::Sm120a, 32));
     assert!(!QscLinear::nvfp4_rep_needs_q8(Sm::Sm120a, 256));
     assert!(QscLinear::nvfp4_rep_needs_q8(Sm::Sm86, 16));
+    assert!(QscLinear::nvfp4_rep_needs_q8(Sm::Sm89, 16));
 
     for &(arch, tbl) in cuda::CUBIN_TABLES {
         if arch == "sm_120a" || arch == "sm_121a" {
@@ -3692,7 +3694,7 @@ fn qsc_nvfp4_smallm128_w4a4_and_w4a16_m1_to_192_parity() -> Result<()> {
                     nb_s += b * b;
                 }
                 let cos = dot / (na.sqrt() * nb_s.sqrt()).max(1e-30);
-                let is_mxfp8 = if sm == Sm::Sm121a { m >= 65 } else { m >= 256 };
+                let is_mxfp8 = m >= 65;
                 let min_cos = if allow_w4a4 {
                     0.995
                 } else if is_mxfp8 {
@@ -5243,6 +5245,57 @@ fn q8_dense_prefill_gemm_bench() -> Result<()> {
                 "Q8 dense [{rows}x{cols}] m={m}: {ms:.3} ms = {tops:.1} TOPS, weight+act {gbs:.0} GB/s"
             );
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn qsc_apply_presence_penalty_f32_matches_cpu_across_tp_shards() -> Result<()> {
+    if cuda::runtime::init().is_err() || Device::count().unwrap_or(0) == 0 {
+        return Ok(());
+    }
+    let dev = Device::get(0)?;
+    let sm = Sm::from_cc(dev.compute_capability()?);
+    let ctx = Context::primary(&dev)?;
+    let stream = Stream::new(&ctx, 0)?;
+    let kernels = Kernels::load_auto(&ctx, sm)?;
+    let vocab = 1024usize;
+    let penalty = 1.5f32;
+    let base: Vec<f32> = (0..vocab).map(|i| ((i as f32) * 0.037).sin() * 4.0).collect();
+    let seen_raw = [0u32, 7, 255, 256, 511, 512, 777, 1023, 7, 512];
+    let mut pp = model::sample::PresencePenalty::new(penalty, vocab);
+    for &id in &seen_raw {
+        pp.record(id);
+    }
+    let mut cpu_ref = base.clone();
+    pp.apply_f32(&mut cpu_ref);
+
+    let d_seen = DeviceBuffer::alloc(&ctx, pp.seen_ids().len() * 4)?;
+    d_seen.write(0, bytemuck::cast_slice(pp.seen_ids()))?;
+
+    // Check TP=1 (full vocab) and TP=4 (4 disjoint 256-row shards)
+    for (v_off, v_len) in [(0usize, vocab), (0, 256), (256, 256), (512, 256), (768, 256)] {
+        let d_logits = DeviceBuffer::alloc(&ctx, v_len * 4)?;
+        d_logits.write(0, bytemuck::cast_slice(&base[v_off..v_off + v_len]))?;
+        let mut pa = cuda::params::QscPresencePenaltyArgs {
+            logits: d_logits.ptr(),
+            seen_ids: d_seen.ptr(),
+            n_seen: pp.seen_ids().len() as i32,
+            vocab_offset: v_off as i32,
+            local_vocab: v_len as i32,
+            penalty,
+        };
+        unsafe {
+            kernels.launch(
+                "qsc_apply_presence_penalty_f32",
+                &LaunchConfig::new([(pp.seen_ids().len() as u32).div_ceil(256), 1, 1], [256, 1, 1], &stream),
+                &mut pa,
+            )?;
+        }
+        stream.synchronize()?;
+        let mut got = vec![0.0f32; v_len];
+        d_logits.read(0, bytemuck::cast_slice_mut(&mut got))?;
+        assert_eq!(got, &cpu_ref[v_off..v_off + v_len], "shard [{v_off}..+{v_len}] mismatch");
     }
     Ok(())
 }

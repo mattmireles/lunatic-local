@@ -449,7 +449,7 @@ fn glimmer_dflash_reset_parity() -> Result<()> {
     assert_eq!(generate(&mut engine)?, first);
 
     // Depth-seeded T=0.7 DFlash-2 Tree-16 verification on TP=1 must draft, accept, and replay identically.
-    let scfg = cuda::CudaSampleCfg { temp: 0.7, top_k: 40, top_p: 0.9, min_p: 0.0 };
+    let scfg = cuda::CudaSampleCfg { temp: 0.7, top_k: 40, top_p: 0.9, min_p: 0.0, presence_penalty: 0.0 };
     let run_sampled = |eng: &mut GlimmerQ4kCuda| -> Result<(Vec<u32>, usize)> {
         eng.reset()?;
         let mut ids = Vec::new();
@@ -1189,5 +1189,589 @@ fn glimmer_q4k_mm_tp1_and_tp2_parity() -> Result<()> {
 
     let _ = std::fs::remove_file(&tmp);
     let _ = std::fs::remove_file(&qsc);
+    Ok(())
+}
+
+#[test]
+fn glimmer_q4k_eval_logits_batch_tp1_and_tp2_parity() -> Result<()> {
+    use cuda::glimmer_q4k::TpNGlimmer;
+    if init().is_err() {
+        eprintln!("no CUDA driver; skipping glimmer_q4k_eval_logits_batch_tp1_and_tp2_parity");
+        return Ok(());
+    }
+    let n_dev = Device::count().unwrap_or(0);
+    if n_dev == 0 {
+        eprintln!("no CUDA GPU; skipping glimmer_q4k_eval_logits_batch_tp1_and_tp2_parity");
+        return Ok(());
+    }
+    let tmp = std::env::temp_dir().join(format!("glimmer_q4k_seg_batch_{}.gguf", std::process::id()));
+    let qsc = tmp.with_extension("qsc");
+    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::remove_file(&qsc);
+
+    let h = 512usize;
+    let n_layer = 2usize;
+    let n_head = 4usize;
+    let n_kv = 2usize;
+    let hd = 128usize;
+    let n_ff = 512usize;
+    let vocab = 256usize;
+    let mut kv = Vec::new();
+    let mut n_kv_cnt = 0u64;
+    macro_rules! kv { ($e:expr) => {{ $e; n_kv_cnt += 1; }}; }
+    kv!(put_kv_str(&mut kv, "general.architecture", "muse-glimmer"));
+    kv!(put_kv_str(&mut kv, "general.name", "Toy-Glimmer-SegBatch"));
+    kv!(put_kv_u32(&mut kv, "muse-glimmer.block_count", n_layer as u32));
+    kv!(put_kv_u32(&mut kv, "muse-glimmer.embedding_length", h as u32));
+    kv!(put_kv_u32(&mut kv, "muse-glimmer.feed_forward_length", n_ff as u32));
+    kv!(put_kv_u32(&mut kv, "muse-glimmer.attention.head_count", n_head as u32));
+    kv!(put_kv_u32(&mut kv, "muse-glimmer.attention.head_count_kv", n_kv as u32));
+    kv!(put_kv_u32(&mut kv, "muse-glimmer.attention.key_length", hd as u32));
+    kv!(put_kv_u32(&mut kv, "muse-glimmer.attention.value_length", hd as u32));
+    kv!(put_kv_f32(&mut kv, "muse-glimmer.attention.layer_norm_rms_epsilon", 1e-5));
+    kv!(put_kv_f32(&mut kv, "muse-glimmer.rope.freq_base_swa", 500000.0));
+    kv!(put_kv_f32(&mut kv, "muse-glimmer.logit_scale", 0.25));
+    kv!(put_kv_f32(&mut kv, "muse-glimmer.final_logit_softcapping", 20.0));
+    kv!(put_kv_u32(&mut kv, "muse-glimmer.attention.sliding_window", 16));
+    kv!(put_kv_bool_arr(&mut kv, "muse-glimmer.attention.sliding_window_pattern", &[true, false]));
+    kv!(put_kv_u32(&mut kv, "muse-glimmer.context_length", 1024));
+    kv!(put_kv_u32(&mut kv, "tokenizer.ggml.bos_token_id", 1));
+    kv!(put_kv_u32(&mut kv, "tokenizer.ggml.eos_token_id", 2));
+
+    let mut tensors = Vec::new();
+    let push_t = |tensors: &mut Vec<TensorDef>, name: &str, dims: Vec<u64>, seed: u64, scale: f32| {
+        let ne: usize = dims.iter().product::<u64>() as usize;
+        if dims.len() == 2 && (dims[0] as usize) % 256 == 0 {
+            let n_blocks = ne / 256;
+            let mut bytes = Vec::with_capacity(n_blocks * 144);
+            for blk in 0..n_blocks {
+                bytes.extend_from_slice(&q4k_block_bytes(seed.wrapping_mul(131).wrapping_add(blk as u64)));
+            }
+            tensors.push(TensorDef { name: name.into(), dims, ty: 12, bytes });
+        } else {
+            let vals = gen_f32(ne, seed, scale);
+            let mut bytes = Vec::with_capacity(ne * 4);
+            for v in vals { bytes.extend_from_slice(&v.to_le_bytes()); }
+            tensors.push(TensorDef { name: name.into(), dims, ty: 0, bytes });
+        }
+    };
+    let qd = (n_head * hd) as u64;
+    let kvd = (n_kv * hd) as u64;
+    push_t(&mut tensors, "token_embd.weight", vec![h as u64, vocab as u64], 11, 0.5);
+    push_t(&mut tensors, "output.weight", vec![h as u64, vocab as u64], 12, 0.1);
+    push_t(&mut tensors, "output_norm.weight", vec![h as u64], 13, 1.0);
+    for l in 0..n_layer {
+        let s = 100 + l as u64 * 40;
+        push_t(&mut tensors, &format!("blk.{l}.attn_q.weight"), vec![h as u64, qd], s + 1, 0.05);
+        push_t(&mut tensors, &format!("blk.{l}.attn_k.weight"), vec![h as u64, kvd], s + 2, 0.05);
+        push_t(&mut tensors, &format!("blk.{l}.attn_v.weight"), vec![h as u64, kvd], s + 3, 0.05);
+        push_t(&mut tensors, &format!("blk.{l}.attn_gate.weight"), vec![h as u64, qd], s + 4, 0.05);
+        push_t(&mut tensors, &format!("blk.{l}.attn_output.weight"), vec![qd, h as u64], s + 5, 0.05);
+        push_t(&mut tensors, &format!("blk.{l}.ffn_gate.weight"), vec![h as u64, n_ff as u64], s + 6, 0.05);
+        push_t(&mut tensors, &format!("blk.{l}.ffn_up.weight"), vec![h as u64, n_ff as u64], s + 7, 0.05);
+        push_t(&mut tensors, &format!("blk.{l}.ffn_down.weight"), vec![n_ff as u64, h as u64], s + 8, 0.05);
+        push_t(&mut tensors, &format!("blk.{l}.attn_norm.weight"), vec![h as u64], s + 9, 1.0);
+        push_t(&mut tensors, &format!("blk.{l}.post_attention_norm.weight"), vec![h as u64], s + 10, 1.0);
+        push_t(&mut tensors, &format!("blk.{l}.ffn_norm.weight"), vec![h as u64], s + 11, 1.0);
+        push_t(&mut tensors, &format!("blk.{l}.post_ffw_norm.weight"), vec![h as u64], s + 12, 1.0);
+        push_t(&mut tensors, &format!("blk.{l}.attn_q_norm.weight"), vec![hd as u64], s + 13, 1.0);
+        push_t(&mut tensors, &format!("blk.{l}.attn_k_norm.weight"), vec![hd as u64], s + 14, 1.0);
+    }
+    write_gguf(&tmp, &kv, n_kv_cnt, &tensors)?;
+    let g = Arc::new(Gguf::open(&tmp)?);
+    sidecar::build(&g, &qsc, 4096)?;
+    let sc = sidecar::Sidecar::open(&qsc)?;
+
+    // Prefix > n_swa (=16) so SWA ring wrap is exercised!
+    let prefix: Vec<u32> = (0..24u32).map(|i| 1 + (i * 13) % 240).collect();
+    let s0: Vec<u32> = vec![10, 20, 30];
+    let s1: Vec<u32> = vec![40, 50, 60, 70, 80, 90, 100, 110, 120];
+    let s2: Vec<u32> = vec![130];
+    let s3: Vec<u32> = vec![140, 150, 160, 170, 180];
+    let s4: Vec<u32> = vec![190, 200, 210, 220, 230, 240, 5, 15, 25, 35, 45];
+    let suffixes: Vec<&[u32]> = vec![&s0, &s1, &s2, &s3, &s4];
+    let rev_suffixes: Vec<&[u32]> = suffixes.iter().rev().copied().collect();
+
+    // 1. TP=1: sequential reference vs segmented batch + order invariance + prefix immutability + edge cases
+    {
+        let mut eng = GlimmerQ4kCuda::open(Device::get(0)?, g.clone(), &sc, 128, 64, None)?;
+        let mut seq_ref = Vec::with_capacity(suffixes.len());
+        for suf in &suffixes {
+            let mut full = prefix.clone();
+            full.extend_from_slice(suf);
+            eng.reset()?;
+            let (l, _) = eng.eval_logits(&full)?;
+            seq_ref.push(l);
+        }
+
+        // Cold segmented batch
+        eng.reset()?;
+        let (bat_fwd, cached_cold) = eng.eval_logits_batch(&prefix, &suffixes)?;
+        assert_eq!(cached_cold, (suffixes.len() - 1) * prefix.len());
+        assert_eq!(bat_fwd.len(), suffixes.len());
+
+        // Warm segmented batch in reversed order (tests both exact prefix reuse AND order invariance!)
+        let (bat_rev, cached_warm) = eng.eval_logits_batch(&prefix, &rev_suffixes)?;
+        assert_eq!(cached_warm, suffixes.len() * prefix.len());
+
+        let mut max_seq_diff = 0.0f32;
+        let mut max_rev_diff = 0.0f32;
+        for (i, (ref_l, fwd_l)) in seq_ref.iter().zip(&bat_fwd).enumerate() {
+            let rev_l = &bat_rev[suffixes.len() - 1 - i];
+            let d_seq = ref_l.iter().zip(fwd_l).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            let d_rev = fwd_l.iter().zip(rev_l).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            max_seq_diff = max_seq_diff.max(d_seq);
+            max_rev_diff = max_rev_diff.max(d_rev);
+            let arg_ref = ref_l.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
+            let arg_fwd = fwd_l.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
+            assert_eq!(arg_ref, arg_fwd, "TP=1 seg {i} argmax mismatch ({arg_ref} vs {arg_fwd})");
+        }
+        eprintln!(
+            "GlimmerQ4kCuda TP=1 eval_logits_batch: max_seq_diff={max_seq_diff:.6}, order_rev_diff={max_rev_diff:.6}"
+        );
+        assert!(max_seq_diff < 5e-2, "TP=1 max_seq_diff={max_seq_diff:.6}");
+        assert!(max_rev_diff < 1e-4, "TP=1 order_rev_diff={max_rev_diff:.6}");
+
+        // Edge cases: Q=0, Q=1, empty prefix, empty suffix error, ctx overflow error, follow-up decode
+        assert!(eng.eval_logits_batch(&prefix, &[])?.0.is_empty());
+        assert!(eng.eval_logits_batch(&prefix, &[&[][..]]).is_err());
+        let (q1, _) = eng.eval_logits_batch(&prefix, &[&s0[..]])?;
+        assert_eq!(q1.len(), 1);
+        let (ep, _) = eng.eval_logits_batch(&[], &[&s0[..], &s1[..]])?;
+        assert_eq!(ep.len(), 2);
+        let too_long = vec![1u32; 120];
+        assert!(eng.eval_logits_batch(&prefix, &[&too_long[..]]).is_err());
+
+        // Multi-sub-batch consistency (Q=18 > GLIMMER_MAX_SMALL_M=16)
+        let many: Vec<&[u32]> = (0..18).map(|i| suffixes[i % suffixes.len()]).collect();
+        let (bat_many, _) = eng.eval_logits_batch(&prefix, &many)?;
+        assert_eq!(bat_many.len(), 18);
+        let d_sub = bat_many[0].iter().zip(&bat_many[15]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(d_sub < 1e-3, "TP=1 cross-sub-batch diff={d_sub:.6}");
+    }
+
+    // 2. TP=2: segmented batch parity & order invariance across two GPUs
+    if n_dev >= 2 {
+        let mut tp2 = TpNGlimmer::open(
+            vec![Device::get(0)?, Device::get(1)?],
+            g.clone(),
+            &qsc,
+            128,
+            16,
+            None,
+        )?;
+        let mut seq_ref = Vec::with_capacity(suffixes.len());
+        for suf in &suffixes {
+            let mut full = prefix.clone();
+            full.extend_from_slice(suf);
+            tp2.reset()?;
+            let (l, _) = tp2.eval_logits(&full)?;
+            seq_ref.push(l);
+        }
+        tp2.reset()?;
+        let (bat_fwd, cached_cold) = tp2.eval_logits_batch(&prefix, &suffixes)?;
+        assert_eq!(cached_cold, (suffixes.len() - 1) * prefix.len());
+        let (bat_rev, cached_warm) = tp2.eval_logits_batch(&prefix, &rev_suffixes)?;
+        assert_eq!(cached_warm, suffixes.len() * prefix.len());
+
+        let mut max_seq_diff = 0.0f32;
+        let mut max_rev_diff = 0.0f32;
+        for (i, (ref_l, fwd_l)) in seq_ref.iter().zip(&bat_fwd).enumerate() {
+            let rev_l = &bat_rev[suffixes.len() - 1 - i];
+            let d_seq = ref_l.iter().zip(fwd_l).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            let d_rev = fwd_l.iter().zip(rev_l).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            max_seq_diff = max_seq_diff.max(d_seq);
+            max_rev_diff = max_rev_diff.max(d_rev);
+            let arg_ref = ref_l.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
+            let arg_fwd = fwd_l.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
+            assert_eq!(arg_ref, arg_fwd, "TP=2 seg {i} argmax mismatch ({arg_ref} vs {arg_fwd})");
+        }
+        eprintln!(
+            "TpNGlimmer TP=2 eval_logits_batch: max_seq_diff={max_seq_diff:.6}, order_rev_diff={max_rev_diff:.6}"
+        );
+        // On Ampere TP=2, crossing chunk/AllReduce boundaries between cold sequential (`prefix ++ suf`)
+        // and primed segmented batches introduces BF16/FP8 reduction-order drift (~0.07 on toy weights),
+        // while exact order invariance (`order_rev_diff == 0.0`) proves zero cross-segment leakage.
+        assert!(max_seq_diff < 0.12, "TP=2 max_seq_diff={max_seq_diff:.6}");
+        assert!(max_rev_diff == 0.0, "TP=2 order_rev_diff={max_rev_diff:.6}");
+    }
+
+    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::remove_file(&qsc);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires GLIMMER_TEST_GGUF (e.g. Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf)"]
+fn glimmer_q4k_eval_logits_batch_real_bench() -> Result<()> {
+    use cuda::glimmer_q4k::TpNGlimmer;
+    init()?;
+    let path = std::path::PathBuf::from(
+        std::env::var("GLIMMER_TEST_GGUF")
+            .unwrap_or_else(|_| "/home/eran/work/models/glimmer/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf".into()),
+    );
+    let qsc = path.with_extension("qsc");
+    let g = Arc::new(Gguf::open(&path)?);
+    if !qsc.exists() {
+        sidecar::build(&g, &qsc, 4096)?;
+    }
+    let sc = sidecar::Sidecar::open(&qsc)?;
+    let tp: usize = std::env::var("GLIMMER_TEST_TP").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let devs: Vec<Device> = match std::env::var("GLIMMER_TEST_DEVS") {
+        Ok(s) => s
+            .split(',')
+            .map(|p| Device::get(p.trim().parse::<usize>().unwrap()))
+            .collect::<Result<Vec<_>>>()?,
+        Err(_) => (0..tp).map(Device::get).collect::<Result<Vec<_>>>()?,
+    };
+
+    // Realistic /v1/decisions workload: 512-tok shared context prefix + Q=8 independent 32-tok question suffixes.
+    let prefix: Vec<u32> = (0..512u32).map(|i| 100 + (i * 37) % 30000).collect();
+    let sufs_owned: Vec<Vec<u32>> = (0..8u32)
+        .map(|q| (0..32u32).map(|i| 500 + ((q * 997 + i * 53) % 30000)).collect())
+        .collect();
+    let suffixes: Vec<&[u32]> = sufs_owned.iter().map(|v| v.as_slice()).collect();
+    let rev_suffixes: Vec<&[u32]> = suffixes.iter().rev().copied().collect();
+
+    if devs.len() == 1 {
+        let mut eng = GlimmerQ4kCuda::open(devs[0], g.clone(), &sc, 2048, 512, None)?;
+        // Warmup + sequential baseline (prefix primed once, then Q=8 eval_logits reusing prefix)
+        eng.reset()?;
+        let _ = eng.prime_prefix(&prefix)?;
+        let mut seq_ref = Vec::with_capacity(suffixes.len());
+        let t_seq = std::time::Instant::now();
+        for suf in &suffixes {
+            let mut full = prefix.clone();
+            full.extend_from_slice(suf);
+            let (l, _) = eng.eval_logits(&full)?;
+            seq_ref.push(l);
+        }
+        let seq_ms = t_seq.elapsed().as_secs_f64() * 1e3;
+
+        // Warmup segmented
+        eng.reset()?;
+        let _ = eng.eval_logits_batch(&prefix, &suffixes)?;
+
+        // Timed warm segmented (prefix already live)
+        let t_bat = std::time::Instant::now();
+        let (bat_fwd, cached) = eng.eval_logits_batch(&prefix, &suffixes)?;
+        let bat_ms = t_bat.elapsed().as_secs_f64() * 1e3;
+        let (bat_rev, _) = eng.eval_logits_batch(&prefix, &rev_suffixes)?;
+
+        let mut max_seq = 0.0f32;
+        let mut max_rev = 0.0f32;
+        let mut min_cos = 1.0f64;
+        let mut arg_ok = 0usize;
+        for i in 0..suffixes.len() {
+            let d_s = seq_ref[i].iter().zip(&bat_fwd[i]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            let d_r = bat_fwd[i].iter().zip(&bat_rev[suffixes.len() - 1 - i]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            let dot: f64 = seq_ref[i].iter().zip(&bat_fwd[i]).map(|(&a, &b)| a as f64 * b as f64).sum();
+            let na = seq_ref[i].iter().map(|&a| (a as f64) * (a as f64)).sum::<f64>().sqrt();
+            let nb = bat_fwd[i].iter().map(|&b| (b as f64) * (b as f64)).sum::<f64>().sqrt();
+            min_cos = min_cos.min(dot / (na * nb));
+            max_seq = max_seq.max(d_s);
+            max_rev = max_rev.max(d_r);
+            let a1 = seq_ref[i].iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
+            let a2 = bat_fwd[i].iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
+            if a1 == a2 { arg_ok += 1; }
+        }
+        eprintln!(
+            "REAL Glimmer 30B Q4_K TP=1 (P=512, Q=8x32): seq={seq_ms:.2} ms, bat={bat_ms:.2} ms, speedup={:.2}x, cached={cached}, argmax={arg_ok}/{}, min_cos={min_cos:.6}, max_seq_diff={max_seq:.6}, order_rev_diff={max_rev:.6}",
+            seq_ms / bat_ms,
+            suffixes.len()
+        );
+        assert_eq!(max_rev, 0.0, "order invariance broken");
+        assert!(min_cos > 0.999, "min_cos={min_cos:.6}");
+    } else {
+        let mut tp_eng = TpNGlimmer::open(devs.clone(), g.clone(), &qsc, 2048, 512, None)?;
+        tp_eng.reset()?;
+        let _ = tp_eng.prime_prefix(&prefix)?;
+        let mut seq_ref = Vec::with_capacity(suffixes.len());
+        let t_seq = std::time::Instant::now();
+        for suf in &suffixes {
+            let mut full = prefix.clone();
+            full.extend_from_slice(suf);
+            let (l, _) = tp_eng.eval_logits(&full)?;
+            seq_ref.push(l);
+        }
+        let seq_ms = t_seq.elapsed().as_secs_f64() * 1e3;
+
+        tp_eng.reset()?;
+        let _ = tp_eng.eval_logits_batch(&prefix, &suffixes)?;
+
+        let t_bat = std::time::Instant::now();
+        let (bat_fwd, cached) = tp_eng.eval_logits_batch(&prefix, &suffixes)?;
+        let bat_ms = t_bat.elapsed().as_secs_f64() * 1e3;
+        let (bat_rev, _) = tp_eng.eval_logits_batch(&prefix, &rev_suffixes)?;
+
+        let mut max_seq = 0.0f32;
+        let mut max_rev = 0.0f32;
+        let mut min_cos = 1.0f64;
+        let mut arg_ok = 0usize;
+        for i in 0..suffixes.len() {
+            let d_s = seq_ref[i].iter().zip(&bat_fwd[i]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            let d_r = bat_fwd[i].iter().zip(&bat_rev[suffixes.len() - 1 - i]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            let dot: f64 = seq_ref[i].iter().zip(&bat_fwd[i]).map(|(&a, &b)| a as f64 * b as f64).sum();
+            let na = seq_ref[i].iter().map(|&a| (a as f64) * (a as f64)).sum::<f64>().sqrt();
+            let nb = bat_fwd[i].iter().map(|&b| (b as f64) * (b as f64)).sum::<f64>().sqrt();
+            min_cos = min_cos.min(dot / (na * nb));
+            max_seq = max_seq.max(d_s);
+            max_rev = max_rev.max(d_r);
+            let a1 = seq_ref[i].iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
+            let a2 = bat_fwd[i].iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
+            if a1 == a2 { arg_ok += 1; }
+        }
+        eprintln!(
+            "REAL Glimmer 30B Q4_K TP={} (P=512, Q=8x32): seq={seq_ms:.2} ms, bat={bat_ms:.2} ms, speedup={:.2}x, cached={cached}, argmax={arg_ok}/{}, min_cos={min_cos:.6}, max_seq_diff={max_seq:.6}, order_rev_diff={max_rev:.6}",
+            devs.len(),
+            seq_ms / bat_ms,
+            suffixes.len()
+        );
+        assert_eq!(max_rev, 0.0, "order invariance broken");
+        assert!(min_cos > 0.999, "min_cos={min_cos:.6}");
+    }
+    Ok(())
+}
+
+#[test]
+fn glimmer_cuda_kv_snapshot_round_trip() -> Result<()> {
+    let dev = match Device::get(0) {
+        Ok(d) => d,
+        Err(_) => return Ok(()),
+    };
+    let dir = std::env::temp_dir().join(format!("lunatic_glimmer_kv_snap_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    let gguf_path = dir.join("toy_glimmer.gguf");
+    let qsc_path = dir.join("toy_glimmer.qsc");
+
+    let n_layer = 2usize;
+    let h = 256usize;
+    let n_ff = 512usize;
+    let n_head = 4usize;
+    let n_kv = 2usize;
+    let hd = 128usize;
+    let vocab = 256usize;
+    let mut kv = Vec::new();
+    let mut n_kv_cnt = 0u64;
+    macro_rules! kv { ($e:expr) => {{ $e; n_kv_cnt += 1; }}; }
+    kv!(put_kv_str(&mut kv, "general.architecture", "muse-glimmer"));
+    kv!(put_kv_str(&mut kv, "general.name", "Toy-Glimmer-Snap"));
+    kv!(put_kv_u32(&mut kv, "muse-glimmer.block_count", n_layer as u32));
+    kv!(put_kv_u32(&mut kv, "muse-glimmer.embedding_length", h as u32));
+    kv!(put_kv_u32(&mut kv, "muse-glimmer.feed_forward_length", n_ff as u32));
+    kv!(put_kv_u32(&mut kv, "muse-glimmer.attention.head_count", n_head as u32));
+    kv!(put_kv_u32(&mut kv, "muse-glimmer.attention.head_count_kv", n_kv as u32));
+    kv!(put_kv_u32(&mut kv, "muse-glimmer.attention.key_length", hd as u32));
+    kv!(put_kv_u32(&mut kv, "muse-glimmer.attention.value_length", hd as u32));
+    kv!(put_kv_f32(&mut kv, "muse-glimmer.attention.layer_norm_rms_epsilon", 1e-5));
+    kv!(put_kv_f32(&mut kv, "muse-glimmer.rope.freq_base_swa", 500000.0));
+    kv!(put_kv_f32(&mut kv, "muse-glimmer.logit_scale", 0.25));
+    kv!(put_kv_f32(&mut kv, "muse-glimmer.final_logit_softcapping", 20.0));
+    kv!(put_kv_u32(&mut kv, "muse-glimmer.attention.sliding_window", 16));
+    kv!(put_kv_bool_arr(&mut kv, "muse-glimmer.attention.sliding_window_pattern", &[true, false]));
+    kv!(put_kv_u32(&mut kv, "muse-glimmer.context_length", 1024));
+    kv!(put_kv_u32(&mut kv, "tokenizer.ggml.bos_token_id", 1));
+    kv!(put_kv_u32(&mut kv, "tokenizer.ggml.eos_token_id", 2));
+
+    let mut tensors = Vec::new();
+    let push_t = |tensors: &mut Vec<TensorDef>, name: &str, dims: Vec<u64>, seed: u64, scale: f32| {
+        let ne: usize = dims.iter().product::<u64>() as usize;
+        if dims.len() == 2 && (dims[0] as usize) % 256 == 0 {
+            let n_blocks = ne / 256;
+            let mut bytes = Vec::with_capacity(n_blocks * 144);
+            for blk in 0..n_blocks {
+                bytes.extend_from_slice(&q4k_block_bytes(seed.wrapping_mul(131).wrapping_add(blk as u64)));
+            }
+            tensors.push(TensorDef { name: name.into(), dims, ty: 12, bytes });
+        } else {
+            let vals = gen_f32(ne, seed, scale);
+            let mut bytes = Vec::with_capacity(ne * 4);
+            for v in vals { bytes.extend_from_slice(&v.to_le_bytes()); }
+            tensors.push(TensorDef { name: name.into(), dims, ty: 0, bytes });
+        }
+    };
+    let qd = (n_head * hd) as u64;
+    let kvd = (n_kv * hd) as u64;
+    push_t(&mut tensors, "token_embd.weight", vec![h as u64, vocab as u64], 11, 0.5);
+    push_t(&mut tensors, "output.weight", vec![h as u64, vocab as u64], 12, 0.1);
+    push_t(&mut tensors, "output_norm.weight", vec![h as u64], 13, 1.0);
+    for l in 0..n_layer {
+        let s = 100 + l as u64 * 40;
+        push_t(&mut tensors, &format!("blk.{l}.attn_q.weight"), vec![h as u64, qd], s + 1, 0.05);
+        push_t(&mut tensors, &format!("blk.{l}.attn_k.weight"), vec![h as u64, kvd], s + 2, 0.05);
+        push_t(&mut tensors, &format!("blk.{l}.attn_v.weight"), vec![h as u64, kvd], s + 3, 0.05);
+        push_t(&mut tensors, &format!("blk.{l}.attn_gate.weight"), vec![h as u64, qd], s + 4, 0.05);
+        push_t(&mut tensors, &format!("blk.{l}.attn_output.weight"), vec![qd, h as u64], s + 5, 0.05);
+        push_t(&mut tensors, &format!("blk.{l}.ffn_gate.weight"), vec![h as u64, n_ff as u64], s + 6, 0.05);
+        push_t(&mut tensors, &format!("blk.{l}.ffn_up.weight"), vec![h as u64, n_ff as u64], s + 7, 0.05);
+        push_t(&mut tensors, &format!("blk.{l}.ffn_down.weight"), vec![n_ff as u64, h as u64], s + 8, 0.05);
+        push_t(&mut tensors, &format!("blk.{l}.attn_norm.weight"), vec![h as u64], s + 9, 1.0);
+        push_t(&mut tensors, &format!("blk.{l}.post_attention_norm.weight"), vec![h as u64], s + 10, 1.0);
+        push_t(&mut tensors, &format!("blk.{l}.ffn_norm.weight"), vec![h as u64], s + 11, 1.0);
+        push_t(&mut tensors, &format!("blk.{l}.post_ffw_norm.weight"), vec![h as u64], s + 12, 1.0);
+        push_t(&mut tensors, &format!("blk.{l}.attn_q_norm.weight"), vec![hd as u64], s + 13, 1.0);
+        push_t(&mut tensors, &format!("blk.{l}.attn_k_norm.weight"), vec![hd as u64], s + 14, 1.0);
+    }
+    write_gguf(&gguf_path, &kv, n_kv_cnt, &tensors)?;
+    let g = Arc::new(Gguf::open(&gguf_path)?);
+    sidecar::build(&g, &qsc_path, 4096)?;
+    let sc = sidecar::Sidecar::open(&qsc_path)?;
+
+    let turn1: Vec<u32> = (0..24u32).map(|i| 1 + (i * 7) % 240).collect();
+    let turn2_suffix: Vec<u32> = (0..6u32).map(|i| 10 + (i * 11) % 230).collect();
+
+    // ---- 1. GlimmerQ4kCuda ----
+    {
+        let snap_path = dir.join("q4k.kv");
+        let mut r1 = GlimmerQ4kCuda::open(dev.clone(), g.clone(), &sc, 256, 32, None)?;
+        r1.set_kv_snapshot_path(Some(snap_path.clone()))?;
+        let mut t1_out = Vec::new();
+        r1.generate_stream(&turn1, 8, None, &mut |t| { t1_out.push(t); true })?;
+        let saved_hist = r1.tok_hist().to_vec();
+        assert!(r1.save_kv_snapshot()?);
+
+        let mut turn2_prompt = saved_hist.clone();
+        turn2_prompt.extend_from_slice(&turn2_suffix);
+        let mut ref_out = Vec::new();
+        let hit1 = r1.restore_prefix_or_reset(&turn2_prompt)?;
+        assert_eq!(hit1, saved_hist.len());
+        r1.generate_stream(&turn2_prompt[hit1..], 10, None, &mut |t| { ref_out.push(t); true })?;
+
+        let mut r2 = GlimmerQ4kCuda::open(dev.clone(), g.clone(), &sc, 256, 32, None)?;
+        r2.set_kv_snapshot_path(Some(snap_path.clone()))?;
+        assert!(r2.restore_kv_snapshot()?);
+        assert_eq!(r2.tok_hist(), saved_hist.as_slice());
+
+        let mut got_out = Vec::new();
+        let hit2 = r2.restore_prefix_or_reset(&turn2_prompt)?;
+        assert_eq!(hit2, saved_hist.len());
+        r2.generate_stream(&turn2_prompt[hit2..], 10, None, &mut |t| { got_out.push(t); true })?;
+        assert_eq!(r2.last_prefix_hit, saved_hist.len());
+        assert_eq!(got_out, ref_out, "GlimmerQ4kCuda restored Turn-2 output must be bit-exact");
+
+        // Mismatched ctx -> ignored cleanly.
+        let mut r_bad = GlimmerQ4kCuda::open(dev.clone(), g.clone(), &sc, 512, 32, None)?;
+        r_bad.set_kv_snapshot_path(Some(snap_path.clone()))?;
+        assert!(!r_bad.restore_kv_snapshot()?);
+        assert!(r_bad.tok_hist().is_empty());
+
+        // Truncated/corrupt -> ignored cleanly.
+        std::fs::write(&snap_path, b"QKC1short")?;
+        assert!(!r2.restore_kv_snapshot()?);
+        assert!(r2.tok_hist().is_empty());
+    }
+
+    // ---- 2. GlimmerCuda (general engine) ----
+    {
+        let snap_path = dir.join("gen.kv");
+        let mut r1 = cuda::GlimmerCuda::open_default(&g, &sc, 256, 32, false, None, 0, Some(0))?;
+        r1.set_kv_snapshot_path(Some(snap_path.clone()))?;
+        let mut t1_out = Vec::new();
+        r1.generate_stream(&turn1, 8, None, &mut |t| { t1_out.push(t); true })?;
+        let saved_hist = r1.tok_hist().to_vec();
+        assert!(r1.save_kv_snapshot()?);
+
+        let mut turn2_prompt = saved_hist.clone();
+        turn2_prompt.extend_from_slice(&turn2_suffix);
+        let mut ref_out = Vec::new();
+        r1.generate_stream(&turn2_prompt, 10, None, &mut |t| { ref_out.push(t); true })?;
+
+        let mut r2 = cuda::GlimmerCuda::open_default(&g, &sc, 256, 32, false, None, 0, Some(0))?;
+        r2.set_kv_snapshot_path(Some(snap_path.clone()))?;
+        assert!(r2.restore_kv_snapshot()?);
+        assert_eq!(r2.tok_hist(), saved_hist.as_slice());
+
+        let mut got_out = Vec::new();
+        r2.generate_stream(&turn2_prompt, 10, None, &mut |t| { got_out.push(t); true })?;
+        assert_eq!(r2.last_prefix_hit(), saved_hist.len());
+        assert_eq!(got_out, ref_out, "GlimmerCuda restored Turn-2 output must be bit-exact");
+
+        // Mismatched ctx -> ignored cleanly.
+        let mut r_bad = cuda::GlimmerCuda::open_default(&g, &sc, 512, 32, false, None, 0, Some(0))?;
+        r_bad.set_kv_snapshot_path(Some(snap_path.clone()))?;
+        assert!(!r_bad.restore_kv_snapshot()?);
+        assert!(r_bad.tok_hist().is_empty());
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    eprintln!("GlimmerQ4kCuda & GlimmerCuda KV snapshot round-trip PASSED!");
+    Ok(())
+}
+
+#[test]
+#[ignore]
+fn glimmer_real_kv_snapshot_bench() -> Result<()> {
+    let model_path = std::env::var("GLIMMER_TEST_GGUF")
+        .unwrap_or_else(|_| "/home/eran/work/models/glimmer/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf".into());
+    let draft_path = std::env::var("GLIMMER_TEST_DRAFT")
+        .unwrap_or_else(|_| "/home/eran/work/models/glimmer/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf".into());
+    let dev_idx: usize = std::env::var("GLIMMER_TEST_DEV").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
+    let dev = Device::get(dev_idx)?;
+    let g = Arc::new(Gguf::open(Path::new(&model_path))?);
+    let sc_path = Path::new(&model_path).with_extension("qsc");
+    let sc = sidecar::Sidecar::open(&sc_path)?;
+    let snap_path = std::path::PathBuf::from("/dev/shm/glimmer_bench_test.kv");
+    let _ = std::fs::remove_file(&snap_path);
+
+    let turn1: Vec<u32> = (0..2048u32).map(|i| 100 + (i * 37) % 30_000).collect();
+    let turn2_suffix: Vec<u32> = (0..16u32).map(|i| 500 + (i * 19) % 20_000).collect();
+
+    let mut r1 = GlimmerQ4kCuda::open(
+        dev.clone(),
+        g.clone(),
+        &sc,
+        8192,
+        512,
+        Some(Path::new(&draft_path)),
+    )?;
+    r1.set_kv_snapshot_path(Some(snap_path.clone()))?;
+    let mut t1_out = Vec::new();
+    let t_cold = std::time::Instant::now();
+    r1.generate_stream_dflash(&turn1, 32, &mut |t| { t1_out.push(t); true })?;
+    let cold_ms = t_cold.elapsed().as_secs_f64() * 1e3;
+    let saved_hist = r1.tok_hist().to_vec();
+    let t_save = std::time::Instant::now();
+    assert!(r1.save_kv_snapshot()?);
+    let save_ms = t_save.elapsed().as_secs_f64() * 1e3;
+    let file_mib = std::fs::metadata(&snap_path)?.len() as f64 / 1_048_576.0;
+
+    let mut turn2_prompt = saved_hist.clone();
+    turn2_prompt.extend_from_slice(&turn2_suffix);
+    let mut ref_out = Vec::new();
+    let hit1 = r1.restore_prefix_or_reset(&turn2_prompt)?;
+    assert_eq!(hit1, saved_hist.len());
+    r1.generate_stream_dflash(&turn2_prompt[hit1..], 32, &mut |t| { ref_out.push(t); true })?;
+    drop(r1);
+
+    let mut r2 = GlimmerQ4kCuda::open(
+        dev,
+        g.clone(),
+        &sc,
+        8192,
+        512,
+        Some(Path::new(&draft_path)),
+    )?;
+    r2.set_kv_snapshot_path(Some(snap_path.clone()))?;
+    let t_rest = std::time::Instant::now();
+    assert!(r2.restore_kv_snapshot()?);
+    let rest_ms = t_rest.elapsed().as_secs_f64() * 1e3;
+
+    let mut got_out = Vec::new();
+    let t_warm = std::time::Instant::now();
+    let hit2 = r2.restore_prefix_or_reset(&turn2_prompt)?;
+    assert_eq!(hit2, saved_hist.len());
+    r2.generate_stream_dflash(&turn2_prompt[hit2..], 32, &mut |t| { got_out.push(t); true })?;
+    let warm_ms = t_warm.elapsed().as_secs_f64() * 1e3;
+    let exact = got_out.iter().zip(&ref_out).filter(|(a, b)| a == b).count();
+    let _ = std::fs::remove_file(&snap_path);
+    eprintln!(
+        "REAL Glimmer 30B Q4_K + DFlash-2 KV snapshot (2048+32 tok, {file_mib:.1} MiB): save={save_ms:.1} ms, restore={rest_ms:.1} ms, cold_turn1={cold_ms:.1} ms, restored_turn2={warm_ms:.1} ms, hit={}/{}, exact={exact}/{}",
+        r2.last_prefix_hit,
+        saved_hist.len(),
+        ref_out.len()
+    );
+    assert_eq!(r2.last_prefix_hit, saved_hist.len());
+    assert_eq!(got_out, ref_out, "real 30B + DFlash-2 restored Turn-2 output must be bit-exact");
     Ok(())
 }

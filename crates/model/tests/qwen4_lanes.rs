@@ -267,7 +267,7 @@ fn agreement(s: &Setup, eng: &mut Qwen4Gpu, prompt: &[u32], reply: &[u32], sampl
 fn replies_in_lanes_follow_the_target_as_single_ones_do() -> Result<()> {
     let Some(s) = setup()? else { return Ok(()) };
     let r = &mut Rng(4242);
-    let cfg = SampleCfg { temp: 0.15, top_k: 20, top_p: 0.95, min_p: 0.0 };
+    let cfg = SampleCfg { temp: 0.15, top_k: 20, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 };
     for (drafter, sampled) in [(true, false), (true, true), (false, false), (false, true)] {
         let mut eng = s.engine(1024, drafter, 4, 4)?;
         // `agreement()` replays M=1 with the same RNG seed, which tests the `--spec-reject off` seeded-identity mode.
@@ -335,7 +335,7 @@ fn spec_reject_lanes_accept_repeat_and_preserve_state() -> Result<()> {
     let prev_vr = std::env::var("LUNATIC_VERIFY_ROWS").ok();
     // SAFETY: `setup()` holds `GPU_TEST_LOCK`, serializing tests in this binary.
     unsafe { std::env::set_var("LUNATIC_VERIFY_ROWS", "all") };
-    let cfg = SampleCfg { temp: 0.15, top_k: 20, top_p: 0.95, min_p: 0.0 };
+    let cfg = SampleCfg { temp: 0.15, top_k: 20, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 };
     let r = &mut Rng(9001);
     let prompts: Vec<Vec<u32>> = (0..3)
         .map(|_| {
@@ -572,6 +572,88 @@ fn lanes_run_on_while_a_newcomer_prefills() -> Result<()> {
     Ok(())
 }
 
+/// A disconnected sink can stop inside an accepted draft while another prompt is between chunks.
+/// Closing that lane must leave the live prefill state intact, including the drafter's rings.
+#[test]
+fn stopping_inside_a_draft_preserves_the_newcomers_prefill() -> Result<()> {
+    let Some(s) = setup()? else { return Ok(()) };
+    if !model::qwen4_decode_ahead::decode_ahead_enabled() {
+        return Ok(());
+    }
+    let mut eng = s.engine(1024, true, 2, 2)?;
+    assert!(eng.decode_ahead_active());
+    assert!(eng.relax_think().is_none());
+    eng.set_prefill_chunk_cap(Some(64));
+    let mut r = Rng(404);
+    let (prompt, newcomer) = (r.tokens(60), r.tokens(128));
+
+    // Seed a prediction with the prompt's last two tokens and the target's own greedy continuation.
+    // This gives the lookup a matching trigram as soon as the first token is emitted.
+    let plain = LaneRequest { n_draft: 0, ..request(&prompt, 4) };
+    let greedy = serve(&s, &mut eng, &[plain], &[0], 2)?.remove(0).toks;
+    assert_eq!(greedy.len(), 4);
+    let hint = [&prompt[prompt.len() - 2..], &greedy[..]].concat();
+    let req = LaneRequest { prediction: Some(&hint), ..request(&prompt, 8) };
+
+    let mut run = |stop: bool| -> Result<(Option<u32>, State)> {
+        eng.reset_state(&s.gpu)?;
+        let (old, _, first) = s.admit(&mut eng, &req)?;
+        assert_eq!(first, greedy[0]);
+        let old_state = eng.conversation_state(&s.gpu, Some(old), prompt.len())?;
+        let mut pauses = 0;
+        let joined = eng.lane_admit(&s.gpu, Some(&s.toy.sc), &request(&newcomer, 8), &mut |eng| {
+            pauses += 1;
+            let report = eng.last_prefix_report().clone();
+            let before = eng.conversation_state(&s.gpu, None, 64)?;
+            let rows = eng.lane_totals().rows;
+            let mut sent = Vec::new();
+            let ended = eng.lanes_round(&s.gpu, Some(&s.toy.sc), &mut |lane, tok| {
+                assert_eq!(lane, old);
+                sent.push(tok);
+                !stop
+            })?;
+            assert!(eng.lane_totals().rows > rows + 1, "no draft was verified");
+            if stop {
+                assert_eq!(ended, [(old, LaneEnd::Stopped)]);
+                assert_eq!(sent, [greedy[1]]);
+            } else {
+                assert!(sent.len() >= 2, "the control round must accept a draft");
+                assert_eq!(sent[0], greedy[1]);
+            }
+            assert_same(&eng.conversation_state(&s.gpu, None, 64)?, &before, "live state between chunks");
+            assert_eq!(eng.last_prefix_report(), &report);
+            Ok(true)
+        })?;
+        assert_eq!(pauses, 1);
+        let Admission::Lane(lane) = joined.outcome else { panic!("newcomer was not admitted") };
+        let state = eng.conversation_state(&s.gpu, Some(lane), newcomer.len())?;
+        if stop {
+            // A retry starts at the old prompt. No row of the discarded draft may count as a hit.
+            let retry = [&prompt[..], &greedy[..2]].concat();
+            let (hit, restored) = s.resumed(&mut eng, &retry)?;
+            assert_eq!(hit, prompt.len());
+            assert_same(&restored, &old_state, "the stopped lane's prompt");
+        }
+        Ok((joined.first, state))
+    };
+    let (first, want) = run(false)?;
+    let (got_first, got) = run(true)?;
+    assert_eq!(got_first, first);
+    assert_same(&got, &want, "newcomer after the interrupted round");
+    // A callback error must also release the live slot. Outside a pause the exact rewind still runs.
+    eng.reset_state(&s.gpu)?;
+    let (old, _, _) = s.admit(&mut eng, &req)?;
+    let failed = eng.lane_admit(&s.gpu, Some(&s.toy.sc), &request(&newcomer, 8), &mut |_| {
+        anyhow::bail!("stop prefill")
+    });
+    assert!(matches!(failed, Err(e) if e.to_string().contains("stop prefill")));
+    let ended = eng.lanes_round(&s.gpu, Some(&s.toy.sc), &mut |_, _| false)?;
+    assert_eq!(ended, [(old, LaneEnd::Stopped)]);
+    let retry = [&prompt[..], &greedy[..2]].concat();
+    assert_eq!(eng.restore_prefix_or_reset(&s.gpu, &retry, false)?, prompt.len() + 1);
+    Ok(())
+}
+
 /// A lane outgrows its bank's storage and moves to a larger one, beside another lane: as if there had been room at once.
 /// Where memory forbids it, the lane ends alone, with everything it said in the prefix cache, and the other goes on.
 #[test]
@@ -726,7 +808,7 @@ fn the_prefix_cache_survives_random_lanes() -> Result<()> {
 fn a_lone_request_does_not_notice_lanes() -> Result<()> {
     let Some(s) = setup()? else { return Ok(()) };
     let r = &mut Rng(31);
-    let cfg = SampleCfg { temp: 0.6, top_k: 20, top_p: 0.95, min_p: 0.0 };
+    let cfg = SampleCfg { temp: 0.6, top_k: 20, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 };
     let prompts: Vec<Vec<u32>> = [40, 90, 300].map(|n| r.tokens(n)).into();
     let mut all = Vec::new();
     for lanes in [0, 4] {
@@ -1112,7 +1194,7 @@ fn lanes_and_everything_else_share_one_prefix_cache() -> Result<()> {
     let steps: usize = std::env::var("LANES_STEPS").ok().map_or(150, |v| v.parse().unwrap());
     let first_seed: u64 = std::env::var("LANES_SEED").ok().map_or(1, |v| v.parse().unwrap());
     let seeds: u64 = std::env::var("LANES_SEEDS").ok().map_or(3, |v| v.parse().unwrap());
-    let cfg = SampleCfg { temp: 0.3, top_k: 20, top_p: 0.95, min_p: 0.0 };
+    let cfg = SampleCfg { temp: 0.3, top_k: 20, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 };
     let (mut whole, mut mixed, mut unknown, mut lowest) = (0, 0, 0, std::collections::BTreeMap::new());
     let mut did = std::collections::BTreeMap::<&str, usize>::new();
     for seed in first_seed..first_seed + seeds {
@@ -1429,7 +1511,7 @@ fn lanes_admit_batch_matches_single_admit_and_handles_edge_cases() -> Result<()>
     let Some(s) = setup()? else { return Ok(()) };
     let r = &mut Rng(707);
     let prompts = [r.tokens(96), r.tokens(104), r.tokens(112)];
-    let cfg = SampleCfg { temp: 0.7, top_k: 40, top_p: 0.95, min_p: 0.0 };
+    let cfg = SampleCfg { temp: 0.7, top_k: 40, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 };
 
     // 1. Greedy + sampled parity against sequential `lane_admit`.
     for sampled in [false, true] {
@@ -1555,7 +1637,7 @@ fn segmented_cold_lane_admit_matches_single_and_handles_identicals_and_cancel() 
     let p103 = r.tokens(103); // non-4-aligned (103 % 4 == 3) -> exercises raw indexer tail copy!
     let p128 = r.tokens(128);
     let p77 = r.tokens(77);   // non-4-aligned (77 % 4 == 1)
-    let cfg = SampleCfg { temp: 0.65, top_k: 40, top_p: 0.95, min_p: 0.0 };
+    let cfg = SampleCfg { temp: 0.65, top_k: 40, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 };
 
     // 1. Dense-only (48, 63), sparse-only (72, 103, 128), and cross-threshold (64, 103, 128) cold batches,
     //    with and without DFlash-2, greedy & sampled.
@@ -1817,7 +1899,7 @@ fn ranked_prefill_tail_m1_and_seg_admit_match_full_logits() -> Result<()> {
     let mut r = Rng(0x4096_5353_CAFE_1234);
     let p1: Vec<u32> = (0..64).map(|_| 3 + r.below(4093) as u32).collect();
     let p2: Vec<u32> = (0..72).map(|_| 3 + r.below(4093) as u32).collect();
-    let scfg = SampleCfg { temp: 0.8, top_k: 20, top_p: 0.95, min_p: 0.05 };
+    let scfg = SampleCfg { temp: 0.8, top_k: 20, top_p: 0.95, min_p: 0.05, presence_penalty: 0.0 };
     let seed1 = 0x1111_2222_3333_4444u64;
     let seed2 = 0x5555_6666_7777_8888u64;
 
@@ -1838,7 +1920,7 @@ fn ranked_prefill_tail_m1_and_seg_admit_match_full_logits() -> Result<()> {
         assert_eq!(a1.outcome, Admission::Done);
 
         // Repeat exact prompt with DIFFERENT wider `top_k = 0` (must NOT have cached sparse logits!).
-        let scfg_wide = SampleCfg { temp: 0.8, top_k: 0, top_p: 0.95, min_p: 0.05 };
+        let scfg_wide = SampleCfg { temp: 0.8, top_k: 0, top_p: 0.95, min_p: 0.05, presence_penalty: 0.0 };
         let want_wide = model::sample::sample(&lg1_ref, &scfg_wide, &mut model::sample::Rng::new(seed1 ^ 0xFF));
         let req1_rep = LaneRequest { prompt: &p1, max_new: 1, n_draft: 0, sample: Some((&scfg_wide, seed1 ^ 0xFF)), prediction: None, shadow_views: &[] };
         let a1_rep = eng_single.lane_admit(&s.gpu, Some(&sc), &req1_rep, &mut |_| Ok(true))?;
@@ -1871,7 +1953,7 @@ fn ranked_prefill_tail_m1_and_seg_admit_match_full_logits() -> Result<()> {
         }
 
         // Exact repeat of `p1` with `top_k = 0` must materialize full logits (proving `cap_logits = None`).
-        let scfg_wide = SampleCfg { temp: 0.8, top_k: 0, top_p: 0.95, min_p: 0.05 };
+        let scfg_wide = SampleCfg { temp: 0.8, top_k: 0, top_p: 0.95, min_p: 0.05, presence_penalty: 0.0 };
         let want_wide = model::sample::sample(&lg1_ref, &scfg_wide, &mut model::sample::Rng::new(seed1 ^ 0xAA));
         let req1_rep = LaneRequest { prompt: &p1, max_new: 1, n_draft: 0, sample: Some((&scfg_wide, seed1 ^ 0xAA)), prediction: None, shadow_views: &[] };
         let a1_rep = eng_seg.lane_admit(&s.gpu, Some(&sc), &req1_rep, &mut |_| Ok(true))?;
@@ -1958,5 +2040,334 @@ fn tight_variable_widths_match_single_conversation() -> Result<()> {
             assert!(cos > 0.9999, "lane {j} drafter rings cosine too low: {cos}");
         }
     }
+    Ok(())
+}
+
+/// Criterion E62 (3-lane batches): `LUNATIC_DECODE_AHEAD=1` and `LUNATIC_DECODE_AHEAD=0` produce
+/// bit-for-bit identical replies and finish reasons across greedy, sampled (`T=1.0`, fixed seed),
+/// and mixed 3-lane batches with staggered lane arrival/departure.
+#[test]
+fn decode_ahead_3_lane_matches_legacy_greedy_and_sampled_bit_for_bit() -> Result<()> {
+    let Some(s) = setup()? else { return Ok(()) };
+    let mut r = Rng(0xDECA_DE01_2026_1230);
+    let p0 = r.tokens(36);
+    let p1 = r.tokens(74); // sparse (> short_limit)
+    let p2 = r.tokens(52);
+    let p3 = r.tokens(88); // joins after one of the first 3 lanes ends
+    let cfg_t1 = SampleCfg { temp: 1.0, top_k: 20, top_p: 0.95, min_p: 0.02, presence_penalty: 0.0 };
+    let cfg_t07 = SampleCfg { temp: 0.7, top_k: 32, top_p: 0.9, min_p: 0.0, presence_penalty: 0.0 };
+
+    let run_batch = |da_val: &str, reqs: &[LaneRequest<'_>], wait: &[usize]| -> Result<Vec<Reply>> {
+        let prev = std::env::var_os("LUNATIC_DECODE_AHEAD");
+        unsafe { std::env::set_var("LUNATIC_DECODE_AHEAD", da_val) };
+        let res = (|| -> Result<Vec<Reply>> {
+            let mut eng = s.engine(1024, true, 4, 3)?;
+            if da_val == "1" {
+                assert!(eng.decode_ahead_active(), "DecodeAhead must be initialized when LUNATIC_DECODE_AHEAD=1");
+            }
+            serve(&s, &mut eng, reqs, wait, 3)
+        })();
+        match prev {
+            Some(v) => unsafe { std::env::set_var("LUNATIC_DECODE_AHEAD", v) },
+            None => unsafe { std::env::remove_var("LUNATIC_DECODE_AHEAD") },
+        }
+        res
+    };
+
+    // 1. Greedy 3-lane batch + 4th newcomer joining mid-flight.
+    let greedy_reqs = [
+        request(&p0, 22),
+        request(&p1, 16),
+        request(&p2, 26),
+        request(&p3, 18),
+    ];
+    let g_da = run_batch("1", &greedy_reqs, &[0, 0, 0, 2])?;
+    let g_ref = run_batch("0", &greedy_reqs, &[0, 0, 0, 2])?;
+    for i in 0..greedy_reqs.len() {
+        assert_eq!(g_da[i].toks, g_ref[i].toks, "3-lane greedy req {i}: DA=1 vs DA=0 reply mismatch");
+        assert_eq!(g_da[i].end, g_ref[i].end, "3-lane greedy req {i}: DA=1 vs DA=0 end mismatch");
+    }
+
+    // 2. Sampled T=1.0 3-lane batch + 4th newcomer joining mid-flight.
+    let sampled_reqs = [
+        LaneRequest { sample: Some((&cfg_t1, 101)), ..request(&p0, 20) },
+        LaneRequest { sample: Some((&cfg_t1, 202)), ..request(&p1, 15) },
+        LaneRequest { sample: Some((&cfg_t1, 303)), ..request(&p2, 24) },
+        LaneRequest { sample: Some((&cfg_t1, 404)), ..request(&p3, 16) },
+    ];
+    let s_da = run_batch("1", &sampled_reqs, &[0, 0, 0, 2])?;
+    let s_ref = run_batch("0", &sampled_reqs, &[0, 0, 0, 2])?;
+    for i in 0..sampled_reqs.len() {
+        assert_eq!(s_da[i].toks, s_ref[i].toks, "3-lane T=1.0 req {i}: DA=1 vs DA=0 reply mismatch");
+        assert_eq!(s_da[i].end, s_ref[i].end, "3-lane T=1.0 req {i}: DA=1 vs DA=0 end mismatch");
+    }
+
+    // 3. Mixed batch (greedy + T=1.0 + T=0.7) exercising Q4_DA_OP==3 per-lane mode switching.
+    let mixed_reqs = [
+        request(&p0, 20),
+        LaneRequest { sample: Some((&cfg_t1, 555)), ..request(&p1, 20) },
+        LaneRequest { sample: Some((&cfg_t07, 777)), ..request(&p2, 20) },
+    ];
+    let m_da = run_batch("1", &mixed_reqs, &[0, 0, 0])?;
+    let m_ref = run_batch("0", &mixed_reqs, &[0, 0, 0])?;
+    for i in 0..mixed_reqs.len() {
+        assert_eq!(m_da[i].toks, m_ref[i].toks, "3-lane mixed req {i}: DA=1 vs DA=0 reply mismatch");
+        assert_eq!(m_da[i].end, m_ref[i].end, "3-lane mixed req {i}: DA=1 vs DA=0 end mismatch");
+    }
+
+    // 4. Multi-lane `set_lane_stops` + custom early-sink stop (`need_exact_rewind`) with sibling lanes still active.
+    let stop_tok = g_ref[0].toks[g_ref[0].toks.len().min(6) - 1];
+    let run_stop_and_rewind = |da_val: &str| -> Result<(Vec<Vec<u32>>, Vec<u32>)> {
+        let prev = std::env::var_os("LUNATIC_DECODE_AHEAD");
+        unsafe { std::env::set_var("LUNATIC_DECODE_AHEAD", da_val) };
+        let res = (|| -> Result<(Vec<Vec<u32>>, Vec<u32>)> {
+            let mut eng = s.engine(1024, true, 4, 3)?;
+            if da_val == "1" {
+                assert!(eng.decode_ahead_active(), "DecodeAhead must be active in stop/rewind test");
+            }
+            let reqs = [
+                request(&p0, 24),
+                LaneRequest { sample: Some((&cfg_t1, 808)), ..request(&p1, 18) },
+                request(&p2, 22),
+            ];
+            let mut toks = vec![Vec::new(); 3];
+            let mut lane_ids = [0usize; 3];
+            for (idx, req) in reqs.iter().enumerate() {
+                let adm = eng.lane_admit(&s.gpu, Some(&s.toy.sc), req, &mut |_| Ok(true))?;
+                let Admission::Lane(l) = adm.outcome else { anyhow::bail!("expected lane admission") };
+                lane_ids[idx] = l;
+                if let Some(f) = adm.first {
+                    toks[idx].push(f);
+                }
+            }
+            // Lane 0 uses GPU `set_lane_stops`; lane 2 uses custom sink stop after 5 tokens (not in `stops` -> `need_exact_rewind`)!
+            eng.set_lane_stops(lane_ids[0], &[stop_tok]);
+            let mut active = [true; 3];
+            while active.iter().any(|&a| a) {
+                let ended = eng.lanes_round(&s.gpu, Some(&s.toy.sc), &mut |l, tok| {
+                    let idx = lane_ids.iter().position(|&id| id == l).unwrap();
+                    toks[idx].push(tok);
+                    if idx == 0 && tok == stop_tok {
+                        return false;
+                    }
+                    if idx == 2 && toks[idx].len() >= 5 {
+                        return false;
+                    }
+                    true
+                })?;
+                for (l, _) in ended {
+                    let idx = lane_ids.iter().position(|&id| id == l).unwrap();
+                    active[idx] = false;
+                }
+            }
+            // Verify lane 2's rewound `GenEnd` prefix checkpoint is exact by continuing from `p2 + toks[2]`.
+            let mut cont_prompt = p2.clone();
+            cont_prompt.extend_from_slice(&toks[2]);
+            let mut cont = Vec::new();
+            let _ = eng.generate_stream_spec(&s.gpu, Some(&s.toy.sc), &cont_prompt, 8, 7, None, None, &[], &mut |t| {
+                cont.push(t);
+                true
+            })?;
+            Ok((toks, cont))
+        })();
+        match prev {
+            Some(v) => unsafe { std::env::set_var("LUNATIC_DECODE_AHEAD", v) },
+            None => unsafe { std::env::remove_var("LUNATIC_DECODE_AHEAD") },
+        }
+        res
+    };
+    let (st_da, cont_da) = run_stop_and_rewind("1")?;
+    let (st_ref, cont_ref) = run_stop_and_rewind("0")?;
+    assert_eq!(st_da, st_ref, "3-lane set_lane_stops + early-sink stop mismatch DA=1 vs DA=0");
+    assert_eq!(cont_da, cont_ref, "3-lane post-need_exact_rewind continuation mismatch DA=1 vs DA=0");
+    Ok(())
+}
+
+/// Long cold prefill when `running_lanes() == 0` (`alone == true`) must still invoke `between`
+/// between chunks so callers can check `short_waiter`, `aside_due`, and cancellation, save a
+/// checkpoint via `save_prefix_ckpt`, admit a short peer, and resume `long` reusing 100% of
+/// already-prefilled chunks with exact parity against uninterrupted cold prefill.
+#[test]
+fn alone_cold_prefill_invokes_between_and_resumes_with_exact_parity() -> Result<()> {
+    let Some(s) = setup()? else { return Ok(()) };
+    let mut eng = s.engine(2048, true, 4, 4)?;
+    eng.set_prefill_chunk_cap(Some(64));
+    let r = &mut Rng(0xA10E_0001);
+    let long = r.tokens(400);
+    let short = r.tokens(48);
+
+    // Uninterrupted cold baseline for `long`.
+    eng.reset_state(&s.gpu)?;
+    let want_first = eng.prefill_fast(&s.gpu, &long, false)?.0;
+    let want_state = eng.conversation_state(&s.gpu, None, long.len())?;
+
+    // Start with zero running lanes (`alone == true`) and yield after 2 chunks (128 tokens).
+    eng.reset_state(&s.gpu)?;
+    assert_eq!(eng.running_lanes(), 0);
+    let mut pauses = 0usize;
+    let first_attempt = eng.lane_admit(&s.gpu, Some(&s.toy.sc), &request(&long, 40), &mut |q4| {
+        pauses += 1;
+        if pauses == 2 {
+            q4.save_prefix_ckpt(&s.gpu, false)?;
+            return Ok(false);
+        }
+        Ok(true)
+    });
+    assert!(
+        first_attempt.is_err() && pauses == 2,
+        "alone == true prefill must invoke `between` and yield at chunk 2 (pauses={pauses}, ok={})",
+        first_attempt.is_ok()
+    );
+    assert_eq!(eng.running_lanes(), 0);
+
+    // Admit a short peer and decode 2 rounds while `long`'s partial checkpoint sits in a bank.
+    let (short_lane, short_cached, short_first) = s.admit(&mut eng, &request(&short, 60))?;
+    assert_eq!(short_cached, 0);
+    let mut out = vec![Vec::new(); 4];
+    out[short_lane].push(short_first);
+    s.rounds(&mut eng, 2, &mut out)?;
+
+    // Resume `long` alongside the running short peer: must reuse 100% of the 128 saved tokens
+    // and reach the exact same first token and conversation state as the uninterrupted run.
+    let mut resume_pauses = 0usize;
+    let resumed = eng.lane_admit(&s.gpu, Some(&s.toy.sc), &request(&long, 40), &mut |q4| {
+        resume_pauses += 1;
+        let _ = q4.lanes_round(&s.gpu, Some(&s.toy.sc), &mut |lane, tok| {
+            out[lane].push(tok);
+            true
+        })?;
+        Ok(true)
+    })?;
+    assert_eq!(resumed.cached_tokens, 128, "resume must reuse 100% of saved chunks");
+    assert_eq!(resumed.first, Some(want_first), "resumed first token must match cold baseline");
+    let Admission::Lane(long_lane) = resumed.outcome else {
+        panic!("expected lane admission, got {:?}", resumed.outcome);
+    };
+    assert!(resume_pauses >= 4, "resumed prefill of 272 remaining tokens at cap=64 should pause >=4 times");
+    assert_same(
+        &eng.conversation_state(&s.gpu, Some(long_lane), long.len())?,
+        &want_state,
+        "resumed alone-yielded long prompt",
+    );
+    eng.lane_end(&s.gpu, long_lane)?;
+    eng.lane_end(&s.gpu, short_lane)?;
+    Ok(())
+}
+
+/// Updating `set_prefill_chunk_cap` inside `between` must take effect on the very next chunk of
+/// the same `lane_admit` call so adaptive contended chunk sizing responds mid-prefill.
+#[test]
+fn dynamic_chunk_cap_update_in_between_applies_to_next_chunk() -> Result<()> {
+    let Some(s) = setup()? else { return Ok(()) };
+    let mut eng = s.engine(2048, false, 4, 4)?;
+    let r = &mut Rng(0xA10E_0002);
+    let peer = r.tokens(48);
+    let long = r.tokens(320);
+
+    eng.reset_state(&s.gpu)?;
+    let (peer_lane, _, _) = s.admit(&mut eng, &request(&peer, 200))?;
+    eng.set_prefill_chunk_cap(Some(64));
+    let mut pauses = 0usize;
+    let admitted = eng.lane_admit(&s.gpu, Some(&s.toy.sc), &request(&long, 20), &mut |q4| {
+        pauses += 1;
+        if pauses == 1 {
+            // Raise chunk cap from 64 -> 128 after chunk 1: remaining 256 tokens take 2 chunks
+            // (128 + 128), so only 1 more middle pause (total 2 pauses instead of 4).
+            q4.set_prefill_chunk_cap(Some(128));
+        }
+        Ok(true)
+    })?;
+    let Admission::Lane(long_lane) = admitted.outcome else {
+        panic!("expected lane admission, got {:?}", admitted.outcome);
+    };
+    assert_eq!(
+        pauses, 2,
+        "dynamic chunk_cap 64->128 after chunk 1 on 320 tokens should produce 2 pauses (64, 128, 128), got {pauses}"
+    );
+    eng.lane_end(&s.gpu, long_lane)?;
+    eng.lane_end(&s.gpu, peer_lane)?;
+    Ok(())
+}
+
+/// Regression probe for `shortlist_observe_slice`:
+/// 1. When an `alone == true` cold prefill yields after saving a partial checkpoint via
+///    `save_prefix_ckpt` (before `df2.observe_tokens` ever ran) and later resumes with
+///    `alone == false` (`cached > 0`), it MUST observe the full prompt including `&prompt[..cached]`.
+/// 2. When conversation A runs Turn 1, then lanes go idle and conversation B runs `alone == true`
+///    (calling `df2.restart_shortlist` and wiping A's dynamic tokens), and A returns warm with
+///    `alone == false` (`cached > 0`), A MUST re-observe its full prompt.
+/// 3. When conversation A returns warm within the SAME shortlist epoch (no intervening
+///    `restart_shortlist`), it MUST skip `&prompt[..cached]` and only observe the uncached tail.
+#[test]
+fn shortlist_observe_reobserves_after_yield_and_epoch_reset_but_skips_same_epoch() -> Result<()> {
+    let Some(s) = setup()? else { return Ok(()) };
+    let mut eng = s.engine(2048, true, 4, 4)?;
+    eng.set_prefill_chunk_cap(Some(64));
+    let r = &mut Rng(0x5107_0001);
+    let long = r.tokens(256);
+    let peer_a = r.tokens(48);
+    let peer_b = r.tokens(52);
+
+    // Scenario 1: `long` yields mid-prefill (`alone == true`) before `df2.observe_tokens` ever runs.
+    eng.reset_state(&s.gpu)?;
+    let mut pauses = 0usize;
+    let yielded = eng.lane_admit(&s.gpu, Some(&s.toy.sc), &request(&long, 40), &mut |q4| {
+        pauses += 1;
+        if pauses == 2 {
+            q4.save_prefix_ckpt(&s.gpu, false)?;
+            return Ok(false);
+        }
+        Ok(true)
+    });
+    assert!(yielded.is_err() && pauses == 2);
+
+    // Admit `peer_a` (`alone == true`, restarts shortlist), then resume `long` (`alone == false`, `cached == 128`).
+    let (peer_lane, _, _) = s.admit(&mut eng, &request(&peer_a, 60))?;
+    let resumed = eng.lane_admit(&s.gpu, Some(&s.toy.sc), &request(&long, 40), &mut |_| Ok(true))?;
+    assert_eq!(resumed.cached_tokens, 128);
+    assert_eq!(
+        eng.last_shortlist_observed_len(),
+        long.len(),
+        "resumed alone-yielded prompt must observe full prompt including never-observed cached prefix"
+    );
+    let Admission::Lane(long_lane) = resumed.outcome else {
+        panic!("expected lane admission");
+    };
+
+    // Scenario 3 (same epoch): close `long_lane` while `peer_lane` stays running (no `restart_shortlist`),
+    // then admit `long` Turn 2 (`alone == false`, `cached == 256`). Must skip the 256 already-observed tokens!
+    eng.lane_end(&s.gpu, long_lane)?;
+    let long_t2 = [&long[..], &r.tokens(32)].concat();
+    let warm_same_epoch = eng.lane_admit(&s.gpu, Some(&s.toy.sc), &request(&long_t2, 40), &mut |_| Ok(true))?;
+    assert_eq!(warm_same_epoch.cached_tokens, long.len());
+    assert_eq!(
+        eng.last_shortlist_observed_len(),
+        32,
+        "warm turn in the same shortlist epoch must only observe the uncached tail"
+    );
+    let Admission::Lane(long_lane2) = warm_same_epoch.outcome else {
+        panic!("expected lane admission");
+    };
+
+    // Scenario 2 (cross-epoch reset): close ALL lanes, admit `peer_b` (`alone == true` -> calls
+    // `restart_shortlist`, wiping `long_t2`'s dynamic shortlist tokens), then admit `long` Turn 3
+    // (`alone == false`, `cached == long_t2.len()`). Must re-observe the FULL prompt!
+    eng.lane_end(&s.gpu, long_lane2)?;
+    eng.lane_end(&s.gpu, peer_lane)?;
+    assert_eq!(eng.running_lanes(), 0);
+    let (peer_b_lane, _, _) = s.admit(&mut eng, &request(&peer_b, 60))?;
+    let long_t3 = [&long_t2[..], &r.tokens(24)].concat();
+    let warm_new_epoch = eng.lane_admit(&s.gpu, Some(&s.toy.sc), &request(&long_t3, 40), &mut |_| Ok(true))?;
+    assert_eq!(warm_new_epoch.cached_tokens, long_t2.len());
+    assert_eq!(
+        eng.last_shortlist_observed_len(),
+        long_t3.len(),
+        "warm turn after an intervening restart_shortlist must re-observe full prompt"
+    );
+    let Admission::Lane(long_lane3) = warm_new_epoch.outcome else {
+        panic!("expected lane admission");
+    };
+    eng.lane_end(&s.gpu, long_lane3)?;
+    eng.lane_end(&s.gpu, peer_b_lane)?;
     Ok(())
 }

@@ -446,5 +446,228 @@ fn flint_tp2_dflash_matches_plain_tp2_and_early_stop() -> Result<()> {
     assert_eq!(short_out.len(), 5);
     assert_eq!(short_out, plain_out[..5]);
 
+    // 4. Sampled (T > 0) TP=2 DFlash-2: low-temp top_k=1 matches greedy, T=0.6 is seeded-reproducible
+    //    and early disconnect does not deadlock rank 1.
+    let near_greedy = cuda::CudaSampleCfg { temp: 1e-5, top_k: 1, top_p: 1.0, min_p: 0.0, presence_penalty: 0.0 };
+    df_tp2.reset()?;
+    let (ng_out, ng_st) = df_tp2.chat_stream_with_prediction(&prompt, 16, Some((&near_greedy, 7)), None, &[], &mut |_| true)?;
+    assert_eq!(ng_out, plain_out[..16], "Flint TP=2 sampled (top_k=1) DFlash diverged from greedy");
+    assert!(ng_st.drafted > 0, "expected Flint TP=2 sampled DFlash to draft tokens");
+
+    let scfg = cuda::CudaSampleCfg { temp: 0.6, top_k: 20, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 };
+    df_tp2.reset()?;
+    let (s1, s1_st) = df_tp2.chat_stream_with_prediction(&prompt, 16, Some((&scfg, 42)), None, &[], &mut |_| true)?;
+    df_tp2.reset()?;
+    let (s2, _) = df_tp2.chat_stream_with_prediction(&prompt, 16, Some((&scfg, 42)), None, &[], &mut |_| true)?;
+    assert_eq!(s1, s2, "Flint TP=2 sampled DFlash must be seeded-reproducible");
+    assert!(s1_st.drafted > 0);
+    df_tp2.reset()?;
+    let mut seen_s = 0usize;
+    let (s_short, _) = df_tp2.chat_stream_with_prediction(&prompt, 16, Some((&scfg, 42)), None, &[], &mut |_| {
+        seen_s += 1;
+        seen_s < 6
+    })?;
+    assert_eq!(s_short, s1[..6]);
+
+    Ok(())
+}
+
+#[test]
+fn tp2_flint_burst_edit_matches_plain_greedy() -> Result<()> {
+    if !cuda::runtime::has_cuda_gpu() {
+        return Ok(());
+    }
+    init()?;
+    let tmp = tempfile::tempdir()?;
+    let gguf_path = tmp.path().join("toy_flint_tp2_burst.gguf");
+    let sc_path = gguf_path.with_extension("qsc");
+    build_toy_flint(&gguf_path)?;
+    let g = gguf::Gguf::open(&gguf_path)?;
+    sidecar::build(&g, &sc_path, 4096)?;
+    let sc = sidecar::Sidecar::open(&sc_path)?;
+
+    let n_dev = Device::count()?;
+    let prompt: Vec<u32> = vec![3, 7, 11, 19, 23, 29, 31, 37];
+    let mut eng = if n_dev >= 2 {
+        CudaEngine::open_flint_from_loaded(&g, &sc, 128, 32, 2, Some("0,1"))?
+    } else {
+        CudaEngine::open_flint_tp2_simulated_on_single_gpu(&g, &sc, Device::get(0)?, 128, 32)?
+    };
+    let (plain_out, plain_st) = eng.generate_stream(&prompt, 24, None, &mut |_| true)?;
+    assert_eq!(plain_out.len(), 24);
+
+    eng.reset()?;
+    let (burst_out, burst_st) =
+        eng.chat_stream_with_prediction(&prompt, 24, None, Some(&plain_out), &[], &mut |_| true)?;
+    assert_eq!(burst_out, plain_out, "Flint TP=2 BurstEdit diverged from plain TP=2");
+    assert!(burst_st.accepted > 0, "expected Flint TP=2 BurstEdit to accept drafted tokens");
+    assert!(burst_st.rounds < plain_st.rounds);
+
+    // Partial mismatch + early disconnect must not deadlock rank 1.
+    let mut partial = plain_out.clone();
+    partial[6] = (partial[6] + 1) % 256;
+    eng.reset()?;
+    let mut seen = 0usize;
+    let (short_out, _) = eng.chat_stream_with_prediction(&prompt, 24, None, Some(&partial), &[], &mut |_| {
+        seen += 1;
+        seen < 12
+    })?;
+    assert_eq!(short_out, plain_out[..12]);
+    Ok(())
+}
+
+#[test]
+fn flint_cluster_rdma_tp2_matches_tp1_plain_dflash_burst_and_sampled() -> Result<()> {
+    if !cuda::runtime::has_cuda_gpu()
+        || cuda::rdma::IbvLib::load().is_err()
+        || cuda::rdma::discover_roce_rails(None).map_or(true, |r| r.is_empty())
+    {
+        eprintln!("[skip] flint_cluster_rdma_tp2: no CUDA/RoCEv2");
+        return Ok(());
+    }
+    init()?;
+    let tmp = tempfile::tempdir()?;
+    let gguf_path = tmp.path().join("toy_flint_cluster.gguf");
+    let df_path = tmp.path().join("Flint-DFlash2-cluster-toy.gguf");
+    build_toy_flint(&gguf_path)?;
+    let g = gguf::Gguf::open(&gguf_path)?;
+    sidecar::build(&g, &gguf_path.with_extension("qsc"), 4096)?;
+    let sc = sidecar::Sidecar::open(&gguf_path.with_extension("qsc"))?;
+    build_toy_dflash_for_flint(&df_path, 128, &[0, 2], 4)?;
+
+    let prompt: Vec<u32> = vec![3, 7, 11, 19, 23, 29, 31, 37];
+    let mut tp1 = CudaEngine::open_flint_from_loaded(&g, &sc, 128, 32, 1, Some("0"))?;
+    let (l1, _) = tp1.eval_logits(&prompt)?;
+    tp1.reset()?;
+    let (ref_out, _) = tp1.generate_stream(&prompt, 16, None, &mut |_| true)?;
+    drop(tp1);
+
+    // 1. Plain + BurstEdit + sampled + eval_logits over RDMA cluster TP=2.
+    {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let worker = std::thread::spawn(move || cuda::engine::run_cluster_worker_with_listener(listener, true, 0));
+        let peer = cuda::cluster::PeerSpec::Direct { addr: addr.to_string() };
+        let mut eng = CudaEngine::open_flint_cluster(&gguf_path, None, 128, 32, &peer)?;
+
+        let (l2, _) = eng.eval_logits(&prompt)?;
+        let cos = {
+            let dot: f64 = l1.iter().zip(&l2).map(|(&a, &b)| (a as f64) * (b as f64)).sum();
+            let n1: f64 = l1.iter().map(|&a| (a as f64).powi(2)).sum::<f64>().sqrt();
+            let n2: f64 = l2.iter().map(|&b| (b as f64).powi(2)).sum::<f64>().sqrt();
+            dot / (n1 * n2)
+        };
+        assert!(cos > 0.9995, "Flint cluster eval_logits cos={cos:.6}");
+
+        eng.reset()?;
+        let (out_plain, _) = eng.generate_stream(&prompt, 16, None, &mut |_| true)?;
+        assert_eq!(out_plain, ref_out, "Flint cluster plain greedy mismatch");
+
+        eng.reset()?;
+        let (out_burst, st_burst) =
+            eng.chat_stream_with_prediction(&prompt, 16, None, Some(&ref_out), &[], &mut |_| true)?;
+        assert_eq!(out_burst, ref_out, "Flint cluster BurstEdit mismatch");
+        assert!(st_burst.accepted > 0, "Flint cluster BurstEdit should accept tokens");
+
+        // Sampled replay determinism
+        let scfg = cuda::CudaSampleCfg { temp: 0.7, top_k: 16, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 };
+        eng.reset()?;
+        let (sa, _) = eng.generate_stream(&prompt, 10, Some((&scfg, 42)), &mut |_| true)?;
+        eng.reset()?;
+        let (sb, _) = eng.generate_stream(&prompt, 10, Some((&scfg, 42)), &mut |_| true)?;
+        assert_eq!(sa, sb, "Flint cluster sampled replay diverged");
+
+        eng.shutdown_cluster();
+        drop(eng);
+        worker.join().expect("flint worker join")?;
+    }
+
+    // 2. DFlash-2 over RDMA cluster TP=2 (incl. early client cancel).
+    {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let worker = std::thread::spawn(move || cuda::engine::run_cluster_worker_with_listener(listener, true, 0));
+        let peer = cuda::cluster::PeerSpec::Direct { addr: addr.to_string() };
+        let mut eng = CudaEngine::open_flint_cluster(&gguf_path, Some(&df_path), 128, 32, &peer)?;
+        assert!(eng.has_dflash());
+
+        let (out_df, st_df) = eng.generate_stream(&prompt, 16, None, &mut |_| true)?;
+        assert_eq!(out_df, ref_out, "Flint cluster DFlash-2 greedy mismatch");
+        assert!(st_df.drafted > 0, "Flint cluster DFlash-2 must draft tokens");
+
+        // Early stop must not desync or hang Rank 1; follow-up turn must match.
+        eng.reset()?;
+        let mut seen = 0usize;
+        let (short_out, _) = eng.generate_stream(&prompt, 16, None, &mut |_| {
+            seen += 1;
+            seen < 5
+        })?;
+        assert_eq!(short_out, ref_out[..5]);
+
+        eng.reset()?;
+        let (after_cancel, _) = eng.generate_stream(&prompt, 8, None, &mut |_| true)?;
+        assert_eq!(after_cancel, ref_out[..8]);
+
+        eng.shutdown_cluster();
+        drop(eng);
+        worker.join().expect("flint dflash worker join")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn flint_cuda_kv_snapshot_round_trip() -> Result<()> {
+    if init().is_err() || Device::count().unwrap_or(0) == 0 {
+        return Ok(());
+    }
+    let tmp = tempfile::tempdir()?;
+    let gg_path = tmp.path().join("toy-flint-snap.gguf");
+    build_toy_flint(&gg_path)?;
+    let g = gguf::Gguf::open(&gg_path)?;
+    let sc_path = gg_path.with_extension("qsc");
+    sidecar::build(&g, &sc_path, 4096)?;
+    let sc = sidecar::Sidecar::open(&sc_path)?;
+    let snap = tmp.path().join("flint.kv");
+
+    let turn1: Vec<u32> = (0..18u32).map(|i| 1 + (i * 5) % 80).collect();
+    let suffix: Vec<u32> = vec![4, 9, 14, 19];
+
+    let mut r1 = cuda::FlintCuda::open_on_device(Device::get(0)?, &g, &sc, 128, 32)?;
+    r1.set_kv_snapshot_path(Some(snap.clone()))?;
+    let _ = r1.generate_stream(&turn1, 6, None, &mut |_| true)?;
+    let saved_hist = r1.tok_hist().to_vec();
+    assert!(r1.save_kv_snapshot()?);
+
+    let mut turn2 = saved_hist.clone();
+    turn2.extend_from_slice(&suffix);
+    let mut ref_out = Vec::new();
+    let hit1 = r1.restore_prefix_or_reset(&turn2)?;
+    assert_eq!(hit1, saved_hist.len());
+    let _ = r1.generate_stream(&turn2[hit1..], 8, None, &mut |t| { ref_out.push(t); true })?;
+
+    let mut r2 = cuda::FlintCuda::open_on_device(Device::get(0)?, &g, &sc, 128, 32)?;
+    r2.set_kv_snapshot_path(Some(snap.clone()))?;
+    assert!(r2.restore_kv_snapshot()?);
+    assert_eq!(r2.tok_hist(), saved_hist.as_slice());
+
+    let mut got_out = Vec::new();
+    let hit2 = r2.restore_prefix_or_reset(&turn2)?;
+    assert_eq!(hit2, saved_hist.len());
+    let _ = r2.generate_stream(&turn2[hit2..], 8, None, &mut |t| { got_out.push(t); true })?;
+    assert_eq!(r2.last_prefix_hit, saved_hist.len());
+    assert_eq!(got_out, ref_out, "FlintCuda restored Turn-2 output must be bit-exact");
+
+    // Mismatched ctx -> ignored cleanly.
+    let mut r_bad = cuda::FlintCuda::open_on_device(Device::get(0)?, &g, &sc, 256, 32)?;
+    r_bad.set_kv_snapshot_path(Some(snap.clone()))?;
+    assert!(!r_bad.restore_kv_snapshot()?);
+    assert!(r_bad.tok_hist().is_empty());
+
+    // Truncated/corrupt -> ignored cleanly.
+    std::fs::write(&snap, b"QKC1short")?;
+    assert!(!r2.restore_kv_snapshot()?);
+    assert!(r2.tok_hist().is_empty());
+
+    eprintln!("FlintCuda KV snapshot round-trip (hit={}, 8/8 bit-exact) PASSED!", saved_hist.len());
     Ok(())
 }

@@ -128,6 +128,8 @@ The dense `NVFP4` GGUFs run on the same Vulkan engine with no kernel change: dec
 `.scale` companion as `aux_in`, and the F16 `F8_E4M3 -> Q8_0` sidecar fold.
 
 ```bash
+hf download FreedomAISVR/Qwen3.5-4B-MTP-NVFP4-GGUF qwen35-4b-mtp-nvfp4.gguf \
+  --local-dir models/qwen35-4b-nvfp4
 hf download FreedomAISVR/Qwen3.5-9B-MTP-NVFP4-GGUF qwen35-9b-mtp-nvfp4.gguf \
   --local-dir models/qwen35-9b-mtp-nvfp4
 hf download ggml-org/Qwen3.8-27B-GGUF Qwen3.8-27B-NVFP4.gguf mtp-Qwen3.8-27B-Q8_0.gguf \
@@ -139,6 +141,7 @@ hf download ggml-org/Qwen3.8-27B-GGUF Qwen3.8-27B-NVFP4.gguf mtp-Qwen3.8-27B-Q8_
 
 | Checkpoint (`ctx 4096`, `temperature: 0`) | Memory | Prefill (494 tok) | Decode (greedy) | Notes |
 |---|---:|---:|---:|---|
+| `qwen35-4b-mtp-nvfp4.gguf` (`Qwen3.5-4B`, inline MTP) | `2.51` w / `3.18` GiB (`mtp` line: Q4_K draft head `0.09 GiB`) | `566 ms` = **`1,101 tok/s`** (623 tok) | default `22.8 ms/tok` = **`43.9 tok/s`**; `--no-draft` `29.3 ms/tok` = `34.1 tok/s` (inline MTP `1.29×`) | coherent ("Paris", thinking prose on the long prompt) |
 | `qwen35-9b-mtp-nvfp4.gguf` (`Qwen3.5-9B`, inline MTP) | `5.07` w / `5.73` GiB | `837 ms` = `590 tok/s` | `~47 ms/tok` = **`21.2 tok/s`** (default / `--no-draft` / `--n-draft 1` = `47.2 / 47.3 / 47.1 ms/tok`) | greedy text identical with and without MTP; llama.cpp refuses the file (no `.scale`) |
 | `Qwen3.8-27B-NVFP4.gguf` (mixed `F8_E4M3` + `NVFP4`, `.scale`) | `17.66` w / `18.53` GiB | `3.30 s` = `150 tok/s` (882 tok in `4.93 s` = `179 tok/s`) | `--no-draft`: `~189 ms/tok` = **`5.3 tok/s`** (`101 GB/s`, 99% of the ceiling); **with the `mtp-Qwen3.8-27B-Q8_0.gguf` donor: `113 ms/tok` = `8.8 tok/s` (colors) / `95.6 ms/tok` = `10.5 tok/s` (counting, 100% draft accept)** — same-session `--no-draft` `183` / `179 ms/tok` | external donor `mtp-*.gguf` auto-discovered; greedy text identical with and without MTP |
 
@@ -168,18 +171,27 @@ hf download ggml-org/Qwen3.8-27B-GGUF Qwen3.8-27B-NVFP4.gguf mtp-Qwen3.8-27B-Q8_
   Arc (`--n-draft 1` `47.1` vs default `47.2 ms/tok`).
 - An 882-token prompt (7 chunks of 128) prefills coherently with no device reset; `catalog` /
   `probe` list the dense `NVFP4` rows for `intel-arc`.
+- **`/v1/systemone` on the 9B NVFP4** (`noul` + `choice` + `score` over one ticket state):
+  `0.64 s` cold, **`0.33 s`** repeat with prefix reuse, identical answers
+  (`is_duplicate 0.993579`, `owner billing 0.99861`, `urgency score 1.993087`).
 - **External MTP donor (27B):** with `mtp-Qwen3.8-27B-Q8_0.gguf` beside the model, the engine
   auto-discovers it (`lunatic-local: external MTP loaded (blk.64)` after a one-time `.qsc` build of
-  the donor, ~1.4 GiB of VRAM for its block tensors) and `serve` enables MTP in automatic mode;
+  the donor, `0.42 GiB` of VRAM for its 15 `blk.64.*` block tensors — the donor's `token_embd`/`output`
+  are never uploaded — plus the `65,536`-row Q4_K draft LM head copy `0.18 GiB` from the trunk
+  `output.weight`; `info` folds both into `weights` and prints an `mtp` line, `--ctx 4096`:
+  `18.53 → 19.13 GiB` total, `--no-draft` stays `18.53`) and `serve` enables MTP in automatic mode;
   `--no-draft` turns it off. Dense NVFP4 verify at `m = 2 / 4` reads the weights once
   (`gemv_nvfp4_id` `M = 1` + `EXTRA_ROWS`, the same trick Flint's Vulkan verify uses): with it the
   verify step is `186 ms` vs `285 ms` before, 100% draft acceptance (`LUNATIC_SPEC_PROFILE=1`), and
   decode of the 27B goes from `5.5-5.6` to `8.8-10.5 tok/s` (`1.62x` on the 3-activities prompt,
   `1.84x` on the counting prompt where the single draft token was accepted 100% of the time; the
   worst case at 0% acceptance is the 7 ms draft + 186 ms verify = `193 ms/tok`, ~5% slower than
-  `--no-draft`). A donor that fails to load (missing tensors, MoE block, allocation) logs one
-  warning and the model runs plain `M=1`. External donors are Linux Vulkan only — the Metal path
-  is unchanged.
+  `--no-draft`). Donors are tried in sorted order (header-matching `*mtp*.gguf` candidates): one
+  that fails to open, is not a dense FFN block (`blk.{mi}.ffn_gate.weight` missing) or cannot be
+  sidecar-packed logs one warning and the next candidate is tried (verified: a bogus
+  `mtp-a-bogus.gguf` was skipped and `mtp-z-good.gguf` loaded, `external MTP loaded (blk.64)`);
+  with no usable donor the model runs plain `M=1`. External donors are Linux Vulkan only — the
+  Metal path is unchanged.
 - Not wired on Vulkan:
   MoE `NVFP4` (`gemm_nvfp4_moe.comp` has no Intel XMX branch).
 
@@ -276,3 +288,51 @@ curl -s http://127.0.0.1:8080/v1/systemone \
 - **UMA Stability:** Auto-enables `Q8_0` KV cache (`ctx > 8192`, MoE, or `n_embd >= 4096`) and caps
   27B dense prefill chunks to `128` tokens so every Vulkan submit stays safely below Linux `xe` DRM
   job timeouts.
+- **Prefill `SWAP_GRID` on Intel Xe:** dense `qwen4_mm` prefill GEMMs in `Qwen35Prefill` dispatch
+  token-tile-major (grid `(token tiles, row tiles)`) on `coop_mat_i8_xmx`, so one weight block stays
+  in L2 across its N tiles (`LUNATIC_PREFILL_SWAP=0` opts out; same trick as the Glimmer prefill
+  grid swap). Kernel A/B (`qwen4_mm` F16 128×128, `qwen4_mm_f16_swap_bench`, bit-identical):
+  `5120×6656×483` 5.64–5.91 → 3.85–3.87 ms (**1.45–1.54×**), `5120×6656×256` 2.72–2.80 → 2.21–2.66 ms
+  (1.05–1.23×), `19968×6656×512` 13.39–13.62 → 11.99–13.06 ms (1.04–1.12×), `6656×19968×512`
+  13.84–13.91 → 13.53–13.62 ms (1.02×). End to end
+  (`--no-draft`, fresh ~800-token prompt, A–B–A–B): `Qwen3.5-4B-MTP-NVFP4` (1024-token chunks)
+  0.41–0.48 s vs 0.43–0.52 s (**~5–8 % faster**, identical greedy text); `Qwen3.8-27B-NVFP4` is
+  unchanged because its 128-token chunks are a single 128-token tile (swap is a no-op there).
+
+## MoE NVFP4 on Arc B390 (verified 2026-12-29)
+
+`Qwen3.5/3.6` MoE and `Qwen4` NVFP4 GGUF support (#295) runs on Intel Arc XMX too: the NVFP4 expert
+prefill uses `qwen4_moe_mm`'s XMX `8×16×16` branch and decode the int8 `gemv_nvfp4_id` kernel, with
+`qwen4_pf_ops` feeding BF16 SwiGLU intermediates.
+
+```bash
+hf download FreedomAISVR/Qwen3.6-35B-A3B-NVFP4-GGUF qwen3.6-35b-a3b-nvfp4.gguf \
+  --local-dir models/qwen36-35b-a3b-nvfp4-fai
+./target/release/lunatic-local serve models/qwen36-35b-a3b-nvfp4-fai/qwen3.6-35b-a3b-nvfp4.gguf \
+  --host 127.0.0.1 --port 18080 --ctx 4096
+```
+
+Measured on the 31 GiB laptop (`--ctx 4096`, warm, greedy; `--no-draft` unless noted):
+
+| Model (weights, layout) | Plan | 623-tok prefill | decode (32 tok, warm) |
+|---|---:|---:|---:|
+| `FreedomAISVR` `qwen3.6-35b-a3b-nvfp4.gguf` (18.35 GiB; 431 NVFP4 + 1 Q6_K + F32, **no `.scale` companions**) | resident (`non-pool 19,890 MiB` vs `safe budget 20,275 MiB`) | **1,063 tok/s** (`first_ms 586`) | **76.9 tok/s** (`13.0 ms/tok`; inline MTP default 77.4) |
+| `Qwen3.6-35B-A3B-UD-IQ4_XS.gguf` (17.12 GiB, baseline) | resident | 984 tok/s (`first_ms 633`) | 34.4 tok/s (`29.1 ms/tok`) |
+
+So MoE NVFP4 is ~2.2× the decode speed and ~8 % the prefill of the `UD-IQ4_XS` MoE baseline on the
+Arc; answers are coherent ("the capital of France … Paris", "the fox").
+
+**The `.scale`-companion NVFP4 GGUF (`knoopx/Qwen3.6-35B-A3B-NVFP4-GGUF`, 20.95 GiB file, 280 NVFP4
+tensors each with a `.scale`, 120 of them per-expert F32 `[256]`) does not fit resident on a 23 GiB
+heap** (`--moe-stream off`: *"MoE needs 23506489088 bytes, 20518640026 available"*), so it runs via
+**NVMe MoE streaming** (`--moe-stream auto`, `vulkan (qwen35moe+moe-stream)`): the sidecar pins the
+expert params (`pin_params = Some(true)` whenever routed experts carry `.scale` companions, so the
+streamed id word `slot_id | logical_eid << 16` carries the logical expert id the per-expert scale is
+indexed by; `moe-stream: 14676393984 bytes in 4 groups, non-pool 6278 MiB`). The compact
+direct-GGUF layout (`LUNATIC_MOE_DIRECT_GGUF=1` / short-disk `--moe-stream on`) cannot pin expert
+params, so it is refused up front with an actionable message instead of building a sidecar that
+fails at load; auto-selection falls back to the bundled `.moe.qsc` (which then reports its real
+disk requirement if the disk really is short). Measured streamed:
+624-token prefill **`755 tok/s`** (`first_ms 827`), decode **`18.4 tok/s`** (54.4 ms/tok; NVMe
+expert reads per token) — coherent ("the fox", "Paris"). Resident `.scale`-free file above stays
+the fast path (`76.9 tok/s`).

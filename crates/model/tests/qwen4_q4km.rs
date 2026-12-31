@@ -594,7 +594,7 @@ fn qwen4_multislot_branching_periodic_anchors_exact_retry_and_mtp_parity() -> Re
     assert_eq!(a0_out1, run_cold(&agent0_t1, 8)?, "Agent 0 Turn 1 MTP diverged from cold oracle");
 
     // 2. Identical prompt retry (`l == prompt.len()`): 100% cache hit (`hit == 140`, 0 prefill tokens) for BOTH T > 0 & greedy!
-    let scfg = SampleCfg { temp: 0.85, top_k: 40, top_p: 0.95, min_p: 0.0 };
+    let scfg = SampleCfg { temp: 0.85, top_k: 40, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 };
     let retry_hit_t = eng.restore_prefix_or_reset(&gpu, &agent0_t1, true)?;
     assert_eq!(retry_hit_t, agent0_t1.len());
     let mut retry_sampled = Vec::new();
@@ -1888,7 +1888,7 @@ fn qwen4_dflash2_replay_ssm_burst_edit_and_rejection_sampling_parity() -> Result
     assert_eq!(warm_df2, cold_df2, "warm PrefixSlot DFlash2 KV restore diverged from cold prefill");
 
     // 5. Exact `T > 0` Leviathan/Chen speculative rejection sampling (`accept_or_resample_f32`) determinism check!
-    let scfg = SampleCfg { temp: 0.7, top_p: 0.9, top_k: 32, min_p: 0.0 };
+    let scfg = SampleCfg { temp: 0.7, top_p: 0.9, top_k: 32, min_p: 0.0, presence_penalty: 0.0 };
     eng.reset_state(&gpu)?;
     let mut samp_a = Vec::new();
     eng.generate_stream_spec(&gpu, Some(&sc), &prompt, 10, 7, Some((&scfg, 42)), None, &[], &mut |t| {
@@ -2948,7 +2948,7 @@ fn swift_qwen4_gsq_rco_standalone_engram_strata_mtp_burst_and_sparse_qsa_parity(
 
     // 6. Sampled `T = 0.6, top_p = 0.95, top_k = 20` (official Swift-Qwen4 sampling config!) speculative rejection sampling
     //    with `blk.40` MTP + `ShadowBurstDrafter`: deterministic for fixed seed!
-    let scfg = SampleCfg { temp: 0.6, top_p: 0.95, top_k: 20, min_p: 0.0 };
+    let scfg = SampleCfg { temp: 0.6, top_p: 0.95, top_k: 20, min_p: 0.0, presence_penalty: 0.0 };
     eng.reset_state(&gpu)?;
     let mut samp_a = Vec::new();
     let st_samp = eng.generate_stream_spec(
@@ -2988,7 +2988,7 @@ fn swift_qwen4_gsq_rco_standalone_engram_strata_mtp_burst_and_sparse_qsa_parity(
     // 7. Direct bit-exact draft-token & KV parity between batched M=2 `cmd_mtp_acc_and_draft` and sequential
     //    2x M=1 `[kv_only(d0) + draft(bonus)]` under high-acceptance `T = 2.5` MTP-only rejection sampling!
     //    Whether a seed accepts a draft at all is luck, so several run and each must agree.
-    let scfg_hi = SampleCfg { temp: 2.5, top_p: 1.0, top_k: 0, min_p: 0.0 };
+    let scfg_hi = SampleCfg { temp: 2.5, top_p: 1.0, top_k: 0, min_p: 0.0, presence_penalty: 0.0 };
     drop(eng);
     let mut run_hi = |sequential: bool| -> Result<Vec<(usize, Vec<u32>)>> {
         if sequential { unsafe { std::env::set_var("LUNATIC_NO_BATCH_MTP_ACC", "1") }; }
@@ -3314,7 +3314,7 @@ fn bench_swift_qwen4_35b_gsq_rco_iq3s_on_m4() -> Result<()> {
     let hyb_dec_s = (t_hyb.elapsed().as_secs_f64() - st_hyb.prefill_secs).max(1e-6);
     assert_eq!(hyb_toks, ref_toks);
 
-    let scfg = SampleCfg { temp: 0.6, top_p: 0.95, top_k: 20, min_p: 0.0 };
+    let scfg = SampleCfg { temp: 0.6, top_p: 0.95, top_k: 20, min_p: 0.0, presence_penalty: 0.0 };
     eng.reset_state(&gpu)?;
     let mut samp_toks = Vec::new();
     let t_samp = Instant::now();
@@ -3803,9 +3803,16 @@ fn kv_estimate_follows_what_the_engine_allocates() -> Result<()> {
     let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some((gpu, tmp, g)) = toy_branch_engine("lunatic_qwen4_kv")? else { return Ok(()) };
     let (sc, cfg) = (Sidecar::open(&tmp.join("toy.qsc"))?, Qwen4Config::from_gguf(&g)?);
-    common::assert_kv_estimate("qwen4", &g, &gpu, |ctx| {
-        Qwen4Gpu::new(&g, &cfg, &sc, &gpu, ctx, 2, None, true).unwrap();
-    });
+    for (slots, mtp) in [(1, true), (1, false), (2, false)] {
+        common::assert_kv_growth(
+            &format!("qwen4 slots={slots} mtp={mtp}"),
+            &gpu,
+            |ctx| {
+                Qwen4Gpu::new_with_slots(&g, &cfg, &sc, &gpu, ctx, 8, None, mtp, None, slots).unwrap();
+            },
+            |ctx| model::qwen4_gpu::kv_reservation_bytes(&gpu, &cfg, ctx, slots, mtp),
+        );
+    }
     std::fs::remove_dir_all(tmp)?;
     Ok(())
 }
@@ -4754,7 +4761,7 @@ fn qwen4_phase1_short_qsa_fused_q6k_argmax_and_pipelined_df2_commit_parity() -> 
     }
 
     // 5. Sampled replies repeat.
-    let scfg = SampleCfg { temp: 0.65, top_p: 0.9, top_k: 32, min_p: 0.0 };
+    let scfg = SampleCfg { temp: 0.65, top_p: 0.9, top_k: 32, min_p: 0.0, presence_penalty: 0.0 };
     eng.reset_state(&gpu)?;
     let mut s1 = Vec::new();
     eng.generate_stream_spec(&gpu, Some(&sc), &prompt, 14, 7, Some((&scfg, 777)), None, &[], &mut |t| {
@@ -5538,14 +5545,34 @@ fn qwen4_growing_banks_evict_instead_of_passing_the_memory_cap() -> Result<()> {
     let Some((gpu, tmp, g)) = toy_branch_engine("lunatic_q4_bank_cap")? else { return Ok(()) };
     let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
     let cfg = Qwen4Config::from_gguf(&g)?;
-    let mut eng = Qwen4Gpu::new_with_slots(&g, &cfg, &sc, &gpu, 32768, 2, None, false, None, 4)?;
+    // Rotate four conversations through one live sequence and its compact history banks.
+    let _env = EnvRestore::set(&[("QWEN4_FULL_BANKS", None), ("LUNATIC_SINGLE_BANK", None)]);
+    let mut eng = Qwen4Gpu::new_with_slots(&g, &cfg, &sc, &gpu, 32768, 2, None, false, None, 1)?;
+    eng.enable_auto_history_banks(&gpu, 4)?;
+    // A request for four auto banks can fall back to two or none. Only four can park.
+    assert!(eng.can_park(), "expected four auto banks");
+    let initial = eng.history_bank_bytes();
+    assert!(initial > 0);
+    assert_eq!(initial * 32768, eng.full_bank_bytes() * 512, "auto banks start with 512 rows");
     let allocated = || gpu.allocated.load(std::sync::atomic::Ordering::Relaxed);
     let empty = allocated();
     // A 5,000-token prompt grows its bank to 16,384 rows, half of full context. Leave room for two of those.
     let grown = eng.full_bank_bytes() / 4 / 2;
     let cap = empty + 2 * grown;
-    eng.set_bank_cap_bytes(Some(cap));
     let chats: Vec<Vec<u32>> = (0..4u32).map(|c| toy_tokens(5000, 7 + 2 * c, c)).collect();
+
+    // Try the no-room case before growing any bank. Resetting the cache keeps its capacity.
+    eng.set_bank_cap_bytes(Some(empty));
+    let mut out = Vec::new();
+    eng.generate_stream(&gpu, &chats[0], 4, None, &mut |t| {
+        out.push(t);
+        true
+    })?;
+    assert_eq!(out.len(), 4);
+    assert_eq!(eng.history_bank_bytes(), initial);
+    eng.reset_state(&gpu)?;
+
+    eng.set_bank_cap_bytes(Some(cap));
     for (c, chat) in chats.iter().enumerate() {
         assert_eq!(toy_turn(&mut eng, &gpu, chat)?, 0);
         assert!(allocated() <= cap, "chat {c}: {} bytes over the cap", allocated() - cap);
@@ -5554,14 +5581,25 @@ fn qwen4_growing_banks_evict_instead_of_passing_the_memory_cap() -> Result<()> {
     let kept: Vec<usize> = (0..4).map(|c| eng.reusable_prefix_len(&next(c))).collect();
     assert_eq!(kept, [0, 0, 5000, 5000], "the two latest chats stay");
 
-    eng.reset_state(&gpu)?;
-    eng.set_bank_cap_bytes(Some(empty));
-    let mut out = Vec::new();
-    eng.generate_stream(&gpu, &chats[0], 4, None, &mut |t| {
-        out.push(t);
-        true
-    })?;
-    assert_eq!(out.len(), 4);
+    assert_eq!(eng.history_bank_bytes(), 2 * grown + initial / 2, "two victims back at their initial size");
+
+    // Restore C after D, then D after C, so both reads must come from a bank.
+    let mut warm = Vec::new();
+    for c in 2..4 {
+        assert_eq!(eng.restore_prefix_or_reset(&gpu, &next(c), false)?, chats[c].len());
+        warm.push(eng.step_logits(&gpu, 5, chats[c].len() as u32)?.1);
+        assert!(allocated() <= cap);
+    }
+    // Match the prefill/decode boundary exactly on a cold run.
+    for (chat, logits) in chats[2..].iter().zip(warm) {
+        eng.reset_state(&gpu)?;
+        assert_eq!(eng.eval_logits(&gpu, chat)?.1, 0);
+        let (_, cold, _) = eng.step_logits(&gpu, 5, chat.len() as u32)?;
+        assert_eq!(logits.len(), cfg.vocab_size as usize);
+        assert!(logits.iter().all(|x| x.is_finite()));
+        assert!(logits.into_iter().map(f32::to_bits).eq(cold.into_iter().map(f32::to_bits)));
+    }
+    eprintln!("Qwen4 bank cap: kept {kept:?}, both restored logits matched cold");
     let _ = std::fs::remove_dir_all(&tmp);
     Ok(())
 }
@@ -5610,7 +5648,7 @@ fn qwen4_sampled_tree_drafts_repeat_plain_sampling_and_its_state() -> Result<()>
         let _env = EnvRestore::set(&[("LUNATIC_DFLASH_ALWAYS", on), ("LUNATIC_VERIFY_ROWS", always.then_some("all"))]);
         for seed in 1..=60u64 {
             // Few candidates, so that drafts are often right, and a different end on every seed.
-            let cfg = SampleCfg { temp: 0.7, top_k: 3, top_p: 0.95, min_p: 0.05 };
+            let cfg = SampleCfg { temp: 0.7, top_k: 3, top_p: 0.95, min_p: 0.05, presence_penalty: 0.0 };
             let max_new = 6 + (seed % 17) as usize;
             let quit_at = if seed % 3 == 0 { max_new / 2 } else { usize::MAX };
             // The reply, then the logits after two more tokens, which show the state the reply left.
@@ -5672,7 +5710,7 @@ fn qwen4_spec_reject_default_on_is_deterministic_and_preserves_state() -> Result
     let prompt = toy_tokens(24, 13, 5);
     // `top_k = 64` over the 128-token toy vocab ensures non-trivial overlap between the untrained toy drafter's
     // top-16 proposals and the toy target's support so pure stochastic rejection genuinely accepts drafts.
-    let cfg = SampleCfg { temp: 1.0, top_k: 64, top_p: 1.0, min_p: 0.0 };
+    let cfg = SampleCfg { temp: 1.0, top_k: 64, top_p: 1.0, min_p: 0.0, presence_penalty: 0.0 };
     let _env = EnvRestore::set(&[("LUNATIC_DFLASH_ALWAYS", Some("1")), ("LUNATIC_VERIFY_ROWS", Some("all"))]);
 
     let mut total_acc = 0usize;
@@ -5713,6 +5751,95 @@ fn qwen4_spec_reject_default_on_is_deterministic_and_preserves_state() -> Result
     Ok(())
 }
 
+/// Criterion E62 (single-lane): `LUNATIC_DECODE_AHEAD=1` and `LUNATIC_DECODE_AHEAD=0` produce
+/// bit-for-bit identical tokens and final GPU state on both greedy and sampled (`T=1.0`, fixed
+/// seed, `spec_reject=true`) runs, including stop tokens, prediction bursts, and early sink cancel.
+#[test]
+#[cfg(target_os = "macos")]
+fn qwen4_decode_ahead_single_lane_matches_legacy_greedy_and_sampled_bit_for_bit() -> Result<()> {
+    let _gpu_lk = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    use model::sample::SampleCfg;
+    let exact = EnvRestore::set(&[
+        ("QWEN4_EXACT_VERIFY", Some("1")),
+        ("LUNATIC_MTL_MATH", Some("safe")),
+        ("LUNATIC_SPEC_REJECT", None),
+        ("LUNATIC_DECODE_AHEAD", Some("1")),
+    ]);
+    let Some((gpu, tmp, mut eng_da)) = toy_engine_with_drafter("lunatic_qwen4_da_single_a", 1e-3)? else {
+        return Ok(());
+    };
+    let Some((gpu_b, tmp_b, mut eng_ref)) = toy_engine_with_drafter("lunatic_qwen4_da_single_b", 1e-3)? else {
+        return Ok(());
+    };
+    drop(exact);
+    assert!(eng_da.decode_ahead_active(), "DecodeAhead must be initialized on eng_da");
+    let sc_a = Sidecar::open(&tmp.join("toy.qsc"))?;
+    let sc_b = Sidecar::open(&tmp_b.join("toy.qsc"))?;
+    let prompt = toy_tokens(28, 17, 5);
+    let cfg = SampleCfg { temp: 1.0, top_k: 20, top_p: 0.95, min_p: 0.02, presence_penalty: 0.0 };
+
+    let run_one = |eng: &mut Qwen4Gpu,
+                   g: &Gpu,
+                   sc: &Sidecar,
+                   da_val: &str,
+                   sample: Option<(&SampleCfg, u64)>,
+                   max_new: usize,
+                   quit_at: usize,
+                   stops: &[u32],
+                   pred: Option<&[u32]>|
+     -> Result<(Vec<u32>, Vec<f32>, usize)> {
+        let _env = EnvRestore::set(&[
+            ("LUNATIC_DECODE_AHEAD", Some(da_val)),
+            ("LUNATIC_DFLASH_ALWAYS", Some("1")),
+            ("LUNATIC_VERIFY_ROWS", Some("all")),
+        ]);
+        eng.reset_state(g)?;
+        eng.set_stop_tokens(stops);
+        let mut out = Vec::new();
+        let st = eng.generate_stream_spec(g, Some(sc), &prompt, max_new, 7, sample, pred, &[], &mut |t| {
+            out.push(t);
+            out.len() < quit_at && !stops.contains(&t)
+        })?;
+        eng.set_stop_tokens(&[]);
+        let pos = (prompt.len() + out.len() - 1) as u32;
+        eng.step(g, *out.last().unwrap(), pos)?;
+        let (_, lg, _) = eng.step_logits(g, 19, pos + 1)?;
+        Ok((out, lg, st.accepted))
+    };
+
+    // 1. Greedy (plain, with prediction hint, with stop token, and with custom early sink stop).
+    let (g_da, g_lg_da, g_acc) = run_one(&mut eng_da, &gpu, &sc_a, "1", None, 24, usize::MAX, &[], None)?;
+    let (g_ref, g_lg_ref, _) = run_one(&mut eng_ref, &gpu_b, &sc_b, "0", None, 24, usize::MAX, &[], None)?;
+    assert_eq!(g_da, g_ref, "single-lane greedy DA=1 vs DA=0 reply mismatch");
+    assert_eq!(g_lg_da, g_lg_ref, "single-lane greedy DA=1 vs DA=0 state mismatch");
+
+    let stop_tok = g_ref[7];
+    let (gs_da, gs_lg_da, _) = run_one(&mut eng_da, &gpu, &sc_a, "1", None, 24, usize::MAX, &[stop_tok], Some(&g_ref))?;
+    let (gs_ref, gs_lg_ref, _) = run_one(&mut eng_ref, &gpu_b, &sc_b, "0", None, 24, usize::MAX, &[stop_tok], Some(&g_ref))?;
+    assert_eq!(gs_da, gs_ref, "single-lane greedy stop+prediction DA=1 vs DA=0 mismatch");
+    assert_eq!(gs_lg_da, gs_lg_ref, "single-lane greedy stop+prediction state mismatch");
+
+    let (ge_da, ge_lg_da, _) = run_one(&mut eng_da, &gpu, &sc_a, "1", None, 24, 5, &[], Some(&g_ref))?;
+    let (ge_ref, ge_lg_ref, _) = run_one(&mut eng_ref, &gpu_b, &sc_b, "0", None, 24, 5, &[], Some(&g_ref))?;
+    assert_eq!(ge_da, ge_ref, "single-lane greedy early-sink DA=1 vs DA=0 mismatch");
+    assert_eq!(ge_lg_da, ge_lg_ref, "single-lane greedy early-sink state mismatch");
+
+    // 2. Sampled `T=1.0, top_k=20, top_p=0.95, min_p=0.02` across 6 fixed seeds.
+    let mut sampled_acc = 0usize;
+    for seed in 1..=6u64 {
+        let max_new = 14 + (seed as usize % 7);
+        let (s_da, s_lg_da, acc) = run_one(&mut eng_da, &gpu, &sc_a, "1", Some((&cfg, seed)), max_new, usize::MAX, &[], None)?;
+        let (s_ref, s_lg_ref, _) = run_one(&mut eng_ref, &gpu_b, &sc_b, "0", Some((&cfg, seed)), max_new, usize::MAX, &[], None)?;
+        assert_eq!(s_da, s_ref, "single-lane T=1.0 seed={seed} DA=1 vs DA=0 reply mismatch");
+        assert_eq!(s_lg_da, s_lg_ref, "single-lane T=1.0 seed={seed} DA=1 vs DA=0 state mismatch");
+        sampled_acc += acc;
+    }
+    eprintln!("qwen4_decode_ahead_single_lane: greedy_acc={g_acc}, sampled_acc={sampled_acc}");
+    std::fs::remove_dir_all(tmp)?;
+    std::fs::remove_dir_all(tmp_b)?;
+    Ok(())
+}
+
 /// Generation that runs into the context end commits the last round before its single-token tail. HTTP requests never get
 /// there: their budget ends with the context.
 #[test]
@@ -5726,7 +5853,7 @@ fn qwen4_drafted_reply_at_the_context_end_equals_plain() -> Result<()> {
     // Exact seeded-reply identity with plain sampling is the `--spec-reject off` (`LUNATIC_SPEC_REJECT=0`) mode.
     eng.set_spec_reject(false);
     let sc = Sidecar::open(&tmp.join("toy.qsc"))?;
-    let cfg = SampleCfg { temp: 0.7, top_k: 3, top_p: 0.95, min_p: 0.0 };
+    let cfg = SampleCfg { temp: 0.7, top_k: 3, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 };
     let mut bad = Vec::new();
     for sample in [None, Some((&cfg, 7))] {
         for short in 4..24u32 {
@@ -6472,7 +6599,7 @@ fn qwen4_small_tail_verify_nax_matches_reference_and_exact_retry() -> Result<()>
     assert_eq!(hit0, 0);
     eng.generate_stream_spec(&gpu, Some(&t.sc), &base, 2, 7, None, None, &[], &mut |_| true)?;
 
-    let cfg = model::sample::SampleCfg { temp: 0.6, top_k: 32, top_p: 0.95, min_p: 0.0 };
+    let cfg = model::sample::SampleCfg { temp: 0.6, top_k: 32, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 };
     for tail_len in [2usize, 3, 7, 15, 16] {
         let mut full = base.clone();
         full.extend((0..tail_len).map(|i| 100 + ((i * 13 + tail_len * 3) % 300) as u32));

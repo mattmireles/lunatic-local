@@ -364,3 +364,132 @@ fn glimmer_gpu_tree_verify_and_compact_matches_decode() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn glimmer_gpu_kv_snapshot_round_trip() {
+    let Ok(gpu) = Gpu::new() else { return };
+    let dir = std::env::temp_dir().join(format!("lunatic-glimmer-kvsnap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let gguf_path = dir.join("toy.gguf");
+    let qsc_path = dir.join("toy.qsc");
+    let snap_path = dir.join("glimmer.kv");
+    let d = Dims { n_layer: 2, n_embd: 256, n_ff: 512, n_head: 4, n_kv: 1, hd: 128, vocab: 256 };
+    build_toy_glimmer(&gguf_path, QUANT_Q8, &d).unwrap();
+    let g = Gguf::open(&gguf_path).unwrap();
+    sidecar::build(&g, &qsc_path, 4096).unwrap();
+    let sc = sidecar::Sidecar::open(&qsc_path).unwrap();
+    let cfg = GlimmerConfig::from_gguf(&g).unwrap();
+
+    // Prefix length 36 (> n_swa=16) so both SWA ring wrap and Global KV are exercised.
+    let p1: Vec<u32> = (0..36).map(|i| (i * 13 + 7) % d.vocab as u32).collect();
+    let mut p2 = p1.clone();
+    p2.extend_from_slice(&[19, 23, 29, 31, 37, 41]);
+
+    let mut eng1 = GlimmerGpu::new(&g, &cfg, &sc, &gpu, 128).unwrap();
+    eng1.set_kv_snapshot(Some(snap_path.clone()), &gguf_path);
+    let _ = eng1.eval_logits(&g, &gpu, &p1).unwrap();
+    assert!(eng1.save_kv_snapshot(&gpu, None).unwrap());
+    let in_mem = eng1.eval_logits(&g, &gpu, &p2).unwrap();
+    assert_eq!(eng1.last_prefix_report().restored_tokens, p1.len());
+    drop(eng1);
+
+    let mut eng2 = GlimmerGpu::new(&g, &cfg, &sc, &gpu, 128).unwrap();
+    eng2.set_kv_snapshot(Some(snap_path.clone()), &gguf_path);
+    assert!(eng2.restore_kv_snapshot(&gpu, &sc, None).unwrap());
+    let restored = eng2.eval_logits(&g, &gpu, &p2).unwrap();
+    assert_eq!(eng2.last_prefix_report().restored_tokens, p1.len());
+    let max_diff = in_mem
+        .iter()
+        .zip(&restored)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(max_diff < 1e-4, "glimmer kv_snapshot vs in-memory max_diff={max_diff}");
+
+    // Corrupt header byte -> ignored cleanly.
+    let mut bad = std::fs::read(&snap_path).unwrap();
+    bad[0] ^= 0xff;
+    std::fs::write(&snap_path, &bad).unwrap();
+    let mut eng3 = GlimmerGpu::new(&g, &cfg, &sc, &gpu, 128).unwrap();
+    eng3.set_kv_snapshot(Some(snap_path), &gguf_path);
+    assert!(!eng3.restore_kv_snapshot(&gpu, &sc, None).unwrap());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn glimmer_gpu_eval_logits_batch_parity_and_invariance() {
+    let Ok(gpu) = Gpu::new() else { return };
+    let dir = std::env::temp_dir().join(format!("lunatic-glimmer-batch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let gguf_path = dir.join("toy_batch.gguf");
+    let qsc_path = dir.join("toy_batch.qsc");
+    let d = Dims { n_layer: 2, n_embd: 256, n_ff: 512, n_head: 4, n_kv: 1, hd: 128, vocab: 256 };
+    build_toy_glimmer(&gguf_path, QUANT_Q8, &d).unwrap();
+    let g = Gguf::open(&gguf_path).unwrap();
+    sidecar::build(&g, &qsc_path, 4096).unwrap();
+    let sc = sidecar::Sidecar::open(&qsc_path).unwrap();
+    let cfg = GlimmerConfig::from_gguf(&g).unwrap();
+
+    // Prefix length 24 (> n_swa=16) so both SWA ring wrap and Global NoPE KV are exercised.
+    let prefix: Vec<u32> = (0..24).map(|i| (i * 11 + 5) % d.vocab as u32).collect();
+    let s0 = vec![10u32, 20, 30];
+    let s1 = vec![40u32, 50, 60, 70, 80, 90, 100, 110, 120];
+    let s2 = vec![13u32];
+    let s3 = vec![77u32, 88, 99, 111, 122];
+    let suffixes: Vec<&[u32]> = vec![&s0, &s1, &s2, &s3];
+
+    // 1. Sequential reference
+    let mut seq_ref = Vec::new();
+    {
+        let mut eng = GlimmerGpu::new(&g, &cfg, &sc, &gpu, 128).unwrap();
+        for suf in &suffixes {
+            let mut full = prefix.clone();
+            full.extend_from_slice(suf);
+            eng.reset();
+            seq_ref.push(eng.eval_logits(&g, &gpu, &full).unwrap());
+        }
+    }
+
+    // 2. Segmented batch vs sequential parity (< 1e-3)
+    let mut eng = GlimmerGpu::new(&g, &cfg, &sc, &gpu, 128).unwrap();
+    let (fwd, cached_fwd) = eng.eval_logits_batch(&g, &gpu, &prefix, &suffixes).unwrap();
+    assert_eq!(fwd.len(), suffixes.len());
+    assert_eq!(cached_fwd, prefix.len() * suffixes.len());
+    for (i, (got, want)) in fwd.iter().zip(&seq_ref).enumerate() {
+        let max_diff = got.iter().zip(want).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(max_diff < 1e-3, "glimmer batch seg {i} vs sequential max_diff={max_diff}");
+    }
+
+    // 3. Order invariance (reversed suffix order -> 0.000000 delta)
+    let rev_suffixes: Vec<&[u32]> = suffixes.iter().rev().copied().collect();
+    let (rev, _) = eng.eval_logits_batch(&g, &gpu, &prefix, &rev_suffixes).unwrap();
+    for (i, (a, b)) in fwd.iter().zip(rev.iter().rev()).enumerate() {
+        let max_diff = a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+        assert!(max_diff == 0.0, "glimmer batch order invariance seg {i} max_diff={max_diff}");
+    }
+
+    // 4. Edge cases: Q=0, Q=1, empty prefix, empty suffix error, > ctx error
+    let (empty_out, empty_c) = eng.eval_logits_batch(&g, &gpu, &prefix, &[]).unwrap();
+    assert!(empty_out.is_empty() && empty_c == 0);
+    let (q1_out, _) = eng.eval_logits_batch(&g, &gpu, &prefix, &[&s1]).unwrap();
+    let q1_diff = q1_out[0].iter().zip(&seq_ref[1]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(q1_diff < 1e-3, "Q=1 diff={q1_diff}");
+    let (no_pfx, _) = eng.eval_logits_batch(&g, &gpu, &[], &[&s0, &s1]).unwrap();
+    assert_eq!(no_pfx.len(), 2);
+    assert!(eng.eval_logits_batch(&g, &gpu, &prefix, &[&[]]).is_err());
+    let huge = vec![1u32; 120];
+    assert!(eng.eval_logits_batch(&g, &gpu, &prefix, &[&huge]).is_err());
+
+    // 5. Follow-up eval_logits sharing prefix matches cold baseline
+    let _ = eng.eval_logits_batch(&g, &gpu, &prefix, &suffixes).unwrap();
+    let mut follow = prefix.clone();
+    follow.extend_from_slice(&s3);
+    let after = eng.eval_logits(&g, &gpu, &follow).unwrap();
+    assert_eq!(eng.last_prefix_report().restored_tokens, prefix.len());
+    let after_diff = after.iter().zip(&seq_ref[3]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(after_diff < 1e-3, "follow-up eval_logits diff={after_diff}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

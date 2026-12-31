@@ -10,7 +10,7 @@
 use crate::draft_tree::{build_q35_best_first_tree, build_q35_tree_from_selector_parents, q35_tree_max_branches, DraftTree};
 use crate::params::{FlintElemArgs, FlintMoeArgs, Ink2VocabRedArgs, Q4ArgmaxArgs, Q4GdnArgs, Q4HcArgs, Q4QsaArgs};
 use crate::qsc_cuda::{pdl_cfg, QscLinear, QscMoeExperts, QscMoeScratch};
-use crate::runner::{align256, env_flag, sample_host_logits, try_capture_graph, CudaSampleCfg, CudaSpecStats};
+use crate::runner::{align256, env_flag, try_capture_graph, CudaSampleCfg, CudaSpecStats};
 use crate::runtime::{
     copy_dtod_async, memset_zero_async, Context, Device, DeviceBuffer, Event, GraphExec, Kernels, LaunchConfig,
     MemBuffer, Sm, Stream,
@@ -1217,7 +1217,13 @@ impl Qwen35Scratch {
             d_ffn_bf16: alloc(max_rows * lff * 2)?,
             d_ffn_q8: alloc(max_rows * lff)?,
             d_ffn_ds: alloc(max_rows * (lff / 16).max(1) * 8)?,
-            d_verify_sk: alloc(8 * 16 * e.max(nh * 2 * hd).max(cd).max(2 * lff) * 4)?,
+            d_verify_sk: {
+                let verify_sk_bytes = 8 * 16 * e.max(nh * 2 * hd).max(cd).max(2 * lff) * 4;
+                let max_k = e.max(nh * hd).max(vd).max(lff);
+                // Ensure room for Blackwell `MXFP8` / `W4A4` activation quantization + `W4A16` Split-K partials.
+                let nvfp4_pf_bytes = ((max_rows + 7) & !7) * max_k * 17 / 16 + 1024;
+                alloc(verify_sk_bytes.max(nvfp4_pf_bytes))?
+            },
             // `batch_rows` rows: batched decode waves run up to `MAX_BATCH_ROWS` independent rows through
             // the head, screened argmax (chunked in 16-row screen chunks) and `ink2_sample_rows_f32`.
             d_logits: alloc(batch_rows * local_vocab * 4)?,
@@ -1260,29 +1266,55 @@ struct Q35BatchSlotCache {
     tokens: Vec<u32>,
     conv_copy: DeviceBuffer,
     gdn_copy: DeviceBuffer,
-    /// Engine-local tick of the most recent successful snapshot save/restore for this slot;
-    /// drives miss slot selection across waves (`empty` first, then least recently used).
-    last_used_tick: u64,
 }
 
 
 /// Lockstep mailbox for `TP=2` DFlash / calibrated tree verification between Rank 0 and Rank 1.
+///
+/// On `Remote`, `step` uses `RdmaMailbox` slot `0` (`wire_seq = (epoch << 28) | (round << 2) | 0`)
+/// and `post` uses slot `1` (`wire_seq = (epoch << 28) | (round << 2) | 1`), keeping slot `2`
+/// disjoint for [`crate::engine::TpTokenGate`].
 pub struct TpQ35TreeSync {
-    seq: std::sync::atomic::AtomicU64,
-    post_seq: std::sync::atomic::AtomicU64,
-    aborted: std::sync::atomic::AtomicBool,
-    step_slot: std::sync::Mutex<Option<Q35TreeStepMsg>>,
-    post_slot: std::sync::Mutex<Option<Q35TreePostMsg>>,
+    inner: TpQ35TreeSyncInner,
 }
 
-#[derive(Clone)]
+enum TpQ35TreeSyncInner {
+    Local {
+        seq: std::sync::atomic::AtomicU64,
+        post_seq: std::sync::atomic::AtomicU64,
+        aborted: std::sync::atomic::AtomicBool,
+        step_slot: std::sync::Mutex<Option<Q35TreeStepMsg>>,
+        post_slot: std::sync::Mutex<Option<Q35TreePostMsg>>,
+    },
+    Remote {
+        mailbox: Arc<crate::rdma_proxy::RdmaMailbox>,
+        is_rank0: bool,
+        epoch: std::sync::atomic::AtomicU64,
+    },
+}
+
+const Q35_TREE_MAX_ROUND: u64 = 0x03FF_FFFE;
+const Q35_TREE_ABORT_ROUND: u64 = 0x03FF_FFFF;
+const Q35_TREE_TAG_M1: u32 = 0;
+const Q35_TREE_TAG_LINEAR: u32 = 1;
+const Q35_TREE_TAG_TREE: u32 = 2;
+const Q35_TREE_ABORT_SENTINEL: u32 = u32::MAX;
+
+#[inline]
+fn q35_tree_wire_seq(epoch: u64, round: u64, ch: u64) -> u64 {
+    debug_assert!(ch < 2);
+    let e = epoch.max(1);
+    (e << 28) | ((round & 0x03FF_FFFF) << 2) | ch
+}
+
+#[derive(Clone, Debug)]
 enum Q35TreeStepMsg {
     M1(u32),
     Linear(Vec<u32>),
     Tree(DraftTree),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Q35TreePostMsg {
     path: Vec<usize>,
     acc_toks: Vec<u32>,
@@ -1299,57 +1331,296 @@ impl Default for TpQ35TreeSync {
 impl TpQ35TreeSync {
     pub fn new() -> Self {
         Self {
-            seq: std::sync::atomic::AtomicU64::new(0),
-            post_seq: std::sync::atomic::AtomicU64::new(0),
-            aborted: std::sync::atomic::AtomicBool::new(false),
-            step_slot: std::sync::Mutex::new(None),
-            post_slot: std::sync::Mutex::new(None),
+            inner: TpQ35TreeSyncInner::Local {
+                seq: std::sync::atomic::AtomicU64::new(0),
+                post_seq: std::sync::atomic::AtomicU64::new(0),
+                aborted: std::sync::atomic::AtomicBool::new(false),
+                step_slot: std::sync::Mutex::new(None),
+                post_slot: std::sync::Mutex::new(None),
+            },
+        }
+    }
+
+    pub fn new_remote(
+        mailbox: Arc<crate::rdma_proxy::RdmaMailbox>,
+        is_rank0: bool,
+        epoch: u64,
+    ) -> Self {
+        Self {
+            inner: TpQ35TreeSyncInner::Remote {
+                mailbox,
+                is_rank0,
+                epoch: std::sync::atomic::AtomicU64::new(epoch.max(1)),
+            },
         }
     }
 
     pub fn abort(&self) {
-        self.aborted.store(true, std::sync::atomic::Ordering::Release);
+        use std::sync::atomic::Ordering;
+        match &self.inner {
+            TpQ35TreeSyncInner::Local { aborted, .. } => {
+                aborted.store(true, Ordering::Release);
+            }
+            TpQ35TreeSyncInner::Remote { mailbox, is_rank0, epoch } => {
+                if *is_rank0 {
+                    let ep = epoch.load(Ordering::Acquire);
+                    let mut step_buf = [0u8; 24];
+                    step_buf[0..8].copy_from_slice(&ep.to_le_bytes());
+                    step_buf[8..16].copy_from_slice(&Q35_TREE_ABORT_ROUND.to_le_bytes());
+                    step_buf[16..20].copy_from_slice(&Q35_TREE_ABORT_SENTINEL.to_le_bytes());
+                    let _ = mailbox.send_bytes(
+                        q35_tree_wire_seq(ep, Q35_TREE_ABORT_ROUND, 0),
+                        &step_buf,
+                    );
+
+                    let mut post_buf = [0u8; 28];
+                    post_buf[0..8].copy_from_slice(&ep.to_le_bytes());
+                    post_buf[8..16].copy_from_slice(&Q35_TREE_ABORT_ROUND.to_le_bytes());
+                    post_buf[16..20].copy_from_slice(&Q35_TREE_ABORT_SENTINEL.to_le_bytes());
+                    let _ = mailbox.send_bytes(
+                        q35_tree_wire_seq(ep, Q35_TREE_ABORT_ROUND, 1),
+                        &post_buf,
+                    );
+                } else {
+                    mailbox.abort();
+                }
+            }
+        }
     }
 
     fn publish_step(&self, round: u64, msg: Q35TreeStepMsg) {
-        *self.step_slot.lock().unwrap() = Some(msg);
-        self.seq.store(round, std::sync::atomic::Ordering::Release);
+        use std::sync::atomic::Ordering;
+        match &self.inner {
+            TpQ35TreeSyncInner::Local { seq, step_slot, .. } => {
+                *step_slot.lock().unwrap() = Some(msg);
+                seq.store(round, Ordering::Release);
+            }
+            TpQ35TreeSyncInner::Remote { mailbox, is_rank0, epoch } => {
+                if !*is_rank0 {
+                    return;
+                }
+                let ep = epoch.load(Ordering::Acquire);
+                let r = round.min(Q35_TREE_MAX_ROUND);
+                let mut buf = Vec::with_capacity(288);
+                buf.extend_from_slice(&ep.to_le_bytes());
+                buf.extend_from_slice(&r.to_le_bytes());
+                match msg {
+                    Q35TreeStepMsg::M1(tok) => {
+                        buf.extend_from_slice(&Q35_TREE_TAG_M1.to_le_bytes());
+                        buf.extend_from_slice(&1u32.to_le_bytes());
+                        buf.extend_from_slice(&tok.to_le_bytes());
+                    }
+                    Q35TreeStepMsg::Linear(toks) => {
+                        let n = toks.len().min(64);
+                        buf.extend_from_slice(&Q35_TREE_TAG_LINEAR.to_le_bytes());
+                        buf.extend_from_slice(&(n as u32).to_le_bytes());
+                        for &t in &toks[..n] {
+                            buf.extend_from_slice(&t.to_le_bytes());
+                        }
+                    }
+                    Q35TreeStepMsg::Tree(tree) => {
+                        let n = tree.tokens.len().min(16);
+                        buf.extend_from_slice(&Q35_TREE_TAG_TREE.to_le_bytes());
+                        buf.extend_from_slice(&(n as u32).to_le_bytes());
+                        buf.extend_from_slice(&tree.save_mask.to_le_bytes());
+                        for &p in &tree.parent {
+                            buf.extend_from_slice(&p.to_le_bytes());
+                        }
+                        for &d in &tree.depth {
+                            buf.extend_from_slice(&d.to_le_bytes());
+                        }
+                        for &m in &tree.anc_mask {
+                            buf.extend_from_slice(&m.to_le_bytes());
+                        }
+                        for &t in &tree.tokens[..n] {
+                            buf.extend_from_slice(&t.to_le_bytes());
+                        }
+                    }
+                }
+                let _ = mailbox.send_bytes(q35_tree_wire_seq(ep, r, 0), &buf);
+            }
+        }
     }
 
     fn wait_step(&self, round: u64) -> Option<Q35TreeStepMsg> {
         use std::sync::atomic::Ordering;
-        loop {
-            if self.seq.load(Ordering::Acquire) >= round {
-                return self.step_slot.lock().unwrap().take();
-            }
-            if self.aborted.load(Ordering::Acquire) {
-                if self.seq.load(Ordering::Acquire) >= round {
-                    return self.step_slot.lock().unwrap().take();
+        match &self.inner {
+            TpQ35TreeSyncInner::Local { seq, aborted, step_slot, .. } => loop {
+                if seq.load(Ordering::Acquire) >= round {
+                    return step_slot.lock().unwrap().take();
                 }
-                return None;
+                if aborted.load(Ordering::Acquire) {
+                    if seq.load(Ordering::Acquire) >= round {
+                        return step_slot.lock().unwrap().take();
+                    }
+                    return None;
+                }
+                std::hint::spin_loop();
+            },
+            TpQ35TreeSyncInner::Remote { mailbox, epoch, .. } => {
+                let ep = epoch.load(Ordering::Acquire);
+                let r = round.min(Q35_TREE_MAX_ROUND);
+                let bytes = mailbox.recv_bytes(q35_tree_wire_seq(ep, r, 0))?;
+                if bytes.len() < 24 {
+                    return None;
+                }
+                let recv_ep = u64::from_le_bytes(bytes[0..8].try_into().ok()?);
+                if recv_ep != ep {
+                    return None;
+                }
+                let recv_r = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
+                if recv_r != r {
+                    return None;
+                }
+                let tag = u32::from_le_bytes(bytes[16..20].try_into().ok()?);
+                if tag == Q35_TREE_ABORT_SENTINEL {
+                    return None;
+                }
+                let len = u32::from_le_bytes(bytes[20..24].try_into().ok()?) as usize;
+                match tag {
+                    Q35_TREE_TAG_M1 => {
+                        if bytes.len() < 28 {
+                            return None;
+                        }
+                        let tok = u32::from_le_bytes(bytes[24..28].try_into().ok()?);
+                        Some(Q35TreeStepMsg::M1(tok))
+                    }
+                    Q35_TREE_TAG_LINEAR => {
+                        if len > 64 || bytes.len() < 24 + len * 4 {
+                            return None;
+                        }
+                        let mut toks = Vec::with_capacity(len);
+                        for i in 0..len {
+                            let off = 24 + i * 4;
+                            toks.push(u32::from_le_bytes(bytes[off..off + 4].try_into().ok()?));
+                        }
+                        Some(Q35TreeStepMsg::Linear(toks))
+                    }
+                    Q35_TREE_TAG_TREE => {
+                        if len > 16 || bytes.len() < 220 + len * 4 {
+                            return None;
+                        }
+                        let save_mask = u32::from_le_bytes(bytes[24..28].try_into().ok()?);
+                        let mut parent = [-1i32; 16];
+                        let mut depth = [0u32; 16];
+                        let mut anc_mask = [0u32; 16];
+                        for i in 0..16 {
+                            let po = 28 + i * 4;
+                            let doff = 92 + i * 4;
+                            let mo = 156 + i * 4;
+                            parent[i] = i32::from_le_bytes(bytes[po..po + 4].try_into().ok()?);
+                            depth[i] = u32::from_le_bytes(bytes[doff..doff + 4].try_into().ok()?);
+                            anc_mask[i] = u32::from_le_bytes(bytes[mo..mo + 4].try_into().ok()?);
+                        }
+                        let mut tokens = Vec::with_capacity(len);
+                        for i in 0..len {
+                            let off = 220 + i * 4;
+                            tokens.push(u32::from_le_bytes(bytes[off..off + 4].try_into().ok()?));
+                        }
+                        Some(Q35TreeStepMsg::Tree(DraftTree {
+                            tokens,
+                            parent,
+                            depth,
+                            anc_mask,
+                            save_mask,
+                        }))
+                    }
+                    _ => None,
+                }
             }
-            std::hint::spin_loop();
         }
     }
 
     fn publish_post(&self, round: u64, msg: Q35TreePostMsg) {
-        *self.post_slot.lock().unwrap() = Some(msg);
-        self.post_seq.store(round, std::sync::atomic::Ordering::Release);
+        use std::sync::atomic::Ordering;
+        match &self.inner {
+            TpQ35TreeSyncInner::Local { post_seq, post_slot, .. } => {
+                *post_slot.lock().unwrap() = Some(msg);
+                post_seq.store(round, Ordering::Release);
+            }
+            TpQ35TreeSyncInner::Remote { mailbox, is_rank0, epoch } => {
+                if !*is_rank0 {
+                    return;
+                }
+                let ep = epoch.load(Ordering::Acquire);
+                let r = round.min(Q35_TREE_MAX_ROUND);
+                let path_len = msg.path.len().min(64);
+                let acc_len = msg.acc_toks.len().min(64);
+                let flags = u32::from(msg.is_linear_full) | (u32::from(msg.done) << 1);
+                let mut buf = Vec::with_capacity(28 + 4 * (path_len + acc_len));
+                buf.extend_from_slice(&ep.to_le_bytes());
+                buf.extend_from_slice(&r.to_le_bytes());
+                buf.extend_from_slice(&flags.to_le_bytes());
+                buf.extend_from_slice(&(path_len as u32).to_le_bytes());
+                buf.extend_from_slice(&(acc_len as u32).to_le_bytes());
+                for &p in &msg.path[..path_len] {
+                    buf.extend_from_slice(&(p as u32).to_le_bytes());
+                }
+                for &t in &msg.acc_toks[..acc_len] {
+                    buf.extend_from_slice(&t.to_le_bytes());
+                }
+                let _ = mailbox.send_bytes(q35_tree_wire_seq(ep, r, 1), &buf);
+            }
+        }
     }
 
     fn wait_post(&self, round: u64) -> Option<Q35TreePostMsg> {
         use std::sync::atomic::Ordering;
-        loop {
-            if self.post_seq.load(Ordering::Acquire) >= round {
-                return self.post_slot.lock().unwrap().take();
-            }
-            if self.aborted.load(Ordering::Acquire) {
-                if self.post_seq.load(Ordering::Acquire) >= round {
-                    return self.post_slot.lock().unwrap().take();
+        match &self.inner {
+            TpQ35TreeSyncInner::Local { post_seq, aborted, post_slot, .. } => loop {
+                if post_seq.load(Ordering::Acquire) >= round {
+                    return post_slot.lock().unwrap().take();
                 }
-                return None;
+                if aborted.load(Ordering::Acquire) {
+                    if post_seq.load(Ordering::Acquire) >= round {
+                        return post_slot.lock().unwrap().take();
+                    }
+                    return None;
+                }
+                std::hint::spin_loop();
+            },
+            TpQ35TreeSyncInner::Remote { mailbox, epoch, .. } => {
+                let ep = epoch.load(Ordering::Acquire);
+                let r = round.min(Q35_TREE_MAX_ROUND);
+                let bytes = mailbox.recv_bytes(q35_tree_wire_seq(ep, r, 1))?;
+                if bytes.len() < 28 {
+                    return None;
+                }
+                let recv_ep = u64::from_le_bytes(bytes[0..8].try_into().ok()?);
+                if recv_ep != ep {
+                    return None;
+                }
+                let recv_r = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
+                if recv_r != r {
+                    return None;
+                }
+                let flags = u32::from_le_bytes(bytes[16..20].try_into().ok()?);
+                if flags == Q35_TREE_ABORT_SENTINEL {
+                    return None;
+                }
+                let path_len = u32::from_le_bytes(bytes[20..24].try_into().ok()?) as usize;
+                let acc_len = u32::from_le_bytes(bytes[24..28].try_into().ok()?) as usize;
+                if path_len > 64 || acc_len > 64 || bytes.len() < 28 + 4 * (path_len + acc_len) {
+                    return None;
+                }
+                let mut path = Vec::with_capacity(path_len);
+                let mut off = 28usize;
+                for _ in 0..path_len {
+                    path.push(u32::from_le_bytes(bytes[off..off + 4].try_into().ok()?) as usize);
+                    off += 4;
+                }
+                let mut acc_toks = Vec::with_capacity(acc_len);
+                for _ in 0..acc_len {
+                    acc_toks.push(u32::from_le_bytes(bytes[off..off + 4].try_into().ok()?));
+                    off += 4;
+                }
+                Some(Q35TreePostMsg {
+                    path,
+                    acc_toks,
+                    is_linear_full: (flags & 1) != 0,
+                    done: (flags & 2) != 0,
+                })
             }
-            std::hint::spin_loop();
         }
     }
 }
@@ -1411,7 +1682,7 @@ pub struct Qwen35Cuda {
     gdn_slot_bytes: usize,
     d_kv_cache: DeviceBuffer,
     d_mtp_kv_cache: Option<DeviceBuffer>,
-    n_state_slots: usize,
+    pub(crate) n_state_slots: usize,
     live_slot: usize,
     mrope_delta: i32,
     tok_hist: Vec<u32>,
@@ -1435,7 +1706,7 @@ pub struct Qwen35Cuda {
     // One prefix snapshot per batched slot (empty when `LUNATIC_NO_BATCH_PREFIX=1` or `--slots 1`).
     batch_cache: Vec<Q35BatchSlotCache>,
     last_batch_prefix_hit: usize,
-    batch_prefix_tick: u64,
+    last_batch_prefix_hits: Vec<usize>,
     // Optional external GGUF DFlash / DFlash 2 block drafter (`0 MiB` when None!)
     dflash: Option<Q35DFlashState>,
     // Captured CUDA Graphs
@@ -1453,6 +1724,7 @@ pub struct Qwen35Cuda {
     graph_batch_failed: std::collections::HashSet<(usize, bool)>,
     last_head_row0: usize,
     vram_baseline_free: usize,
+    kv_snapshot: Option<(PathBuf, [u64; 3])>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1478,10 +1750,7 @@ enum Q35Arena {
 }
 
 /// `LUNATIC_SLOTS` -> batched slot count: `0` on `TP = 2`, `0` for unset / `1` / unparsable, else `2..=MAX_BATCH_ROWS`.
-fn parse_batch_slots(tp: bool, raw: Option<&str>) -> usize {
-    if tp {
-        return 0;
-    }
+fn parse_batch_slots(raw: Option<&str>) -> usize {
     match raw.and_then(|v| v.parse::<usize>().ok()) {
         Some(v) if v >= 2 => v.min(MAX_BATCH_ROWS),
         _ => 0,
@@ -1542,6 +1811,32 @@ fn load_external_mtp(
     Ok(Some(mtp))
 }
 
+/// Uniform cluster-wide `TP=2` parameters computed on Rank 0 before RDMA ring creation and
+/// transmitted to Rank 1 inside [`crate::cluster::ClusterHandshake::opts_json`].
+#[derive(Clone, Debug)]
+pub struct Q35ClusterPlan {
+    pub eff_chunk: usize,
+    pub slot_stride_elems: usize,
+    pub syncs_per_step: i32,
+    pub kv_q8: bool,
+    pub gdn_fp16: bool,
+    pub n_prefix_slots: usize,
+    pub attn_split_k: usize,
+    pub cluster_total_vram: usize,
+}
+
+/// Optional cluster/peer overrides ensuring both `TP=2` ranks select identical KV/GDN/prefix
+/// geometry regardless of local environment variables or slight free-memory differences.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Q35RankOverrides {
+    pub kv_q8: Option<bool>,
+    pub gdn_fp16: Option<bool>,
+    pub n_prefix_slots: Option<usize>,
+    pub attn_split_k: Option<usize>,
+    pub cluster_total_vram: Option<usize>,
+    pub cluster_free_after: Option<usize>,
+}
+
 impl Qwen35Cuda {
     pub fn open_on_device(
         dev: Device,
@@ -1590,12 +1885,157 @@ impl Qwen35Cuda {
             free_before,
             total_vram,
             None,
+            None,
+            Q35RankOverrides::default(),
         )?;
         if !sc.bundles().is_empty() {
             let ms = crate::moe_stream::CudaMoeStreamer::new(&q35.ctx, &q35.dev, &q35.kernels, &q35.stream, g, sc)?;
             q35.moe_stream = Some(std::sync::Mutex::new(ms));
         }
+        q35.kv_snapshot = crate::kv_snapshot::env_path(&g.path);
         Ok(q35)
+    }
+
+    /// Compute cluster-uniform `TP=2` RDMA ring geometry and KV/GDN/prefix defaults from Rank 0's
+    /// GGUF metadata and device memory before spawning Rank 1.
+    pub fn plan_cluster_tp2_params(
+        g: &Gguf,
+        ctx_len: usize,
+        chunk: usize,
+        dev0: Device,
+    ) -> Result<Q35ClusterPlan> {
+        let full_cfg = Qwen35CudaConfig::from_gguf(g)?;
+        let local_cfg = full_cfg.sharded(2)?;
+        let sm0 = Sm::from_cc(dev0.compute_capability()?);
+        let ctx0 = Context::primary(&dev0)?;
+        let (_, total_vram) = ctx0.mem_info().unwrap_or((0, 0));
+        let free0 = q35_effective_free(&ctx0, sm0, dev0);
+        let ctx_aligned = ctx_len.next_multiple_of(32).max(64);
+        let eff_chunk = chunk.min(ctx_aligned).clamp(16, 1024);
+        let slot_stride_elems =
+            (eff_chunk.max(16) * (full_cfg.n_embd as usize).max(256)).next_multiple_of(128);
+        let syncs_per_step =
+            ((4 * full_cfg.n_layer() + 16) as i32).max(TP2_DEFAULT_SYNCS_PER_STEP);
+        let kv_q8 = match std::env::var("Q35_KV_Q8").ok().as_deref() {
+            Some("1") | Some("true") => true,
+            Some("0") | Some("false") => false,
+            _ => default_qwen35_kv_q8(total_vram, ctx_aligned),
+        };
+        let gdn_fp16 = match std::env::var("LUNATIC_GDN_FP16_STATE").ok().as_deref() {
+            Some("1") | Some("true") => true,
+            Some("0") | Some("false") => false,
+            _ => default_qwen35_gdn_fp16(total_vram, free0, 2),
+        };
+        let attn_split_k = match std::env::var("LUNATIC_Q35_SPLIT_K")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            Some(v) => v.clamp(1, Q35_MAX_SPLIT_K),
+            None => {
+                let nkv = local_cfg.head_count_kv as usize;
+                if ctx_aligned >= 16_384 && nkv > 0 {
+                    (128 / nkv).clamp(Q35_SPLIT_K, Q35_MAX_SPLIT_K)
+                } else {
+                    Q35_SPLIT_K
+                }
+            }
+        };
+        let slot_bytes_est = {
+            let n_gdn = full_cfg.n_gdn_layers();
+            let cd = local_cfg.conv_dim();
+            let nv = local_cfg.dt_rank as usize;
+            let ds = local_cfg.d_state as usize;
+            (n_gdn * cd * 3 * 4).max(16) + (n_gdn * nv * ds * ds * 4).max(16)
+        };
+        let n_prefix_slots: usize = match std::env::var("LUNATIC_Q35_PREFIX_SLOTS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            Some(v) => v.clamp(1, 8),
+            None if total_vram >= 40 * (1usize << 30) => 4,
+            None if total_vram > 0 && total_vram < 20 * (1usize << 30) && free0 < 4 * (1usize << 30) => 1,
+            None if free0 >= 6 * (1usize << 30) + 2 * slot_bytes_est => 4,
+            None if free0 >= 2 * (1usize << 30) + slot_bytes_est => 3,
+            None => 2,
+        };
+        Ok(Q35ClusterPlan {
+            eff_chunk,
+            slot_stride_elems,
+            syncs_per_step,
+            kv_q8,
+            gdn_fp16,
+            n_prefix_slots,
+            attn_split_k,
+            cluster_total_vram: total_vram,
+        })
+    }
+
+    /// Open a single rank (`tp_ep.rank ∈ {0, 1}`) of a `TP=2` Qwen3.5/3.6/3.8 engine on `dev`.
+    ///
+    /// Used by both two-node RDMA cluster sessions (Rank 0 and remote Rank 1) and single-host
+    /// `open_tp2_with_slots`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_single_tp_rank(
+        dev: Device,
+        g: &Gguf,
+        sc: &Sidecar,
+        ctx_len: usize,
+        chunk: usize,
+        load_mtp: bool,
+        slots: usize,
+        tp_ep: TpRankEndpoints,
+        shared_embed: Option<&MemBuffer>,
+        overrides: Q35RankOverrides,
+    ) -> Result<Self> {
+        ensure!(
+            tp_ep.n_ranks == 2 && tp_ep.rank < 2,
+            "Qwen35Cuda::open_single_tp_rank requires TP=2 rank 0 or 1 (got rank {} of {})",
+            tp_ep.rank,
+            tp_ep.n_ranks
+        );
+        let full_cfg = Qwen35CudaConfig::from_gguf(g)?;
+        let local_cfg = full_cfg.sharded(2)?;
+        let sm = Sm::from_cc(dev.compute_capability()?);
+        let ctx = Context::primary(&dev)?;
+        let (free_before, total_local) = ctx.mem_info().unwrap_or((0, 0));
+        let stream = Stream::new(&ctx, 0)?;
+        let kernels = Kernels::load_auto(&ctx, sm)?;
+        let eff_chunk = chunk.clamp(16, 1024);
+
+        let mut weights = Qwen35Weights::load(
+            &ctx,
+            g,
+            sc,
+            &full_cfg,
+            &local_cfg,
+            shared_embed,
+            load_mtp,
+            tp_ep.rank,
+            2,
+        )?;
+        if load_mtp && !full_cfg.has_mtp {
+            weights.mtp = load_external_mtp(&ctx, &g.path, &full_cfg, &local_cfg, tp_ep.rank, 2)?;
+        }
+        let cluster_total_vram = overrides.cluster_total_vram.unwrap_or(total_local);
+        let cluster_free_after = overrides.cluster_free_after;
+        Self::finish_open(
+            dev,
+            sm,
+            ctx,
+            stream,
+            kernels,
+            full_cfg,
+            local_cfg,
+            weights,
+            ctx_len,
+            eff_chunk,
+            Some(tp_ep),
+            free_before,
+            cluster_total_vram,
+            cluster_free_after,
+            Some(slots),
+            overrides,
+        )
     }
 
     pub fn open_tp2(
@@ -1605,6 +2045,19 @@ impl Qwen35Cuda {
         ctx_len: usize,
         chunk: usize,
         load_mtp: bool,
+    ) -> Result<(Self, Self, Arc<Tp2Comm>)> {
+        let slots = parse_batch_slots(std::env::var("LUNATIC_SLOTS").ok().as_deref());
+        Self::open_tp2_with_slots(devices, g, sc, ctx_len, chunk, load_mtp, slots)
+    }
+
+    pub fn open_tp2_with_slots(
+        devices: [Device; 2],
+        g: &Gguf,
+        sc: &Sidecar,
+        ctx_len: usize,
+        chunk: usize,
+        load_mtp: bool,
+        slots: usize,
     ) -> Result<(Self, Self, Arc<Tp2Comm>)> {
         let full_cfg = Qwen35CudaConfig::from_gguf(g)?;
         let local_cfg = full_cfg.sharded(2)?;
@@ -1661,6 +2114,8 @@ impl Qwen35Cuda {
             free0_before,
             cluster_total_vram,
             Some(cluster_free_after),
+            Some(slots),
+            Q35RankOverrides::default(),
         )?;
         let r1 = Self::finish_open(
             devices[1],
@@ -1677,6 +2132,8 @@ impl Qwen35Cuda {
             free1_before,
             cluster_total_vram,
             Some(cluster_free_after),
+            Some(slots),
+            Q35RankOverrides::default(),
         )?;
         Ok((r0, r1, comm))
     }
@@ -1697,6 +2154,8 @@ impl Qwen35Cuda {
         free_before: usize,
         cluster_total_vram: usize,
         cluster_free_after: Option<usize>,
+        slots_override: Option<usize>,
+        overrides: Q35RankOverrides,
     ) -> Result<Self> {
         weights.enable_nvfp4_rep_sm120(&ctx, &kernels, &stream)?;
         if !weights.w_output.enable_q6kp_screen(&ctx, &kernels, &stream)?
@@ -1713,34 +2172,33 @@ impl Qwen35Cuda {
         let tp_size = if tp_ep.is_some() { 2 } else { 1 };
         let chunk_ceiling = if tp_ep.is_none() && free_after_weights >= 6 * (1usize << 30) { 2048 } else { 1024 };
         let eff_chunk = chunk.min(ctx_aligned).clamp(16, chunk_ceiling);
-        let kv_q8 = match std::env::var("Q35_KV_Q8").ok().as_deref() {
+        let kv_q8 = overrides.kv_q8.unwrap_or_else(|| match std::env::var("Q35_KV_Q8").ok().as_deref() {
             Some("1") | Some("true") => true,
             Some("0") | Some("false") => false,
             _ => default_qwen35_kv_q8(total_vram, ctx_aligned),
-        };
+        });
         // Long-context dense decode attention split-K: `grid = [n_kv, split_k, m]` — at `TP=2` (`n_kv = 2`)
         // the historical `16` leaves only `32` CTAs on an 82-SM GPU (latency-bound, ~105 GB/s on KV).
         // Scale to ~128 CTAs (`64` at `n_kv = 2`, `32` at `n_kv = 4`) once the context is long enough to
         // amortize the per-CTA work; short contexts keep the original `16`.
-        let attn_split_k = match std::env::var("LUNATIC_Q35_SPLIT_K").ok().and_then(|v| v.parse::<usize>().ok()) {
-            Some(v) => v.clamp(1, Q35_MAX_SPLIT_K),
-            None => {
-                let nkv = local_cfg.head_count_kv as usize;
-                if ctx_aligned >= 16_384 && nkv > 0 {
-                    (128 / nkv).clamp(Q35_SPLIT_K, Q35_MAX_SPLIT_K)
-                } else {
-                    Q35_SPLIT_K
+        let attn_split_k = overrides.attn_split_k.map(|v| v.clamp(1, Q35_MAX_SPLIT_K)).unwrap_or_else(|| {
+            match std::env::var("LUNATIC_Q35_SPLIT_K").ok().and_then(|v| v.parse::<usize>().ok()) {
+                Some(v) => v.clamp(1, Q35_MAX_SPLIT_K),
+                None => {
+                    let nkv = local_cfg.head_count_kv as usize;
+                    if ctx_aligned >= 16_384 && nkv > 0 {
+                        (128 / nkv).clamp(Q35_SPLIT_K, Q35_MAX_SPLIT_K)
+                    } else {
+                        Q35_SPLIT_K
+                    }
                 }
             }
-        };
+        });
         let has_mtp = weights.mtp.is_some();
-        let n_batch_slots = {
-            let raw = std::env::var("LUNATIC_SLOTS").ok();
-            let n = parse_batch_slots(tp_ep.is_some(), raw.as_deref());
-            if tp_ep.is_some() && raw.is_some() {
-                eprintln!("Qwen35 CUDA: LUNATIC_SLOTS is ignored at TP=2");
-            }
-            n
+        let n_batch_slots = match slots_override {
+            Some(v) if v >= 2 => v.min(MAX_BATCH_ROWS),
+            Some(_) => 0,
+            None => parse_batch_slots(std::env::var("LUNATIC_SLOTS").ok().as_deref()),
         };
         let n_slots = Q35_STATE_SLOTS;
         let n_gdn = full_cfg.n_gdn_layers();
@@ -1751,11 +2209,13 @@ impl Qwen35Cuda {
         let nkv = local_cfg.head_count_kv as usize;
         let hd = local_cfg.head_dim as usize;
 
-        let gdn_fp16_env = match std::env::var("LUNATIC_GDN_FP16_STATE").ok().as_deref() {
-            Some("1") | Some("true") => Some(true),
-            Some("0") | Some("false") => Some(false),
-            _ => None,
-        };
+        let gdn_fp16_env = overrides.gdn_fp16.or_else(|| {
+            match std::env::var("LUNATIC_GDN_FP16_STATE").ok().as_deref() {
+                Some("1") | Some("true") => Some(true),
+                Some("0") | Some("false") => Some(false),
+                _ => None,
+            }
+        });
         let gdn_fp16 = gdn_fp16_env.unwrap_or_else(|| default_qwen35_gdn_fp16(total_vram, free_after_weights, tp_size));
         // The batched arena defaults to FP16 GDN state whenever it exists; `LUNATIC_GDN_FP16_STATE`
         // overrides both arenas.
@@ -1815,7 +2275,6 @@ impl Qwen35Cuda {
                     .context("multi-slot prefix cache conv snapshot")?,
                 gdn_copy: DeviceBuffer::alloc(&ctx, gdn_slot_bytes_batch)
                     .context("multi-slot prefix cache GDN snapshot")?,
-                last_used_tick: 0,
             });
         }
 
@@ -1840,15 +2299,17 @@ impl Qwen35Cuda {
             let ds = local_cfg.d_state as usize;
             (n_gdn * cd * 3 * 4).max(16) + (n_gdn * nv * ds * ds * 4).max(16)
         };
-        let n_prefix_slots: usize = match std::env::var("LUNATIC_Q35_PREFIX_SLOTS").ok().and_then(|v| v.parse::<usize>().ok()) {
-            // explicit override (testing / tight-memory tuning)
-            Some(v) => v.clamp(1, 8),
-            None if total_vram >= 40 * (1usize << 30) => 4,
-            None if total_vram > 0 && total_vram < 20 * (1usize << 30) && free_after_weights < 4 * (1usize << 30) => 1,
-            None if free_after_weights >= 6 * (1usize << 30) + 2 * slot_bytes_est => 4,
-            None if free_after_weights >= 2 * (1usize << 30) + slot_bytes_est => 3,
-            None => 2,
-        };
+        let n_prefix_slots: usize = overrides.n_prefix_slots.map(|v| v.clamp(1, 8)).unwrap_or_else(|| {
+            match std::env::var("LUNATIC_Q35_PREFIX_SLOTS").ok().and_then(|v| v.parse::<usize>().ok()) {
+                // explicit override (testing / tight-memory tuning)
+                Some(v) => v.clamp(1, 8),
+                None if total_vram >= 40 * (1usize << 30) => 4,
+                None if total_vram > 0 && total_vram < 20 * (1usize << 30) && free_after_weights < 4 * (1usize << 30) => 1,
+                None if free_after_weights >= 6 * (1usize << 30) + 2 * slot_bytes_est => 4,
+                None if free_after_weights >= 2 * (1usize << 30) + slot_bytes_est => 3,
+                None => 2,
+            }
+        });
         let mtp_h_bytes = (full_cfg.n_embd as usize * 4).max(16);
         let mut prefix_slots = Vec::with_capacity(n_prefix_slots);
         for _ in 0..n_prefix_slots {
@@ -1929,7 +2390,7 @@ impl Qwen35Cuda {
             d_kv_batch,
             batch_cache,
             last_batch_prefix_hit: 0,
-            batch_prefix_tick: 0,
+            last_batch_prefix_hits: Vec::new(),
             dflash: None,
             graph_m1: [None, None],
             graph_verify: [None, None, None],
@@ -1942,6 +2403,7 @@ impl Qwen35Cuda {
             graph_batch_failed: std::collections::HashSet::new(),
             last_head_row0: 0,
             vram_baseline_free: free_before,
+            kv_snapshot: None,
         })
     }
 
@@ -2018,7 +2480,9 @@ impl Qwen35Cuda {
             let sc_f = read_nvfp4_scalar_scale(g_tgt, lm_name)?;
             let eff_free = q35_effective_free(&self.ctx, self.sm, self.dev);
             if is_tp || eff_free >= (1usize << 30) {
-                Some(QscLinear::upload_full(&self.ctx, sc_tgt, lm_name, sc_f, false)?)
+                let mut w = QscLinear::upload_full(&self.ctx, sc_tgt, lm_name, sc_f, false)?;
+                w.enable_nvfp4_rep_sm120(&self.ctx, &self.kernels, &self.stream)?;
+                Some(w)
             } else {
                 self.weights.w_output.codes = DeviceBuffer::alloc(&self.ctx, 16)?;
                 self.weights.w_output.params = None;
@@ -2141,6 +2605,256 @@ impl Qwen35Cuda {
         self.moe_stream.as_ref().and_then(|m| m.lock().ok().map(|s| s.stats()))
     }
 
+    pub fn tok_hist(&self) -> &[u32] {
+        &self.tok_hist
+    }
+
+    pub fn set_kv_snapshot_path(&mut self, path: Option<PathBuf>, model_path: &Path) {
+        self.kv_snapshot = path.map(|p| (p, crate::kv_snapshot::ident(model_path)));
+    }
+
+    fn kv_tok_bytes(&self) -> usize {
+        let nkv = self.local_cfg.head_count_kv as usize;
+        let hd = self.local_cfg.head_dim as usize;
+        let kv_head_u32 = if self.kv_q8 { 68usize } else { hd / 2 };
+        2 * nkv * kv_head_u32 * 4
+    }
+
+    fn kv_snapshot_header(&self, ident: [u64; 3]) -> crate::kv_snapshot::Header {
+        crate::kv_snapshot::Header {
+            engine: crate::kv_snapshot::Engine::Qwen35,
+            ident,
+            ctx_cap: self.ctx_cap,
+            kv_q8: self.kv_q8,
+            n_layers: self.full_cfg.n_attn_layers(),
+            kv_tok_bytes: self.kv_tok_bytes(),
+            mtp: self.has_mtp,
+        }
+    }
+
+    fn read_dev_bytes(&self, ptr: u64, bytes: usize) -> Result<Vec<u8>> {
+        let mut out = vec![0u8; bytes];
+        if bytes > 0 {
+            unsafe {
+                crate::runtime::copy_dtoh_raw_async(out.as_mut_ptr(), ptr, bytes, &self.stream)?;
+            }
+            self.stream.synchronize()?;
+        }
+        Ok(out)
+    }
+
+    fn write_dev_bytes(&self, ptr: u64, src: &[u8]) -> Result<()> {
+        if !src.is_empty() {
+            unsafe {
+                crate::runtime::copy_htod_raw_async(ptr, src.as_ptr(), src.len(), &self.stream)?;
+            }
+            self.stream.synchronize()?;
+        }
+        Ok(())
+    }
+
+    /// `serve --kv-snapshot`: atomically persist live `[0..tok_hist.len())` KV + GDN/conv +
+    /// optional MTP state and prefix anchors on `TP=1`.
+    pub fn save_kv_snapshot(&mut self) -> Result<bool> {
+        let Some((path, ident)) = self.kv_snapshot.clone() else { return Ok(false) };
+        if self.tp_ep.is_some() {
+            return Ok(false);
+        }
+        let t0 = std::time::Instant::now();
+        let len = self.tok_hist.len();
+        if len < prefix_cache::MIN_ANCHOR_LEN || self.gpu_kv_tokens.len() < len || self.gpu_kv_tokens[..len] != self.tok_hist[..len] {
+            eprintln!("Qwen35: kv snapshot skipped: no live conversation is populated");
+            return Ok(false);
+        }
+        let header = self.kv_snapshot_header(ident);
+        let n_attn = self.full_cfg.n_attn_layers();
+        let kv_tok_bytes = self.kv_tok_bytes();
+        let e_bytes = self.full_cfg.n_embd as usize * 4;
+        let mtp_ok = self.has_mtp
+            && self.d_mtp_kv_cache.is_some()
+            && self.mtp_kv_len > 0
+            && self.mtp_kv_len <= len
+            && self.gpu_mtp_kv_tokens.len() >= self.mtp_kv_len
+            && self.gpu_mtp_kv_tokens[..self.mtp_kv_len] == self.tok_hist[..self.mtp_kv_len];
+        let mtp_len = if mtp_ok { self.mtp_kv_len } else { 0 };
+
+        let anchor_idxs: Vec<usize> = self
+            .prefix_slots
+            .iter()
+            .enumerate()
+            .filter(|(_, ps)| !ps.tokens.is_empty() && ps.tokens.len() <= len && self.tok_hist[..ps.tokens.len()] == ps.tokens[..])
+            .map(|(i, _)| i)
+            .collect();
+
+        self.ctx.bind()?;
+        let mut w = crate::kv_snapshot::Writer::new(&header);
+        w.bool(self.gdn_fp16);
+        w.usize(self.conv_slot_bytes);
+        w.usize(self.gdn_slot_bytes);
+        w.usize(len);
+        w.usize(mtp_len);
+        w.tokens(&self.tok_hist);
+
+        let kv_layer_bytes = self.ctx_cap * kv_tok_bytes;
+        for l in 0..n_attn {
+            let src = self.d_kv_cache.ptr() + (l * kv_layer_bytes) as u64;
+            w.bytes(&self.read_dev_bytes(src, len * kv_tok_bytes)?);
+        }
+        if mtp_len > 0 {
+            let mtp_kv = self.d_mtp_kv_cache.as_ref().unwrap();
+            w.bytes(&self.read_dev_bytes(mtp_kv.ptr(), mtp_len * kv_tok_bytes)?);
+            w.bytes(&self.read_dev_bytes(self.scratch.d_mtp_last_h.ptr(), e_bytes)?);
+        }
+        let live = self.live_slot;
+        w.bytes(&self.read_dev_bytes(self.d_conv_state.ptr() + (live * self.conv_slot_bytes) as u64, self.conv_slot_bytes)?);
+        w.bytes(&self.read_dev_bytes(self.d_gdn_state.ptr() + (live * self.gdn_slot_bytes) as u64, self.gdn_slot_bytes)?);
+
+        w.usize(anchor_idxs.len());
+        for &si in &anchor_idxs {
+            let ps = &self.prefix_slots[si];
+            let has_h = ps.mtp_primed && ps.d_mtp_h_last.is_some();
+            w.usize(ps.tokens.len());
+            w.tokens(&ps.tokens);
+            w.bool(has_h);
+            w.bytes(&self.read_dev_bytes(ps.d_conv_copy.ptr(), self.conv_slot_bytes)?);
+            w.bytes(&self.read_dev_bytes(ps.d_gdn_copy.ptr(), self.gdn_slot_bytes)?);
+            if has_h {
+                w.bytes(&self.read_dev_bytes(ps.d_mtp_h_last.as_ref().unwrap().ptr(), e_bytes)?);
+            }
+        }
+        let bytes = w.finish();
+        crate::kv_snapshot::write_atomic(&path, &bytes)?;
+        eprintln!(
+            "Qwen35: saved kv snapshot {} ({len} tokens, {} anchors, {:.1} MiB) in {:.1} ms",
+            path.display(),
+            anchor_idxs.len(),
+            bytes.len() as f64 / (1u64 << 20) as f64,
+            t0.elapsed().as_secs_f64() * 1e3
+        );
+        Ok(true)
+    }
+
+    /// Reload a previously saved Qwen3.5/3.6/3.8 KV snapshot into live state + prefix anchors.
+    /// A missing file is a cold start; a mismatched or corrupt file resets cold with one warning.
+    pub fn restore_kv_snapshot(&mut self) -> Result<bool> {
+        let Some((path, ident)) = self.kv_snapshot.clone() else { return Ok(false) };
+        if self.tp_ep.is_some() {
+            return Ok(false);
+        }
+        let t0 = std::time::Instant::now();
+        let header = self.kv_snapshot_header(ident);
+        let bytes = match crate::kv_snapshot::load(&path, &header) {
+            Ok(Some(b)) => b,
+            Ok(None) => return Ok(false),
+            Err(e) => {
+                eprintln!("Qwen35: kv snapshot {} ignored: {e:#}", path.display());
+                return Ok(false);
+            }
+        };
+        let n_anchors = match self.apply_kv_snapshot(&bytes) {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("Qwen35: kv snapshot {} ignored: {e:#}", path.display());
+                self.reset()?;
+                return Ok(false);
+            }
+        };
+        eprintln!(
+            "Qwen35: restored kv snapshot {} ({} tokens, {n_anchors} anchors, {:.1} MiB) in {:.1} ms",
+            path.display(),
+            self.tok_hist.len(),
+            bytes.len() as f64 / (1u64 << 20) as f64,
+            t0.elapsed().as_secs_f64() * 1e3
+        );
+        Ok(true)
+    }
+
+    fn apply_kv_snapshot(&mut self, bytes: &[u8]) -> Result<usize> {
+        self.reset()?;
+        self.ctx.bind()?;
+        let mut r = crate::kv_snapshot::Reader::new(bytes)?;
+        let gdn_fp16 = r.bool()?;
+        ensure!(gdn_fp16 == self.gdn_fp16, "gdn_fp16 mismatch ({gdn_fp16} vs {})", self.gdn_fp16);
+        let conv_b = r.usize()?;
+        let gdn_b = r.usize()?;
+        ensure!(conv_b == self.conv_slot_bytes && gdn_b == self.gdn_slot_bytes, "recurrent state geometry mismatch");
+        let len = r.usize()?;
+        let mtp_len = r.usize()?;
+        ensure!(len >= prefix_cache::MIN_ANCHOR_LEN && len <= self.ctx_cap, "snapshot len {len} out of range");
+        ensure!(mtp_len <= len, "snapshot mtp_len {mtp_len} > len {len}");
+        let tokens = r.tokens(len)?;
+
+        let n_attn = self.full_cfg.n_attn_layers();
+        let kv_tok_bytes = self.kv_tok_bytes();
+        let kv_layer_bytes = self.ctx_cap * kv_tok_bytes;
+        let e_bytes = self.full_cfg.n_embd as usize * 4;
+        for l in 0..n_attn {
+            let dst = self.d_kv_cache.ptr() + (l * kv_layer_bytes) as u64;
+            let slice = r.bytes(len * kv_tok_bytes)?;
+            self.write_dev_bytes(dst, slice)?;
+        }
+        if mtp_len > 0 {
+            let mtp_kv = self.d_mtp_kv_cache.as_ref().context("MTP KV cache missing")?.ptr();
+            let kv_slice = r.bytes(mtp_len * kv_tok_bytes)?;
+            let h_slice = r.bytes(e_bytes)?;
+            self.write_dev_bytes(mtp_kv, kv_slice)?;
+            self.write_dev_bytes(self.scratch.d_mtp_last_h.ptr(), h_slice)?;
+        }
+        let conv_live = r.bytes(self.conv_slot_bytes)?;
+        let gdn_live = r.bytes(self.gdn_slot_bytes)?;
+        self.write_dev_bytes(self.d_conv_state.ptr(), conv_live)?;
+        self.write_dev_bytes(self.d_gdn_state.ptr(), gdn_live)?;
+
+        let n_anchors = r.usize()?;
+        let mut restored = 0usize;
+        for _ in 0..n_anchors {
+            let alen = r.usize()?;
+            ensure!(alen > 0 && alen <= len, "anchor len {alen} out of range");
+            let atoks = r.tokens(alen)?;
+            let has_h = r.bool()?;
+            let a_conv = r.bytes(self.conv_slot_bytes)?;
+            let a_gdn = r.bytes(self.gdn_slot_bytes)?;
+            let a_h = if has_h { Some(r.bytes(e_bytes)?) } else { None };
+            if restored < self.prefix_slots.len() {
+                let ps_conv = self.prefix_slots[restored].d_conv_copy.ptr();
+                let ps_gdn = self.prefix_slots[restored].d_gdn_copy.ptr();
+                let ps_h = self.prefix_slots[restored].d_mtp_h_last.as_ref().map(|b| b.ptr());
+                self.write_dev_bytes(ps_conv, a_conv)?;
+                self.write_dev_bytes(ps_gdn, a_gdn)?;
+                if let (Some(dst_h), Some(src_h)) = (ps_h, a_h) {
+                    self.write_dev_bytes(dst_h, src_h)?;
+                }
+                let ps = &mut self.prefix_slots[restored];
+                ps.tokens = atoks;
+                ps.mtp_primed = has_h && ps_h.is_some();
+                ps.df_kv_copy = None;
+                restored += 1;
+            }
+        }
+        r.finish()?;
+
+        self.live_slot = 0;
+        self.mrope_delta = 0;
+        self.tok_hist = tokens.clone();
+        self.gpu_kv_tokens = tokens;
+        self.mtp_kv_len = mtp_len;
+        self.gpu_mtp_kv_tokens = if mtp_len > 0 {
+            self.tok_hist[..mtp_len].to_vec()
+        } else {
+            Vec::new()
+        };
+        if let Some(df_st) = &mut self.dflash {
+            if let Some(df) = &mut df_st.dflash {
+                df.reset();
+            }
+        }
+        if restored == 0 {
+            self.save_generation_prefix()?;
+            restored = 1;
+        }
+        Ok(restored)
+    }
+
     pub fn num_slots(&self) -> usize {
         self.n_batch_slots.min(self.chunk).max(1)
     }
@@ -2157,11 +2871,15 @@ impl Qwen35Cuda {
         self.last_batch_prefix_hit
     }
 
+    /// Per-slot cached prefix lengths reused by the most recent `prefill_ragged_slots` call.
+    pub fn last_batch_prefix_hits(&self) -> &[usize] {
+        &self.last_batch_prefix_hits
+    }
+
     /// The free slot in `candidates` whose cached prompt is the longest non-empty proper prefix of `ids`
-    /// (`>= Q35_BATCH_PREFIX_MIN` tokens), with that cached length, so its batched prefill can restore
-    /// the snapshot and process only the suffix. `None` when no candidate has a usable prefix.
-    /// Ties prefer the lower slot index.
-    pub fn batched_slot_hint(&self, ids: &[u32], candidates: &[usize]) -> Option<(usize, usize)> {
+    /// (`>= Q35_BATCH_PREFIX_MIN` tokens), so its batched prefill can restore the snapshot and process
+    /// only the suffix. `None` when no candidate has a usable prefix.
+    pub fn batched_slot_hint(&self, ids: &[u32], candidates: &[usize]) -> Option<usize> {
         candidates
             .iter()
             .filter_map(|&slot| {
@@ -2169,20 +2887,8 @@ impl Qwen35Cuda {
                 (cached.len() >= Q35_BATCH_PREFIX_MIN && ids.len() > cached.len() && ids.starts_with(cached))
                     .then_some((slot, cached.len()))
             })
-            .min_by_key(|&(slot, len)| (std::cmp::Reverse(len), slot))
-    }
-
-    /// Preferred slot for a request with no restorable prefix among `candidates`: an untouched
-    /// (empty-tag) slot first, then the least recently snapshotted slot, then the lowest slot index.
-    /// Recency persists across batched waves even though the server rebuilds its free list per drain.
-    pub fn batched_slot_victim(&self, candidates: &[usize]) -> Option<usize> {
-        candidates.iter().copied().min_by_key(|&slot| {
-            let (occupied, tick) = self
-                .batch_cache
-                .get(slot)
-                .map_or((false, 0), |c| (!c.tokens.is_empty(), c.last_used_tick));
-            (occupied, tick, slot)
-        })
+            .max_by_key(|&(_, len)| len)
+            .map(|(slot, _)| slot)
     }
 
     pub fn slot_ctx_cap(&self) -> usize {
@@ -2353,13 +3059,17 @@ impl Qwen35Cuda {
     }
 
     pub fn restore_prefix_or_reset(&mut self, prompt: &[u32], need_mtp: bool) -> Result<usize> {
+        self.restore_prefix_or_reset_ex(prompt, need_mtp, false)
+    }
+
+    fn restore_prefix_or_reset_ex(&mut self, prompt: &[u32], need_mtp: bool, allow_exact: bool) -> Result<usize> {
         let need_df = self.has_dflash();
         let mut best: Option<(usize, usize)> = None;
         let mut had_mode_mismatch = false;
         let mut had_kv_evicted = false;
         for (si, ps) in self.prefix_slots.iter().enumerate() {
             let l = ps.tokens.len();
-            if l == 0 || l >= prompt.len() {
+            if l == 0 || (allow_exact && l > prompt.len()) || (!allow_exact && l >= prompt.len()) {
                 continue;
             }
             if need_df && ps.df_kv_copy.as_ref().is_none_or(|s| s.pos < l) {
@@ -2472,7 +3182,9 @@ impl Qwen35Cuda {
     }
 
     /// Dispatch a dense projection during trunk execution, using deterministic Split-K (`launch_verify_splitk`)
-    /// at `2 <= m <= 16` whenever `rows / 64` under-fills the GPU's SMs (`sm_86` `rows = 512..5120`).
+    /// at `2 <= m <= 16` whenever `rows / 64` under-fills the GPU's SMs (`sm_86` `rows = 512..5120`),
+    /// and passing `d_verify_sk` as scratch for Blackwell `W4A16` Split-K, `MXFP8` (`QMMA.SF.16832`),
+    /// and opt-in `W4A4` (`OMMA.SF.16864`) on repacked `NVFP4` weights.
     #[allow(clippy::too_many_arguments)]
     fn launch_linear_trunk(
         &self,
@@ -2484,7 +3196,24 @@ impl Qwen35Cuda {
         m: usize,
         out_mode: i32,
     ) -> Result<()> {
+        let allow_w4a4 = m >= 128 && self.kernels.sm.has_nvfp4_hw() && env_flag("LUNATIC_Q35_W4A4_ALL");
+        self.launch_linear_trunk_ex(w, x_bf16, x_q8, x_ds, out, m, out_mode, allow_w4a4)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn launch_linear_trunk_ex(
+        &self,
+        w: &QscLinear,
+        x_bf16: u64,
+        x_q8: u64,
+        x_ds: u64,
+        out: u64,
+        m: usize,
+        out_mode: i32,
+        allow_w4a4: bool,
+    ) -> Result<()> {
         if (5..=16).contains(&m)
+            && !w.nvfp4_rep_sm120
             && w.rows >= 1024
             && w.cols >= 1024
             && !env_flag("LUNATIC_NO_Q35_VERIFY_SK")
@@ -2513,7 +3242,25 @@ impl Qwen35Cuda {
                 }
             }
         }
-        w.launch_prequant(&self.kernels, &self.stream, x_bf16, x_q8, x_ds, out, m, out_mode, 0.0, 0)
+        let sk = if w.nvfp4_rep_sm120 {
+            Some((self.scratch.d_verify_sk.ptr(), self.scratch.d_verify_sk.len()))
+        } else {
+            None
+        };
+        w.launch_prequant_w4a4(
+            &self.kernels,
+            &self.stream,
+            x_bf16,
+            x_q8,
+            x_ds,
+            out,
+            m,
+            out_mode,
+            0.0,
+            0,
+            allow_w4a4,
+            sk,
+        )
     }
 
     fn launch_trunk_body(&self, m: usize, head: Head, save_last_h: bool) -> Result<()> {
@@ -2533,6 +3280,21 @@ impl Qwen35Cuda {
         capture_taps: bool,
         save_gdn_replay: bool,
         arena: Q35Arena,
+    ) -> Result<()> {
+        self.launch_trunk_body_seg(m, head, save_last_h, skip_embed, capture_taps, save_gdn_replay, arena, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn launch_trunk_body_seg(
+        &self,
+        m: usize,
+        head: Head,
+        save_last_h: bool,
+        skip_embed: bool,
+        capture_taps: bool,
+        save_gdn_replay: bool,
+        arena: Q35Arena,
+        seg: Option<(usize, usize)>,
     ) -> Result<()> {
         let (conv_state, gdn_state, kv_cache) = match arena {
             Q35Arena::C1 | Q35Arena::C1Tree => (self.d_conv_state.ptr(), self.d_gdn_state.ptr(), self.d_kv_cache.ptr()),
@@ -2727,6 +3489,32 @@ impl Qwen35Cuda {
                             ga.eps = -eps;
                             self.kernels.launch("q4_gdn_norm_gate_q8", &LaunchConfig::new([nv as u32, m as u32, 1], [128, 1, 1], &self.stream), &mut ga)?;
                         }
+                    } else if let Some((n_segs, max_seg_len)) = seg {
+                        unsafe {
+                            self.kernels.launch(
+                                "q4_gdn_conv_silu_par",
+                                &LaunchConfig::new(
+                                    [(cd as u32).div_ceil(256), (max_seg_len as u32).div_ceil(16), n_segs as u32],
+                                    [256, 1, 1],
+                                    &self.stream,
+                                ),
+                                &mut ga,
+                            )?;
+                            ga.d_state = 128 | if split_ba { 0x10000 } else { 0 };
+                            self.kernels.launch("q4_gdn_qk_norm_gb", &LaunchConfig::new([(2 * nk + 1) as u32, m as u32, 1], [128, 1, 1], &self.stream), &mut ga)?;
+                            ga.d_state = 128 | fp16_flag;
+                            self.kernels.launch(
+                                "q4_gdn_chunk16_tc",
+                                &LaunchConfig::new([nv as u32, 4, n_segs as u32], [128, 1, 1], &self.stream),
+                                &mut ga,
+                            )?;
+                        }
+                        ga.qkvz = if split_qkvz { self.scratch.d_z.ptr() } else { self.scratch.d_qkv.ptr() };
+                        ga.d_state = 128 | if split_qkvz { 0x10000 } else { 0 };
+                        ga.eps = -eps;
+                        unsafe {
+                            self.kernels.launch("q4_gdn_norm_gate_q8", &LaunchConfig::new([nv as u32, m as u32, 1], [128, 1, 1], &self.stream), &mut ga)?;
+                        }
                     } else if m == 1 || row_wise {
                         unsafe {
                             ga.d_state |= if split_ba { 0x40000 } else { 0 };
@@ -2782,22 +3570,19 @@ impl Qwen35Cuda {
                         let m0 = m / 2;
                         let m1 = m - m0;
                         let k_dim = w_ssm_out.cols;
-                        w_ssm_out.launch_prequant(&self.kernels, &self.stream, self.scratch.d_gdn_bf16.ptr(), self.scratch.d_gdn_q8.ptr(), self.scratch.d_gdn_ds.ptr(), self.scratch.d_sub_out.ptr(), m0, partial_mode, 0.0, 0)?;
+                        self.launch_linear_trunk(w_ssm_out, self.scratch.d_gdn_bf16.ptr(), self.scratch.d_gdn_q8.ptr(), self.scratch.d_gdn_ds.ptr(), self.scratch.d_sub_out.ptr(), m0, partial_mode)?;
                         self.ev_comm_go.record(&self.stream)?;
                         self.ev_comm_go.wait_on(&self.stream_comm)?;
                         ep.launch_allreduce_bf16(&self.kernels, &self.stream_comm, (4 * il) as i32, self.scratch.d_sub_out.ptr(), 0, 0, self.scratch.d_sub_out.ptr(), 0, 0, 0, m0, e, eps)?;
                         let out1 = self.scratch.d_sub_out.ptr() + (m0 * e * 2) as u64;
-                        w_ssm_out.launch_prequant(
-                            &self.kernels,
-                            &self.stream,
+                        self.launch_linear_trunk(
+                            w_ssm_out,
                             self.scratch.d_gdn_bf16.ptr() + (m0 * k_dim * 2) as u64,
                             self.scratch.d_gdn_q8.ptr() + (m0 * k_dim) as u64,
                             self.scratch.d_gdn_ds.ptr() + (m0 * (k_dim / 16) * 8) as u64,
                             out1,
                             m1,
                             partial_mode,
-                            0.0,
-                            0,
                         )?;
                         self.ev_comm_go2.record(&self.stream)?;
                         self.ev_comm_go2.wait_on(&self.stream_comm)?;
@@ -2849,7 +3634,17 @@ impl Qwen35Cuda {
                     unsafe {
                         self.kernels.launch("q4_qsa_prep", &pdl_cfg([(nh + nkv) as u32, m as u32, 1], [256, 1, 1], &self.stream, use_pdl), &mut qa)?;
                         // Tree verify uses GQA-shared `q4_qsa_decode_gqa_part_v3` (6x-8x less KV BW) when `gqa_rep <= 8`.
-                        if tree_mode {
+                        if let Some((n_segs, max_seg_len)) = seg {
+                            self.kernels.launch(
+                                "q4_qsa_prefill_tc",
+                                &LaunchConfig::new(
+                                    [(max_seg_len as u32).div_ceil(32), nh as u32, n_segs as u32],
+                                    [128, 1, 1],
+                                    &self.stream,
+                                ),
+                                &mut qa,
+                            )?;
+                        } else if tree_mode {
                             let sk = Q35_SPLIT_K;
                             qa.split_k_and_flags = (sk as i32) | if self.kv_q8 { 0x10000 } else { 0 };
                             if gqa_rep <= 8 {
@@ -2884,22 +3679,19 @@ impl Qwen35Cuda {
                         let m0 = m / 2;
                         let m1 = m - m0;
                         let k_dim = w_o.cols;
-                        w_o.launch_prequant(&self.kernels, &self.stream, self.scratch.d_attn_bf16.ptr(), self.scratch.d_attn_q8.ptr(), self.scratch.d_attn_ds.ptr(), self.scratch.d_sub_out.ptr(), m0, partial_mode, 0.0, 0)?;
+                        self.launch_linear_trunk(w_o, self.scratch.d_attn_bf16.ptr(), self.scratch.d_attn_q8.ptr(), self.scratch.d_attn_ds.ptr(), self.scratch.d_sub_out.ptr(), m0, partial_mode)?;
                         self.ev_comm_go.record(&self.stream)?;
                         self.ev_comm_go.wait_on(&self.stream_comm)?;
                         ep.launch_allreduce_bf16(&self.kernels, &self.stream_comm, (4 * il) as i32, self.scratch.d_sub_out.ptr(), 0, 0, self.scratch.d_sub_out.ptr(), 0, 0, 0, m0, e, eps)?;
                         let out1 = self.scratch.d_sub_out.ptr() + (m0 * e * 2) as u64;
-                        w_o.launch_prequant(
-                            &self.kernels,
-                            &self.stream,
+                        self.launch_linear_trunk(
+                            w_o,
                             self.scratch.d_attn_bf16.ptr() + (m0 * k_dim * 2) as u64,
                             self.scratch.d_attn_q8.ptr() + (m0 * k_dim) as u64,
                             self.scratch.d_attn_ds.ptr() + (m0 * (k_dim / 16) * 8) as u64,
                             out1,
                             m1,
                             partial_mode,
-                            0.0,
-                            0,
                         )?;
                         self.ev_comm_go2.record(&self.stream)?;
                         self.ev_comm_go2.wait_on(&self.stream_comm)?;
@@ -2922,7 +3714,7 @@ impl Qwen35Cuda {
 
             let next_norm_ptr = if il + 1 < n_layer {
                 self.weights.layers[il + 1].attn_norm.ptr()
-            } else if head != Head::Skip {
+            } else if head != Head::Skip || seg.is_some() {
                 self.weights.out_norm.ptr()
             } else {
                 0
@@ -2938,14 +3730,18 @@ impl Qwen35Cuda {
                 let x_q8 = self.scratch.d_xn_q8.ptr() + (row0 * e) as u64;
                 let x_ds = self.scratch.d_xn_ds.ptr() + (row0 * (e / 16) * 8) as u64;
                 let sub_out = down_out + (row0 * e * 2) as u64;
+                let use_ffn_w4a4 = seg.is_none()
+                    && m_sl >= 128
+                    && self.kernels.sm.has_nvfp4_hw()
+                    && !env_flag("LUNATIC_NO_Q35_W4A4");
                 let fused_gu = match &lw.w_gu {
                     DevQ35Gu::Fused(w) => {
-                        self.launch_linear_trunk(w, x_bf, x_q8, x_ds, self.scratch.d_ffn_gate.ptr(), m_sl, 1)?;
+                        self.launch_linear_trunk_ex(w, x_bf, x_q8, x_ds, self.scratch.d_ffn_gate.ptr(), m_sl, 1, use_ffn_w4a4)?;
                         true
                     }
                     DevQ35Gu::Split { w_gate, w_up } => {
-                        self.launch_linear_trunk(w_gate, x_bf, x_q8, x_ds, self.scratch.d_ffn_gate.ptr(), m_sl, 1)?;
-                        self.launch_linear_trunk(w_up, x_bf, x_q8, x_ds, self.scratch.d_ffn_up.ptr(), m_sl, 1)?;
+                        self.launch_linear_trunk_ex(w_gate, x_bf, x_q8, x_ds, self.scratch.d_ffn_gate.ptr(), m_sl, 1, use_ffn_w4a4)?;
+                        self.launch_linear_trunk_ex(w_up, x_bf, x_q8, x_ds, self.scratch.d_ffn_up.ptr(), m_sl, 1, use_ffn_w4a4)?;
                         false
                     }
                 };
@@ -2964,7 +3760,7 @@ impl Qwen35Cuda {
                 unsafe {
                     self.kernels.launch("fl_swiglu_q8", &pdl_cfg([sw_gx, m_sl as u32, 1], [256, 1, 1], &self.stream, m_sl <= 4), &mut sw)?;
                 }
-                self.launch_linear_trunk(&lw.w_down, self.scratch.d_ffn_bf16.ptr(), self.scratch.d_ffn_q8.ptr(), self.scratch.d_ffn_ds.ptr(), sub_out, m_sl, down_mode)
+                self.launch_linear_trunk_ex(&lw.w_down, self.scratch.d_ffn_bf16.ptr(), self.scratch.d_ffn_q8.ptr(), self.scratch.d_ffn_ds.ptr(), sub_out, m_sl, down_mode, use_ffn_w4a4)
             };
 
             if let Some(routed) = &lw.routed {
@@ -3081,49 +3877,64 @@ impl Qwen35Cuda {
                     )
                 };
                 if let Some(ep) = &self.tp_ep {
-                    if self.weights.w_output.is_q6kp() {
-                        self.weights.w_output.launch_q6kp_screened_argmax(
+                    let mut done = 0usize;
+                    let mut slab = 0usize;
+                    while done < head_m {
+                        let cm = (head_m - done).min(16);
+                        let q8 = q8_ptr + (done * e) as u64;
+                        let ds = ds_ptr + (done * (e / 16) * 8) as u64;
+                        let upper = logits_ptr + (done * self.weights.local_vocab * 4) as u64;
+                        let vals = am_vals_ptr + (done * 64 * 4) as u64;
+                        let idxs = am_idxs_ptr + (done * 64 * 4) as u64;
+                        let argmax = argmax_ptr + (done * 4) as u64;
+                        let xabs = self.scratch.d_q6kp_xabs.ptr();
+                        let meta = self.scratch.d_q6kp_meta.ptr();
+                        if self.weights.w_output.is_q6kp() {
+                            self.weights.w_output.launch_q6kp_screened_argmax(
+                                &self.kernels,
+                                &self.stream,
+                                q8,
+                                ds,
+                                xabs,
+                                upper,
+                                meta,
+                                vals,
+                                idxs,
+                                cm,
+                                0,
+                            )?;
+                        } else {
+                            self.weights.w_output.launch_q8p_screened_argmax(
+                                &self.kernels,
+                                &self.stream,
+                                q8,
+                                ds,
+                                xabs,
+                                upper,
+                                meta,
+                                vals,
+                                idxs,
+                                cm,
+                                0,
+                            )?;
+                        }
+                        ep.launch_vocab_argmax_ex(
                             &self.kernels,
                             &self.stream,
-                            q8_ptr,
-                            ds_ptr,
-                            self.scratch.d_q6kp_xabs.ptr(),
-                            logits_ptr,
-                            self.scratch.d_q6kp_meta.ptr(),
-                            am_vals_ptr,
-                            am_idxs_ptr,
-                            head_m,
-                            0,
+                            (4 * n_layer + slab) as i32,
+                            vals,
+                            idxs,
+                            argmax,
+                            cm,
+                            1,
+                            self.weights.vocab_offset,
+                            self.full_cfg.vocab_size as usize,
+                            0.0,
+                            2,
                         )?;
-                    } else {
-                        self.weights.w_output.launch_q8p_screened_argmax(
-                            &self.kernels,
-                            &self.stream,
-                            q8_ptr,
-                            ds_ptr,
-                            self.scratch.d_q6kp_xabs.ptr(),
-                            logits_ptr,
-                            self.scratch.d_q6kp_meta.ptr(),
-                            am_vals_ptr,
-                            am_idxs_ptr,
-                            head_m,
-                            0,
-                        )?;
+                        done += cm;
+                        slab += 1;
                     }
-                    ep.launch_vocab_argmax_ex(
-                        &self.kernels,
-                        &self.stream,
-                        (4 * n_layer) as i32,
-                        am_vals_ptr,
-                        am_idxs_ptr,
-                        argmax_ptr,
-                        head_m,
-                        1,
-                        self.weights.vocab_offset,
-                        self.full_cfg.vocab_size as usize,
-                        0.0,
-                        2,
-                    )?;
                 } else {
                     // The screen kernels take `1 <= m <= 16` rows: chunk wider waves. `d_q6kp_xabs` /
                     // `d_q6kp_meta` are per-chunk scratch (row-indexed from 0 each launch); the logits
@@ -3253,20 +4064,27 @@ impl Qwen35Cuda {
                     unsafe {
                         self.kernels.launch("q4_argmax_stage1", &pdl_cfg([num_parts as u32, head_m as u32, 1], [256, 1, 1], &self.stream, head_m <= 4), &mut aa)?;
                     }
-                    ep.launch_vocab_argmax_ex(
-                        &self.kernels,
-                        &self.stream,
-                        (4 * n_layer) as i32,
-                        am_vals_ptr,
-                        am_idxs_ptr,
-                        argmax_ptr,
-                        head_m,
-                        num_parts as usize,
-                        self.weights.vocab_offset,
-                        self.full_cfg.vocab_size as usize,
-                        0.0,
-                        2,
-                    )?;
+                    let mut done = 0usize;
+                    let mut slab = 0usize;
+                    while done < head_m {
+                        let cm = (head_m - done).min(16);
+                        ep.launch_vocab_argmax_ex(
+                            &self.kernels,
+                            &self.stream,
+                            (4 * n_layer + slab) as i32,
+                            am_vals_ptr + (done * num_parts as usize * 4) as u64,
+                            am_idxs_ptr + (done * num_parts as usize * 4) as u64,
+                            argmax_ptr + (done * 4) as u64,
+                            cm,
+                            num_parts as usize,
+                            self.weights.vocab_offset,
+                            self.full_cfg.vocab_size as usize,
+                            0.0,
+                            2,
+                        )?;
+                        done += cm;
+                        slab += 1;
+                    }
                 } else {
                     let num_parts = 64.min(self.weights.local_vocab.max(1)) as i32;
                     let mut aa = Q4ArgmaxArgs {
@@ -3311,7 +4129,9 @@ impl Qwen35Cuda {
 
     fn launch_allreduce_add_norm(&self, sync_idx: i32, norm_w: u64, m: usize, e: usize, eps: f32) -> Result<()> {
         if let Some(ep) = &self.tp_ep {
-            if m == 1 {
+            // Use the exact same fused F32 residual+RMSNorm AllReduce at `m <= 2` so TP=2 MTP (`m = 2`)
+            // stays bit-identical to `m = 1` without BF16 round-trip rounding and skips 2N extra launches.
+            if m <= 2 {
                 return ep.launch_allreduce_bf16(
                     &self.kernels,
                     &self.stream,
@@ -3323,7 +4143,7 @@ impl Qwen35Cuda {
                     self.scratch.d_xn_bf16.ptr(),
                     self.scratch.d_xn_q8.ptr(),
                     self.scratch.d_xn_ds.ptr(),
-                    1,
+                    m,
                     e,
                     -eps,
                 );
@@ -4086,7 +4906,7 @@ impl Qwen35Cuda {
         };
         self.last_batch_prefix_hit = off;
         while off < ids.len() {
-            cancel::check_single_rank(false)?;
+            cancel::check_single_rank(self.tp_ep.is_some())?;
             let m = (ids.len() - off).min(self.chunk);
             let is_last = off + m == ids.len();
             let slice = &ids[off..off + m];
@@ -4099,17 +4919,14 @@ impl Qwen35Cuda {
             self.stream.synchronize()?;
             off += m;
         }
-        // Save the post-prefill state so a later turn whose prompt extends `ids` reuses it. A prompt
-        // shorter than `Q35_BATCH_PREFIX_MIN` can never be reused, so skip its snapshot copy.
-        if ids.len() >= Q35_BATCH_PREFIX_MIN {
-            self.batch_prefix_tick = self.batch_prefix_tick.wrapping_add(1);
-            let tick = self.batch_prefix_tick;
-            if let Some(c) = self.batch_cache.get_mut(slot) {
+        if let Some(c) = self.batch_cache.get_mut(slot) {
+            // Save the post-prefill state so a later turn whose prompt extends `ids` reuses it. A prompt
+            // shorter than `Q35_BATCH_PREFIX_MIN` can never be reused, so skip its snapshot copy.
+            if ids.len() >= Q35_BATCH_PREFIX_MIN {
                 copy_dtod_async(c.conv_copy.ptr(), conv_base + conv_off, self.conv_slot_bytes, &self.stream)?;
                 copy_dtod_async(c.gdn_copy.ptr(), gdn_base + gdn_off, self.gdn_slot_bytes_batch, &self.stream)?;
                 self.stream.synchronize()?;
                 c.tokens = ids.to_vec();
-                c.last_used_tick = tick;
             }
         }
         let mut next_tok = 0u32;
@@ -4119,7 +4936,7 @@ impl Qwen35Cuda {
         Ok(next_tok)
     }
 
-    fn prefill_batched_slot(&mut self, slot: usize, ids: &[u32]) -> Result<u32> {
+    pub fn prefill_batched_slot(&mut self, slot: usize, ids: &[u32]) -> Result<u32> {
         self.prefill_batched_slot_head(slot, ids, Head::LastArgmax)
     }
 
@@ -4128,19 +4945,24 @@ impl Qwen35Cuda {
         Ok(())
     }
 
+    pub fn prefill_slot_local_logits(&mut self, slot: usize, ids: &[u32]) -> Result<Vec<f32>> {
+        self.prefill_batched_slot_logits(slot, ids)?;
+        self.read_local_logits()
+    }
+
+    pub fn set_last_batch_prefix_hits(&mut self, hits: Vec<usize>) {
+        self.last_batch_prefix_hits = hits;
+    }
+
     /// Serial per-slot prefill of the batched requests: greedy rows read `d_argmax`, sampled rows draw from
-    /// `scratch.d_logits` row 0 with `ink2_sample_rows_f32` (1 row). Returns one row per request in
-    /// request order with its actual restored prefix length and attributed report. `prefix_report` is
-    /// `disabled` only when the per-slot prefix cache is off (`LUNATIC_NO_BATCH_PREFIX=1`).
-    pub fn prefill_ragged_slots_detailed(
+    /// `scratch.d_logits` row 0 with `ink2_sample_rows_f32` (1 row).
+    pub fn prefill_ragged_slots(
         &mut self,
         reqs: &[(usize, &[u32], Option<(CudaSampleCfg, u64)>)],
-    ) -> Result<Vec<crate::BatchedPrefillRow>> {
-        // Capture the pre-wave tags once so earlier rows saved in this same wave cannot inflate a
-        // later row's miss attribution (and in-wave sharing is never counted as a cache hit).
-        let cache_enabled = !self.batch_cache.is_empty();
-        let entries: Vec<Vec<u32>> = self.batch_cache.iter().map(|c| c.tokens.clone()).collect();
-        let mut rows = Vec::with_capacity(reqs.len());
+    ) -> Result<Vec<u32>> {
+        let mut first = Vec::with_capacity(reqs.len());
+        self.last_batch_prefix_hits.clear();
+        self.last_batch_prefix_hits.reserve(reqs.len());
         for &(slot, ids, sample) in reqs {
             let tok = match sample {
                 None => self.prefill_batched_slot(slot, ids)?,
@@ -4149,30 +4971,10 @@ impl Qwen35Cuda {
                     self.sample_logits_rows_gpu(self.scratch.d_logits.ptr(), 1, &cfg, seed, 0)?[0]
                 }
             };
-            let hit = self.last_batch_prefix_hit;
-            let prefix_report = if cache_enabled {
-                prefix_cache::build_simple_report(ids, hit, entries.iter().map(Vec::as_slice), false, false, false)
-            } else {
-                prefix_cache::PrefixReport::disabled(ids.len())
-            };
-            rows.push(crate::BatchedPrefillRow {
-                first_token: tok,
-                restored_tokens: hit,
-                prefix_report,
-            });
+            self.last_batch_prefix_hits.push(self.last_batch_prefix_hit);
+            first.push(tok);
         }
-        Ok(rows)
-    }
-
-    pub fn prefill_ragged_slots(
-        &mut self,
-        reqs: &[(usize, &[u32], Option<(CudaSampleCfg, u64)>)],
-    ) -> Result<Vec<u32>> {
-        Ok(self
-            .prefill_ragged_slots_detailed(reqs)?
-            .into_iter()
-            .map(|r| r.first_token)
-            .collect())
+        Ok(first)
     }
 
     /// Upload the per-row `(slot, logical position)` rows of a batched wave into `scratch.d_row_slot` /
@@ -4277,6 +5079,32 @@ impl Qwen35Cuda {
         } else {
             self.sample_logits_rows_per_row(self.scratch.d_logits.ptr(), samples)
         }
+    }
+
+    /// Run one batched wave across `B` slots returning `[B * local_vocab]` raw local logits (for TP=2 host sampling).
+    pub fn step_batched_slots_local_logits(
+        &mut self,
+        slot_ids: &[usize],
+        toks: &[u32],
+        positions: &[usize],
+    ) -> Result<Vec<f32>> {
+        let b = slot_ids.len();
+        ensure!(self.n_batch_slots > 0, "batched decode requires LUNATIC_SLOTS >= 2");
+        ensure!(b > 0, "empty batched wave");
+        ensure!(toks.len() == b && positions.len() == b, "batched wave length mismatch");
+        ensure!(b <= MAX_BATCH_ROWS && b <= self.n_batch_slots && b <= self.chunk);
+        self.ctx.bind()?;
+        self.write_row_slots(slot_ids, positions)?;
+        self.scratch.d_tokens.write_async(0, bytemuck::cast_slice(toks), &self.stream)?;
+        self.write_frame_slot(0, 0, 0)?;
+        if !self.try_launch_batched_graph(b, false)? {
+            self.launch_trunk_body_ex(b, Head::AllLogits, false, false, false, false, Q35Arena::BatchRows)?;
+        }
+        self.stream.synchronize()?;
+        let lv = self.weights.local_vocab;
+        let mut out = vec![0.0f32; b * lv];
+        self.scratch.d_logits.read(0, bytemuck::cast_slice_mut(&mut out))?;
+        Ok(out)
     }
 
     /// Per-row sampling of a batched logits wave: `None` rows draw the argmax (`ink2_sample_rows_f32`
@@ -4502,6 +5330,37 @@ impl Qwen35Cuda {
     /// for 0.25 ms partial-accept replay, and captures all `m` DFlash hidden-state taps in `d_taps`!
     pub fn verify_dflash(&mut self, toks: &[u32], pos0: usize) -> Result<Vec<u32>> {
         self.verify_dflash_ex(toks, pos0, None)
+    }
+
+    fn verify_dflash_local_logits(&mut self, toks: &[u32], pos0: usize) -> Result<Vec<f32>> {
+        let m = toks.len();
+        let max_b = self.dflash.as_ref().context("DFlash not attached")?.max_b;
+        ensure!((2..=max_b).contains(&m), "verify_dflash_local_logits m={m} out of 2..={max_b}");
+        ensure!(pos0 + m <= self.ctx_cap, "verify_dflash_local_logits exceeds ctx_cap");
+        self.ctx.bind()?;
+        self.scratch.d_tokens.write_async(0, bytemuck::cast_slice(toks), &self.stream)?;
+        self.write_frame_1d(pos0, 2)?;
+        let use_graph = std::env::var("QWEN35_NO_GRAPH").ok().as_deref() != Some("1")
+            && self.moe_stream.is_none();
+        if use_graph {
+            let cached = self.dflash.as_ref().unwrap().verify_sample_graphs.contains_key(&m);
+            if !cached {
+                let cap = crate::runtime::Graph::begin_capture_relaxed(&self.stream)?;
+                self.launch_trunk_body_ex(m, Head::AllLogits, false, false, true, true, Q35Arena::C1)?;
+                let ge = cap.end()?.instantiate(0)?;
+                ge.upload(&self.stream)?;
+                self.dflash.as_mut().unwrap().verify_sample_graphs.insert(m, ge);
+            }
+            self.dflash.as_ref().unwrap().verify_sample_graphs.get(&m).unwrap().launch(&self.stream)?;
+        } else {
+            self.launch_trunk_body_ex(m, Head::AllLogits, false, false, true, true, Q35Arena::C1)?;
+        }
+        self.last_head_row0 = 0;
+        self.stream.synchronize()?;
+        let lv = self.weights.local_vocab;
+        let mut out = vec![0.0f32; m * lv];
+        self.dflash.as_ref().unwrap().d_logits.read(0, bytemuck::cast_slice_mut(&mut out))?;
+        Ok(out)
     }
 
     fn verify_dflash_sampled(
@@ -4830,12 +5689,17 @@ impl Qwen35Cuda {
         let t0 = std::time::Instant::now();
         let (mut next_tok, _total) = self.prefill_mm(segs)?;
         let mut rng = sample.map(|(_, s)| s).unwrap_or(1);
-        let sampling = sample.filter(|(cfg, _)| cfg.temp > 0.0);
+        let sampling = sample.filter(|(cfg, _)| !cfg.is_greedy());
+        let mut pp = model::sample::PresencePenalty::new(
+            sampling.map_or(0.0, |(c, _)| c.presence_penalty),
+            self.weights.local_vocab,
+        );
         let mut logits = Vec::new();
         if let Some((cfg, _)) = sampling {
             logits = self.read_local_logits()?;
-            next_tok = sample_host_logits(&logits, cfg, &mut rng);
+            next_tok = crate::runner::sample_host_logits_with_presence(&mut logits, cfg, &mut rng, &pp);
         }
+        pp.record(next_tok);
         stats.prefill_secs = t0.elapsed().as_secs_f64();
 
         if max_new == 0 || !sink(next_tok) {
@@ -4848,10 +5712,11 @@ impl Qwen35Cuda {
             if let Some((cfg, _)) = sampling {
                 self.advance_m1(next_tok, pos, Head::LastLogits)?;
                 self.scratch.d_logits.read(0, bytemuck::cast_slice_mut(&mut logits))?;
-                next_tok = sample_host_logits(&logits, cfg, &mut rng);
+                next_tok = crate::runner::sample_host_logits_with_presence(&mut logits, cfg, &mut rng, &pp);
             } else {
                 next_tok = self.step_m1(next_tok, pos)?;
             }
+            pp.record(next_tok);
             stats.verify_secs += tv.elapsed().as_secs_f64();
             stats.rounds += 1;
             pos += 1;
@@ -4867,12 +5732,196 @@ impl Qwen35Cuda {
         if prefix.len() < 16 {
             return Ok(0);
         }
-        let hit = self.restore_prefix_or_reset(prefix, false)?;
+        let hit = self.restore_prefix_or_reset_ex(prefix, false, true)?;
         if hit < prefix.len() {
             let _ = self.prefill(&prefix[hit..], false)?;
             self.save_prefix_ckpt()?;
         }
         Ok(prefix.len())
+    }
+
+    /// Segmented read-only multi-question decision batching for `/v1/decisions` and `/v1/systemone`.
+    /// Evaluates `prefix` once, then packs independent `suffixes` into shared trunk passes while
+    /// keeping `[0..prefix.len())` KV + GDN + conv state strictly read-only and isolating every segment.
+    pub fn eval_logits_batch(
+        &mut self,
+        prefix: &[u32],
+        suffixes: &[&[u32]],
+    ) -> Result<(Vec<Vec<f32>>, usize)> {
+        if suffixes.is_empty() {
+            return Ok((Vec::new(), 0));
+        }
+        ensure!(
+            !suffixes.iter().any(|s| s.is_empty()),
+            "empty suffix in eval_logits_batch"
+        );
+        let seq_fallback = |this: &mut Self| -> Result<(Vec<Vec<f32>>, usize)> {
+            let mut out = Vec::with_capacity(suffixes.len());
+            let mut total_cached = 0usize;
+            for suf in suffixes {
+                let mut full = Vec::with_capacity(prefix.len() + suf.len());
+                full.extend_from_slice(prefix);
+                full.extend_from_slice(suf);
+                let (logits, hit) = this.eval_local_logits(&full)?;
+                total_cached += hit;
+                out.push(logits);
+            }
+            Ok((out, total_cached))
+        };
+        if self.tp_ep.is_some()
+            || self.full_cfg.head_dim != 256
+            || self.full_cfg.d_state != 128
+            || prefix.is_empty()
+            || suffixes.len() == 1
+        {
+            return seq_fallback(self);
+        }
+        let pos0 = prefix.len();
+        for suf in suffixes {
+            ensure!(
+                pos0 + suf.len() <= self.ctx_cap,
+                "prompt len {} exceeds ctx {}",
+                pos0 + suf.len(),
+                self.ctx_cap
+            );
+        }
+        let max_frame_u32 = self.scratch.d_frame.len() / 4;
+        let max_segs = 256usize.min(max_frame_u32.saturating_sub(4) / 3).max(1);
+        let frame_tok_cap = max_frame_u32.saturating_sub(4 + 2 * max_segs);
+        let eff_cap = self.chunk.min(self.ctx_cap.saturating_sub(pos0)).min(frame_tok_cap);
+        if eff_cap == 0 {
+            return seq_fallback(self);
+        }
+
+        // 1. Ensure `prefix` sits live at `[0..pos0)` (reusing exact or partial prefix cache).
+        let exact_live = self.tok_hist.len() == pos0
+            && self.tok_hist.as_slice() == prefix
+            && self.gpu_kv_tokens.len() >= pos0
+            && self.gpu_kv_tokens[..pos0] == *prefix;
+        let prefix_hit = if exact_live {
+            pos0
+        } else {
+            let hit = self.restore_prefix_or_reset_ex(prefix, false, true)?;
+            if hit < pos0 {
+                let _ = self.prefill(&prefix[hit..], false)?;
+                self.save_prefix_ckpt()?;
+            }
+            hit
+        };
+        // Truncate `gpu_kv_tokens` to `pos0`: segmented suffix writes overwrite slots `[pos0..)`
+        // without touching `[0..pos0)` KV or live GDN/conv state.
+        self.gpu_kv_tokens.truncate(pos0);
+
+        let e = self.full_cfg.n_embd as usize;
+        let mut results: Vec<Option<Vec<f32>>> = vec![None; suffixes.len()];
+        let mut pending: Vec<usize> = (0..suffixes.len()).collect();
+        let mut total_cached = prefix_hit;
+        let mut oversized: Vec<usize> = Vec::new();
+        pending.retain(|&i| {
+            if suffixes[i].len() > eff_cap {
+                oversized.push(i);
+                false
+            } else {
+                true
+            }
+        });
+
+        self.ctx.bind()?;
+        let mut cursor = 0usize;
+        while cursor < pending.len() {
+            let mut batch: Vec<usize> = Vec::new();
+            let mut sub_n = 0usize;
+            while cursor < pending.len() && batch.len() < max_segs {
+                let idx = pending[cursor];
+                let slen = suffixes[idx].len();
+                if !batch.is_empty() && sub_n + slen > eff_cap {
+                    break;
+                }
+                batch.push(idx);
+                sub_n += slen;
+                cursor += 1;
+            }
+            if batch.len() == 1 {
+                oversized.push(batch[0]);
+                continue;
+            }
+
+            let n_segs = batch.len();
+            let mut toks_i32 = Vec::with_capacity(sub_n);
+            let stab = 4 + sub_n;
+            let mut frame = vec![0u32; stab + 2 * n_segs];
+            frame[0] = pos0 as u32;
+            frame[1] = self.live_slot as u32;
+            frame[2] = stab as u32;
+            frame[3] = 16u32; // seg_mode bit 4
+            let mut seg_off = 0usize;
+            let mut max_seg_len = 0usize;
+            let mut last_rows = Vec::with_capacity(n_segs);
+            for (s, &idx) in batch.iter().enumerate() {
+                let suf = suffixes[idx];
+                for (lt, &t) in suf.iter().enumerate() {
+                    toks_i32.push(t as i32);
+                    frame[4 + seg_off + lt] = (pos0 + lt) as u32;
+                }
+                frame[stab + 2 * s] = seg_off as u32;
+                frame[stab + 2 * s + 1] = suf.len() as u32;
+                last_rows.push(seg_off + suf.len() - 1);
+                max_seg_len = max_seg_len.max(suf.len());
+                seg_off += suf.len();
+            }
+
+            self.scratch.d_tokens.write_async(0, bytemuck::cast_slice(&toks_i32), &self.stream)?;
+            self.scratch.d_frame.write_async(0, bytemuck::cast_slice(&frame), &self.stream)?;
+            self.launch_trunk_body_seg(
+                sub_n,
+                Head::Skip,
+                false,
+                false,
+                false,
+                false,
+                Q35Arena::C1,
+                Some((n_segs, max_seg_len)),
+            )?;
+
+            for (&idx, &row) in batch.iter().zip(&last_rows) {
+                self.weights.w_output.launch_prequant(
+                    &self.kernels,
+                    &self.stream,
+                    self.scratch.d_xn_bf16.ptr() + (row * e * 2) as u64,
+                    self.scratch.d_xn_q8.ptr() + (row * e) as u64,
+                    self.scratch.d_xn_ds.ptr() + (row * (e / 16) * 8) as u64,
+                    self.scratch.d_logits.ptr(),
+                    1,
+                    1,
+                    0.0,
+                    0,
+                )?;
+                self.stream.synchronize()?;
+                let mut logits = vec![0.0f32; self.weights.local_vocab];
+                self.scratch.d_logits.read(0, bytemuck::cast_slice_mut(&mut logits))?;
+                results[idx] = Some(logits);
+            }
+            if total_cached == prefix_hit && n_segs > 1 {
+                total_cached += (n_segs - 1) * pos0;
+            } else {
+                total_cached += n_segs * pos0;
+            }
+        }
+
+        for idx in oversized {
+            let mut full = Vec::with_capacity(pos0 + suffixes[idx].len());
+            full.extend_from_slice(prefix);
+            full.extend_from_slice(suffixes[idx]);
+            let (logits, hit) = self.eval_local_logits(&full)?;
+            total_cached += hit;
+            results[idx] = Some(logits);
+        }
+
+        let out = results
+            .into_iter()
+            .map(|r| r.expect("every suffix produced logits"))
+            .collect();
+        Ok((out, total_cached))
     }
 
     pub fn generate_stream(
@@ -4896,8 +5945,13 @@ impl Qwen35Cuda {
     ) -> Result<CudaSpecStats> {
         let mut stats = CudaSpecStats::default();
         let t0 = std::time::Instant::now();
-        let sampling = sample.filter(|(cfg, _)| cfg.temp > 0.0);
-        let use_gpu_sample = sampling.is_some() && self.tp_ep.is_none();
+        let has_pp = sample.is_some_and(|(cfg, _)| cfg.has_presence_penalty());
+        let sampling = sample.filter(|(cfg, _)| !cfg.is_greedy());
+        let use_gpu_sample = sampling.is_some() && !has_pp && self.tp_ep.is_none();
+        let mut pp = model::sample::PresencePenalty::new(
+            sampling.map_or(0.0, |(c, _)| c.presence_penalty),
+            self.weights.local_vocab,
+        );
         let mut next_tok = if let Some((cfg, seed)) = sampling {
             if use_gpu_sample {
                 self.prefill_row_sampled(prompt, false, cfg, seed)?
@@ -4911,8 +5965,9 @@ impl Qwen35Cuda {
         let mut logits = Vec::new();
         if let Some((cfg, _)) = sampling.filter(|_| !use_gpu_sample) {
             logits = self.read_local_logits()?;
-            next_tok = sample_host_logits(&logits, cfg, &mut rng);
+            next_tok = crate::runner::sample_host_logits_with_presence(&mut logits, cfg, &mut rng, &pp);
         }
+        pp.record(next_tok);
         let _ = self.save_generation_prefix();
         stats.prefill_secs = t0.elapsed().as_secs_f64();
 
@@ -5329,11 +6384,12 @@ impl Qwen35Cuda {
                     )?[0];
                 } else {
                     self.scratch.d_logits.read(0, bytemuck::cast_slice_mut(&mut logits))?;
-                    next_tok = sample_host_logits(&logits, cfg, &mut rng);
+                    next_tok = crate::runner::sample_host_logits_with_presence(&mut logits, cfg, &mut rng, &pp);
                 }
             } else {
                 next_tok = self.step_m1(next_tok, pos)?;
             }
+            pp.record(next_tok);
             stats.verify_secs += tv.elapsed().as_secs_f64();
             stats.rounds += 1;
             pos += 1;
@@ -5611,6 +6667,7 @@ impl Qwen35Cuda {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(if cfg_bs > 8 { 0.25 } else { 0.0 });
 
+            let mut sent_done = false;
             while emitted < max_new && pos < self.ctx_cap {
                 round += 1;
                 let rem_ctx = self.ctx_cap - pos;
@@ -5635,6 +6692,7 @@ impl Qwen35Cuda {
                         },
                     );
                     if done {
+                        sent_done = true;
                         break;
                     }
                     continue;
@@ -5781,10 +6839,13 @@ impl Qwen35Cuda {
                 stats.accepted += n_acc;
                 pos += eff_keep;
                 if done {
+                    sent_done = true;
                     break;
                 }
             }
-            sync.abort();
+            if !sent_done {
+                sync.abort();
+            }
         } else {
             loop {
                 round += 1;
@@ -5839,10 +6900,39 @@ impl Qwen35Cuda {
         draft_sync: (&crate::qwen4::TpDraftSync, bool),
         sink: &mut dyn FnMut(u32) -> bool,
     ) -> Result<CudaSpecStats> {
+        self.generate_stream_dflash_synced_ex(prompt, max_new, None, draft_sync, sink)
+    }
+
+    /// Lockstep `TP=2` greedy (`sample == None`) or exact point-mass rejection-sampled (`T > 0`)
+    /// DFlash / DFlash-2 speculative decoding over `TpDraftSync`.
+    pub fn generate_stream_dflash_synced_ex(
+        &mut self,
+        prompt: &[u32],
+        max_new: usize,
+        sample: Option<(&CudaSampleCfg, u64)>,
+        draft_sync: (&crate::qwen4::TpDraftSync, bool),
+        sink: &mut dyn FnMut(u32) -> bool,
+    ) -> Result<CudaSpecStats> {
         let (sync, is_leader) = draft_sync;
+        let sampling = sample.filter(|(c, _)| c.temp > 0.0);
+        let mut rng = sampling.map_or(1u64, |(_, s)| s.max(1));
         let mut stats = CudaSpecStats::default();
         let t0 = std::time::Instant::now();
         let mut next_tok = self.prefill(prompt, false)?;
+        if let Some((cfg, _)) = sampling {
+            if is_leader {
+                let mut full = self.read_local_logits()?;
+                let Some(l1) = sync.wait_peer_logits(1) else {
+                    return Ok(stats);
+                };
+                full.extend_from_slice(&l1);
+                full.truncate(self.full_cfg.vocab_size as usize);
+                next_tok = crate::runner::sample_host_logits(&full, cfg, &mut rng);
+            } else {
+                let l1 = self.read_local_logits()?;
+                sync.publish_peer_logits(1, l1);
+            }
+        }
         let _ = self.save_generation_prefix();
         stats.prefill_secs = t0.elapsed().as_secs_f64();
 
@@ -5858,10 +6948,12 @@ impl Qwen35Cuda {
         }
         let mut emitted = 1usize;
         let mut pos = self.tok_hist.len();
-        let mut round = 0u64;
+        let mut round = 1u64; // round 1 reserved for prefill peer logits
 
         if is_leader {
             let e = self.full_cfg.n_embd as usize;
+            let lv = self.weights.local_vocab;
+            let full_v = self.full_cfg.vocab_size as usize;
             let cfg_bs = self
                 .dflash
                 .as_ref()
@@ -5878,7 +6970,9 @@ impl Qwen35Cuda {
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(if cfg_bs > 8 { 0.25 } else { 0.0 });
+            let mut row_buf = if sampling.is_some() { Vec::with_capacity(full_v) } else { Vec::new() };
 
+            let mut sent_done = false;
             while emitted < max_new && pos < self.ctx_cap {
                 round += 1;
                 let rem_ctx = self.ctx_cap - pos;
@@ -5887,7 +6981,18 @@ impl Qwen35Cuda {
                 if block_len < 2 {
                     sync.publish_batch(round, 1, 0, &[next_tok]);
                     let tv = std::time::Instant::now();
-                    next_tok = self.step_m1(next_tok, pos)?;
+                    if let Some((cfg, _)) = sampling {
+                        self.advance_m1(next_tok, pos, Head::LastLogits)?;
+                        let mut full = self.read_local_logits()?;
+                        let Some(l1) = sync.wait_peer_logits(round) else {
+                            break;
+                        };
+                        full.extend_from_slice(&l1);
+                        full.truncate(full_v);
+                        next_tok = crate::runner::sample_host_logits(&full, cfg, &mut rng);
+                    } else {
+                        next_tok = self.step_m1(next_tok, pos)?;
+                    }
                     stats.verify_secs += tv.elapsed().as_secs_f64();
                     stats.rounds += 1;
                     pos += 1;
@@ -5895,6 +7000,7 @@ impl Qwen35Cuda {
                     let stop = !sink(next_tok) || emitted >= max_new || pos >= self.ctx_cap;
                     sync.publish_post(round, 1, next_tok as usize, stop);
                     if stop {
+                        sent_done = true;
                         break;
                     }
                     continue;
@@ -5931,9 +7037,42 @@ impl Qwen35Cuda {
                 sync.publish_batch(round, batch.len(), d_use, &batch);
 
                 let tv = std::time::Instant::now();
-                let preds = self.verify_dflash(&batch, pos)?;
-                let n_acc = (0..d_use).take_while(|&j| preds[j] == batch[j + 1]).count();
-                let bonus = preds[n_acc];
+                let (n_acc, bonus) = if let Some((cfg, _)) = sampling {
+                    let l0 = self.verify_dflash_local_logits(&batch, pos)?;
+                    let Some(l1) = sync.wait_peer_logits(round) else {
+                        break;
+                    };
+                    let lv1 = l1.len() / batch.len();
+                    let mut acc = 0usize;
+                    let mut bon = 0u32;
+                    let mut rejected = false;
+                    for j in 0..d_use {
+                        row_buf.clear();
+                        row_buf.extend_from_slice(&l0[j * lv..(j + 1) * lv]);
+                        row_buf.extend_from_slice(&l1[j * lv1..(j + 1) * lv1]);
+                        row_buf.truncate(full_v);
+                        let (ok, tok) = crate::runner::accept_or_resample_host(&row_buf, batch[j + 1], cfg, &mut rng);
+                        if ok {
+                            acc += 1;
+                        } else {
+                            bon = tok;
+                            rejected = true;
+                            break;
+                        }
+                    }
+                    if !rejected {
+                        row_buf.clear();
+                        row_buf.extend_from_slice(&l0[d_use * lv..(d_use + 1) * lv]);
+                        row_buf.extend_from_slice(&l1[d_use * lv1..(d_use + 1) * lv1]);
+                        row_buf.truncate(full_v);
+                        bon = crate::runner::sample_host_logits(&row_buf, cfg, &mut rng);
+                    }
+                    (acc, bon)
+                } else {
+                    let preds = self.verify_dflash(&batch, pos)?;
+                    let acc = (0..d_use).take_while(|&j| preds[j] == batch[j + 1]).count();
+                    (acc, preds[acc])
+                };
                 stats.verify_secs += tv.elapsed().as_secs_f64();
 
                 let mut stopped_at: Option<usize> = None;
@@ -5981,10 +7120,13 @@ impl Qwen35Cuda {
                 };
                 sync.publish_post(round, eff_keep, bonus as usize, done);
                 if done {
+                    sent_done = true;
                     break;
                 }
             }
-            sync.abort();
+            if !sent_done {
+                sync.abort();
+            }
         } else {
             let mut batch = [0u32; 16];
             loop {
@@ -5993,7 +7135,13 @@ impl Qwen35Cuda {
                     break;
                 };
                 if verify_m == 1 {
-                    let _ = self.step_m1(batch[0], pos)?;
+                    if sampling.is_some() {
+                        self.advance_m1(batch[0], pos, Head::LastLogits)?;
+                        let l1 = self.read_local_logits()?;
+                        sync.publish_peer_logits(round, l1);
+                    } else {
+                        let _ = self.step_m1(batch[0], pos)?;
+                    }
                     pos += 1;
                     let Some((_keep, _bonus, done)) = sync.wait_post(round) else {
                         break;
@@ -6003,7 +7151,12 @@ impl Qwen35Cuda {
                     }
                     continue;
                 }
-                let _ = self.verify_dflash(&batch[..verify_m], pos)?;
+                if sampling.is_some() {
+                    let l1 = self.verify_dflash_local_logits(&batch[..verify_m], pos)?;
+                    sync.publish_peer_logits(round, l1);
+                } else {
+                    let _ = self.verify_dflash(&batch[..verify_m], pos)?;
+                }
                 let Some((eff_keep, _bonus, done)) = sync.wait_post(round) else {
                     break;
                 };
@@ -6025,6 +7178,162 @@ impl Qwen35Cuda {
         Ok(stats)
     }
 
+    /// Lockstep `TP=2` greedy `BurstEdit` / `"prediction"` speculative decoding:
+    /// Rank 0 (`is_leader == true`) owns `ShadowBurstDrafter` + `SpecGovernor` and broadcasts
+    /// proposed bursts & commit lengths via `TpDraftSync`; Rank 1 mirrors trunk verification
+    /// and GDN/KV bookkeeping in exact lockstep.
+    pub fn generate_stream_burst_synced(
+        &mut self,
+        prompt: &[u32],
+        max_new: usize,
+        prediction_tokens: Option<&[u32]>,
+        shadow_views: &[Vec<u32>],
+        draft_sync: (&crate::qwen4::TpDraftSync, bool),
+        sink: &mut dyn FnMut(u32) -> bool,
+    ) -> Result<CudaSpecStats> {
+        let (sync, is_leader) = draft_sync;
+        let mut stats = CudaSpecStats::default();
+        let t0 = std::time::Instant::now();
+        let mut next_tok = self.prefill(prompt, false)?;
+        let _ = self.save_generation_prefix();
+        stats.prefill_secs = t0.elapsed().as_secs_f64();
+
+        if max_new == 0 {
+            if is_leader {
+                sync.abort();
+            }
+            return Ok(stats);
+        }
+        if is_leader && !sink(next_tok) {
+            sync.abort();
+            return Ok(stats);
+        }
+        let mut emitted = 1usize;
+        let mut pos = self.tok_hist.len();
+        let mut round = 0u64;
+
+        if is_leader {
+            let mut drafter = model::burst_draft::ShadowBurstDrafter::new(
+                &self.tok_hist,
+                prediction_tokens,
+                shadow_views,
+            );
+            let mut gov = model::burst_draft::SpecGovernor::new();
+            let mut sent_done = false;
+            while emitted < max_new && pos < self.ctx_cap {
+                round += 1;
+                let cap = crate::host::max_burst_draft_tokens(emitted, max_new, pos, self.ctx_cap);
+                if let Some(prop) = (cap > 0)
+                    .then(|| drafter.propose(next_tok, cap))
+                    .flatten()
+                    .filter(|p| gov.allow_spec(p))
+                {
+                    let n_draft = prop.tokens.len().min(Q35_STATE_SLOTS - 1);
+                    let mut batch = Vec::with_capacity(1 + n_draft);
+                    batch.push(next_tok);
+                    batch.extend_from_slice(&prop.tokens[..n_draft]);
+                    sync.publish_batch(round, batch.len(), n_draft, &batch);
+
+                    let tv = std::time::Instant::now();
+                    let preds = self.verify_batch(&batch, pos)?;
+                    let elapsed = tv.elapsed().as_secs_f64();
+                    stats.verify_secs += elapsed;
+                    stats.rounds += 1;
+                    stats.drafted += n_draft;
+
+                    let n_acc = (0..n_draft).take_while(|&j| preds[j] == batch[j + 1]).count();
+                    stats.accepted += n_acc;
+                    let bonus = preds[n_acc];
+
+                    let mut stopped_at: Option<usize> = None;
+                    for (j, &dt) in batch[1..1 + n_acc].iter().enumerate() {
+                        emitted += 1;
+                        if !sink(dt) {
+                            stopped_at = Some(j + 1);
+                            break;
+                        }
+                    }
+                    let eff_keep = stopped_at.unwrap_or(n_acc + 1);
+                    self.live_slot = (self.live_slot + eff_keep) % self.n_state_slots;
+                    self.record_kv_written(pos, &batch[..eff_keep]);
+                    self.tok_hist.extend_from_slice(&batch[..eff_keep]);
+                    pos += eff_keep;
+                    drafter.record_outcome(&prop, n_acc, bonus);
+                    drafter.push_committed(&batch[..eff_keep]);
+                    gov.record_spec_step(elapsed * 1e3, eff_keep);
+
+                    let done = if stopped_at.is_some() || emitted >= max_new {
+                        true
+                    } else {
+                        emitted += 1;
+                        next_tok = bonus;
+                        !sink(bonus) || emitted >= max_new || pos >= self.ctx_cap
+                    };
+                    sync.publish_post(round, eff_keep, bonus as usize, done);
+                    if done {
+                        sent_done = true;
+                        break;
+                    }
+                    continue;
+                }
+
+                sync.publish_batch(round, 1, 0, &[next_tok]);
+                let tv = std::time::Instant::now();
+                let pred = self.step_m1(next_tok, pos)?;
+                let elapsed = tv.elapsed().as_secs_f64();
+                stats.verify_secs += elapsed;
+                stats.rounds += 1;
+                drafter.push_committed(&[next_tok]);
+                gov.record_plain_step(elapsed * 1e3);
+                pos += 1;
+                emitted += 1;
+                next_tok = pred;
+                let done = !sink(next_tok) || emitted >= max_new || pos >= self.ctx_cap;
+                sync.publish_post(round, 1, next_tok as usize, done);
+                if done {
+                    sent_done = true;
+                    break;
+                }
+            }
+            if !sent_done {
+                sync.abort();
+            }
+        } else {
+            let mut batch = [0u32; 16];
+            loop {
+                round += 1;
+                let Some((verify_m, _d_use)) = sync.wait_batch(round, &mut batch) else {
+                    break;
+                };
+                if verify_m == 1 {
+                    let _ = self.step_m1(batch[0], pos)?;
+                    pos += 1;
+                    let Some((_keep, _bonus, done)) = sync.wait_post(round) else {
+                        break;
+                    };
+                    if done {
+                        break;
+                    }
+                    continue;
+                }
+                let _ = self.verify_batch(&batch[..verify_m], pos)?;
+                let Some((eff_keep, _bonus, done)) = sync.wait_post(round) else {
+                    break;
+                };
+                self.live_slot = (self.live_slot + eff_keep) % self.n_state_slots;
+                self.record_kv_written(pos, &batch[..eff_keep]);
+                self.tok_hist.extend_from_slice(&batch[..eff_keep]);
+                pos += eff_keep;
+                if done {
+                    break;
+                }
+            }
+        }
+
+        let _ = self.save_generation_prefix();
+        Ok(stats)
+    }
+
     pub fn generate_stream_mtp(
         &mut self,
         prompt: &[u32],
@@ -6032,7 +7341,11 @@ impl Qwen35Cuda {
         n_draft: usize,
         sink: &mut dyn FnMut(u32) -> bool,
     ) -> Result<CudaSpecStats> {
-        if !self.has_mtp || n_draft == 0 || !(self.tok_hist.is_empty() || self.mtp_kv_len + 1 == self.tok_hist.len()) {
+        if !self.has_mtp
+            || n_draft == 0
+            || self.dflash.is_some()
+            || !(self.tok_hist.is_empty() || self.mtp_kv_len + 1 == self.tok_hist.len())
+        {
             return self.generate_stream(prompt, max_new, None, sink);
         }
         let nd = n_draft.min(1); // clean exact 1-draft verified loop (zero chain drift!)
@@ -6321,11 +7634,11 @@ mod tests {
     }
 
     #[test]
-    fn qwen35_parse_batch_slots_ignores_tp2_and_clamps() {
-        assert_eq!(parse_batch_slots(true, Some("8")), 0);
-        assert_eq!(parse_batch_slots(false, Some("16")), 16);
-        assert_eq!(parse_batch_slots(false, Some("1")), 0);
-        assert_eq!(parse_batch_slots(false, Some("999")), MAX_BATCH_ROWS);
+    fn qwen35_parse_batch_slots_clamps_for_tp1_and_tp2() {
+        assert_eq!(parse_batch_slots(Some("8")), 8);
+        assert_eq!(parse_batch_slots(Some("16")), 16);
+        assert_eq!(parse_batch_slots(Some("1")), 0);
+        assert_eq!(parse_batch_slots(Some("999")), MAX_BATCH_ROWS);
     }
 
     #[test]
@@ -6340,5 +7653,154 @@ mod tests {
         // Strict headroom: exactly `need + 2 GiB` free is still rejected.
         assert!(ensure_batch_fits(2, 4096, avail, avail + (2usize << 30)).is_err());
         assert!(ensure_batch_fits(2, 4096, avail, avail + (2usize << 30) + 1).is_ok());
+    }
+
+    #[test]
+    fn tp_q35_tree_sync_remote() -> Result<()> {
+        if !crate::runtime::has_cuda_gpu()
+            || crate::rdma::IbvLib::load().is_err()
+            || crate::rdma::discover_roce_rails(None).map_or(true, |r| r.is_empty())
+        {
+            eprintln!("[skip] tp_q35_tree_sync_remote: no CUDA/RoCEv2");
+            return Ok(());
+        }
+        let dev = Device::get(0)?;
+        let ctx = Context::primary(&dev)?;
+        let (tx01, rx01) = std::sync::mpsc::channel::<crate::rdma_proxy::RdmaRingHandshake>();
+        let (tx10, rx10) = std::sync::mpsc::channel::<crate::rdma_proxy::RdmaRingHandshake>();
+        let ctx0 = ctx.clone();
+        let ctx1 = ctx.clone();
+        let (_c0, mb0, _c1, mb1) = std::thread::scope(|s| -> Result<_> {
+            let h1 = s.spawn(move || {
+                Tp2Comm::open_rdma(&ctx1, 1, 2048, 8, |hs1| {
+                    tx10.send(hs1).map_err(|e| anyhow::anyhow!("{e}"))?;
+                    rx01.recv().map_err(|e| anyhow::anyhow!("{e}"))
+                })
+            });
+            let (c0, mb0) = Tp2Comm::open_rdma(&ctx0, 0, 2048, 8, |hs0| {
+                tx01.send(hs0).map_err(|e| anyhow::anyhow!("{e}"))?;
+                rx10.recv().map_err(|e| anyhow::anyhow!("{e}"))
+            })?;
+            let (c1, mb1) = h1.join().expect("rank1 open_rdma")?;
+            Ok((c0, mb0, c1, mb1))
+        })?;
+
+        let sync0 = TpQ35TreeSync::new_remote(Arc::clone(&mb0), true, 1);
+        let sync1 = TpQ35TreeSync::new_remote(Arc::clone(&mb1), false, 1);
+
+        // 1. M1 step + Post round-trip
+        sync0.publish_step(1, Q35TreeStepMsg::M1(4242));
+        match sync1.wait_step(1) {
+            Some(Q35TreeStepMsg::M1(tok)) => assert_eq!(tok, 4242),
+            other => panic!("expected M1(4242), got {other:?}"),
+        }
+        let post1 = Q35TreePostMsg {
+            path: vec![0],
+            acc_toks: vec![4242],
+            is_linear_full: false,
+            done: false,
+        };
+        sync0.publish_post(1, post1.clone());
+        assert_eq!(sync1.wait_post(1), Some(post1));
+
+        // 2. Linear step + Post round-trip
+        let lin_toks = vec![10u32, 20, 30, 40, 50, 60, 70, 80];
+        sync0.publish_step(2, Q35TreeStepMsg::Linear(lin_toks.clone()));
+        match sync1.wait_step(2) {
+            Some(Q35TreeStepMsg::Linear(v)) => assert_eq!(v, lin_toks),
+            other => panic!("expected Linear, got {other:?}"),
+        }
+        let post2 = Q35TreePostMsg {
+            path: vec![0, 1, 2, 3, 4, 5, 6, 7],
+            acc_toks: lin_toks.clone(),
+            is_linear_full: true,
+            done: false,
+        };
+        sync0.publish_post(2, post2.clone());
+        assert_eq!(sync1.wait_post(2), Some(post2));
+
+        // 3. DraftTree step + Post round-trip
+        let mut parent = [-1i32; 16];
+        let mut depth = [0u32; 16];
+        let mut anc_mask = [0u32; 16];
+        parent[0] = -1;
+        anc_mask[0] = 0b0001;
+        parent[1] = 0;
+        depth[1] = 1;
+        anc_mask[1] = 0b0011;
+        parent[2] = 1;
+        depth[2] = 2;
+        anc_mask[2] = 0b0111;
+        parent[3] = 0;
+        depth[3] = 1;
+        anc_mask[3] = 0b1001;
+        let tree = DraftTree {
+            tokens: vec![101, 202, 303, 404],
+            parent,
+            depth,
+            anc_mask,
+            save_mask: 0b0001,
+        };
+        sync0.publish_step(3, Q35TreeStepMsg::Tree(tree.clone()));
+        match sync1.wait_step(3) {
+            Some(Q35TreeStepMsg::Tree(got)) => {
+                assert_eq!(got.tokens, tree.tokens);
+                assert_eq!(got.parent, tree.parent);
+                assert_eq!(got.depth, tree.depth);
+                assert_eq!(got.anc_mask, tree.anc_mask);
+                assert_eq!(got.save_mask, tree.save_mask);
+            }
+            other => panic!("expected Tree, got {other:?}"),
+        }
+        let post3 = Q35TreePostMsg {
+            path: vec![0, 3],
+            acc_toks: vec![101, 404],
+            is_linear_full: false,
+            done: true,
+        };
+        sync0.publish_post(3, post3.clone());
+        assert_eq!(sync1.wait_post(3), Some(post3));
+
+        // 4. Round-mismatch rejection on step & post
+        sync0.publish_step(6, Q35TreeStepMsg::M1(999));
+        assert!(sync1.wait_step(5).is_none());
+        sync0.publish_post(
+            6,
+            Q35TreePostMsg {
+                path: vec![0],
+                acc_toks: vec![999],
+                is_linear_full: false,
+                done: false,
+            },
+        );
+        assert!(sync1.wait_post(5).is_none());
+
+        // 5. Per-epoch remote abort unblocks waiting Rank 1 without poisoning next epoch
+        let sync0_ref = &sync0;
+        let sync1_ref = &sync1;
+        std::thread::scope(|s| {
+            let waiter = s.spawn(move || sync1_ref.wait_step(7));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            sync0_ref.abort();
+            assert!(waiter.join().expect("waiter").is_none());
+        });
+
+        // 6. After advancing epoch, round-trip works again
+        let sync0_e2 = TpQ35TreeSync::new_remote(Arc::clone(&mb0), true, 2);
+        let sync1_e2 = TpQ35TreeSync::new_remote(Arc::clone(&mb1), false, 2);
+        sync0_e2.publish_step(1, Q35TreeStepMsg::M1(777));
+        match sync1_e2.wait_step(1) {
+            Some(Q35TreeStepMsg::M1(tok)) => assert_eq!(tok, 777),
+            other => panic!("expected M1(777) in epoch 2, got {other:?}"),
+        }
+
+        // 7. Local-side abort on Rank 1 poisons mailbox and unblocks wait_post immediately
+        let sync1_e3 = Arc::new(TpQ35TreeSync::new_remote(Arc::clone(&mb1), false, 3));
+        let sync1_e3_cl = Arc::clone(&sync1_e3);
+        let waiter2 = std::thread::spawn(move || sync1_e3_cl.wait_post(1));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        sync1_e3.abort();
+        assert!(waiter2.join().expect("waiter2").is_none());
+        Ok(())
     }
 }

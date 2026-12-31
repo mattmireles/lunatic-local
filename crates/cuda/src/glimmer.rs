@@ -7,6 +7,11 @@
 //! - Hybrid uncompressed `FP16` SWA-2048 ring (`39` layers) + `Q8_0` (or `FP16`) Global NoPE KV (`13` layers, `1M` ctx in `< 29 GiB` total VRAM)
 //! - `gpu_kv_tokens`-guarded SWA `PrefixSlot` multi-turn cache + captured `M = 1` / `M = 8` / `M = 16` CUDA Graphs.
 
+use crate::cluster::{
+    ClusterAck, ClusterCmd, ClusterConn, ClusterEngineKind, ClusterHandshake, ClusterMaster,
+    ClusterPeerLost, PeerSpec, DEFAULT_SHUTDOWN_TIMEOUT,
+};
+use crate::engine::{resolve_cluster_path, ClusterPeerWatch};
 use crate::glimmer_dflash2::{GlimmerDFlash2Config, GlimmerDFlash2Cuda};
 use crate::glimmer_q4k::{GlimmerTpComm, GlimmerTpEndpoints};
 use crate::params::{
@@ -14,6 +19,7 @@ use crate::params::{
     GlimmerPagedTreeCompactRec, Ink2VocabRedArgs,
 };
 use crate::qsc_cuda::{pdl_cfg, QscLinear};
+use crate::rdma_proxy::{RdmaMailbox, RDMA_MAILBOX_MAX_PAYLOAD};
 use crate::runner::{
     env_flag, inkling_sample_seed, sample_host_logits, try_capture_graph, CudaSampleCfg, CudaSpecStats,
 };
@@ -29,7 +35,7 @@ use model::glimmer_vk::GlimmerConfig;
 use model::suffix::{suffix_enabled, SuffixDrafter};
 use quant::{dequant_row, Canonical};
 use sidecar::Sidecar;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Barrier, Mutex};
 
 #[derive(Clone, Copy, Debug)]
@@ -58,17 +64,41 @@ impl GlLocal {
     }
 }
 
-struct GlVocabGather {
-    buf: Mutex<Vec<f32>>,
-    bar: Barrier,
+enum GlVocabGather {
+    Local {
+        buf: Mutex<Vec<f32>>,
+        bar: Barrier,
+    },
+    ClusterMaster {
+        master: Arc<Mutex<ClusterMaster>>,
+        comm: Arc<GlimmerTpComm>,
+    },
+    ClusterWorker {
+        conn: Arc<Mutex<ClusterConn>>,
+        comm: Arc<GlimmerTpComm>,
+    },
 }
 
 impl GlVocabGather {
     fn new(n_ranks: usize) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new(Self::Local {
             buf: Mutex::new(Vec::new()),
             bar: Barrier::new(n_ranks),
         })
+    }
+
+    fn new_cluster_master(
+        master: Arc<Mutex<ClusterMaster>>,
+        comm: Arc<GlimmerTpComm>,
+    ) -> Arc<Self> {
+        Arc::new(Self::ClusterMaster { master, comm })
+    }
+
+    fn new_cluster_worker(
+        conn: Arc<Mutex<ClusterConn>>,
+        comm: Arc<GlimmerTpComm>,
+    ) -> Arc<Self> {
+        Arc::new(Self::ClusterWorker { conn, comm })
     }
 
     fn gather_rows(
@@ -79,24 +109,382 @@ impl GlVocabGather {
         full_vocab: usize,
         rows: usize,
         part: &[f32],
-    ) -> Vec<f32> {
-        if rank == 0 {
-            let mut g = self.buf.lock().unwrap();
-            g.resize(rows * full_vocab, 0.0);
-        }
-        self.bar.wait();
-        {
-            let mut g = self.buf.lock().unwrap();
-            for r in 0..rows {
-                g[r * full_vocab + v_off..r * full_vocab + v_off + v_local]
-                    .copy_from_slice(&part[r * v_local..(r + 1) * v_local]);
+    ) -> Result<Vec<f32>> {
+        match self {
+            Self::Local { buf, bar } => {
+                if rank == 0 {
+                    let mut g = buf.lock().unwrap();
+                    g.resize(rows * full_vocab, 0.0);
+                }
+                bar.wait();
+                {
+                    let mut g = buf.lock().unwrap();
+                    for r in 0..rows {
+                        g[r * full_vocab + v_off..r * full_vocab + v_off + v_local]
+                            .copy_from_slice(&part[r * v_local..(r + 1) * v_local]);
+                    }
+                }
+                bar.wait();
+                let out = buf.lock().unwrap().clone();
+                bar.wait();
+                Ok(out)
+            }
+            Self::ClusterWorker { conn, comm } => {
+                if comm.is_rdma_aborted() {
+                    return Err(anyhow::Error::new(ClusterPeerLost(
+                        comm.rdma_last_error()
+                            .unwrap_or_else(|| "Glimmer RDMA aborted during vocab gather".into()),
+                    )));
+                }
+                let mut c = conn
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Glimmer worker conn mutex poisoned"))?;
+                c.send_frame(
+                    &ClusterAck::Ok {
+                        payload_json: String::new(),
+                    },
+                    bytemuck::cast_slice(part),
+                )?;
+                Ok(Vec::new())
+            }
+            Self::ClusterMaster { master, comm } => {
+                if comm.is_rdma_aborted() {
+                    return Err(anyhow::Error::new(ClusterPeerLost(
+                        comm.rdma_last_error()
+                            .unwrap_or_else(|| "Glimmer RDMA aborted during vocab gather".into()),
+                    )));
+                }
+                let mut m = master
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Glimmer master mutex poisoned"))?;
+                let (ack, blob): (ClusterAck, Vec<u8>) = m.conn_mut().recv_frame()?;
+                if comm.is_rdma_aborted() {
+                    return Err(anyhow::Error::new(ClusterPeerLost(
+                        comm.rdma_last_error()
+                            .unwrap_or_else(|| "Glimmer RDMA aborted during vocab gather".into()),
+                    )));
+                }
+                match ack {
+                    ClusterAck::Ok { .. } => {
+                        let v_peer = full_vocab.saturating_sub(v_local);
+                        ensure!(
+                            blob.len() == rows * v_peer * 4,
+                            "Glimmer cluster vocab gather size mismatch: got {} B, expected {} B",
+                            blob.len(),
+                            rows * v_peer * 4
+                        );
+                        let mut out = vec![0.0f32; rows * full_vocab];
+                        let peer_row_bytes = v_peer * 4;
+                        for r in 0..rows {
+                            out[r * full_vocab + v_off..r * full_vocab + v_off + v_local]
+                                .copy_from_slice(&part[r * v_local..(r + 1) * v_local]);
+                            bytemuck::cast_slice_mut::<f32, u8>(
+                                &mut out[r * full_vocab + v_local..(r + 1) * full_vocab],
+                            )
+                            .copy_from_slice(&blob[r * peer_row_bytes..(r + 1) * peer_row_bytes]);
+                        }
+                        Ok(out)
+                    }
+                    ClusterAck::Err { message } => {
+                        bail!("Glimmer cluster rank 1 error during vocab gather: {message}")
+                    }
+                    other => bail!("unexpected Glimmer cluster vocab gather reply: {other:?}"),
+                }
             }
         }
-        self.bar.wait();
-        let out = self.buf.lock().unwrap().clone();
-        self.bar.wait();
-        out
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct GlGeneralClusterOpts {
+    kv_bf16: bool,
+    hf_bf16: bool,
+    eff_chunk: usize,
+    small_slot: usize,
+    bulk_slot: usize,
+    syncs_per_step: i32,
+    dma_min_bytes: usize,
+}
+
+const GL_MB_MAX_CHUNK: usize = RDMA_MAILBOX_MAX_PAYLOAD - 8;
+
+fn gl_mb_send_framed(
+    mb: &RdmaMailbox,
+    tx_seq: &AtomicU64,
+    ack_seq: &AtomicU64,
+    payload: &[u8],
+) -> Result<()> {
+    let total = payload.len();
+    let total_u32 = u32::try_from(total).context("Glimmer mailbox frame exceeds u32")?;
+    if total <= GL_MB_MAX_CHUNK {
+        let mut frame = Vec::with_capacity(4 + total);
+        frame.extend_from_slice(&total_u32.to_le_bytes());
+        frame.extend_from_slice(payload);
+        let s = tx_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        mb.send_bytes(s, &frame)
+            .map_err(|e| anyhow::Error::new(ClusterPeerLost(format!("Glimmer mailbox send: {e}"))))?;
+        return Ok(());
+    }
+    let mut off = 0usize;
+    let mut first = true;
+    while off < total {
+        let take = (total - off).min(GL_MB_MAX_CHUNK);
+        let mut frame = Vec::with_capacity((if first { 4 } else { 0 }) + take);
+        if first {
+            frame.extend_from_slice(&total_u32.to_le_bytes());
+            first = false;
+        }
+        frame.extend_from_slice(&payload[off..off + take]);
+        let s = tx_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        mb.send_bytes(s, &frame)
+            .map_err(|e| anyhow::Error::new(ClusterPeerLost(format!("Glimmer mailbox chunk send: {e}"))))?;
+        off += take;
+        if off < total {
+            let a = ack_seq.fetch_add(1, Ordering::AcqRel) + 1;
+            let _ = mb
+                .recv_bytes(a)
+                .ok_or_else(|| anyhow::Error::new(ClusterPeerLost("Glimmer mailbox chunk ack aborted".into())))?;
+        }
+    }
+    Ok(())
+}
+
+fn gl_mb_recv_framed(
+    mb: &RdmaMailbox,
+    rx_seq: &AtomicU64,
+    ack_seq: &AtomicU64,
+) -> Result<Vec<u8>> {
+    let s = rx_seq.fetch_add(1, Ordering::AcqRel) + 1;
+    let first = mb
+        .recv_bytes(s)
+        .ok_or_else(|| anyhow::Error::new(ClusterPeerLost("Glimmer mailbox recv aborted".into())))?;
+    ensure!(first.len() >= 4, "truncated Glimmer mailbox header");
+    let total = u32::from_le_bytes(first[0..4].try_into().unwrap()) as usize;
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&first[4..]);
+    while out.len() < total {
+        let a = ack_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        mb.send_bytes(a, &[0u8])
+            .map_err(|e| anyhow::Error::new(ClusterPeerLost(format!("Glimmer mailbox chunk ack: {e}"))))?;
+        let s = rx_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        let chunk = mb
+            .recv_bytes(s)
+            .ok_or_else(|| anyhow::Error::new(ClusterPeerLost("Glimmer mailbox chunk recv aborted".into())))?;
+        out.extend_from_slice(&chunk);
+    }
+    ensure!(
+        out.len() == total,
+        "Glimmer mailbox payload length mismatch ({} != {total})",
+        out.len()
+    );
+    Ok(out)
+}
+
+fn gl_push_u32_slice(buf: &mut Vec<u8>, s: &[u32]) {
+    buf.extend_from_slice(&(s.len() as u32).to_le_bytes());
+    buf.extend_from_slice(bytemuck::cast_slice(s));
+}
+
+fn gl_read_u32_slice(data: &[u8], off: &mut usize) -> Result<Vec<u32>> {
+    ensure!(*off + 4 <= data.len(), "truncated u32 slice len");
+    let n = u32::from_le_bytes(data[*off..*off + 4].try_into().unwrap()) as usize;
+    *off += 4;
+    let bytes = n.checked_mul(4).context("u32 slice len overflow")?;
+    ensure!(*off + bytes <= data.len(), "truncated u32 slice body");
+    let mut out = vec![0u32; n];
+    bytemuck::cast_slice_mut::<u32, u8>(&mut out).copy_from_slice(&data[*off..*off + bytes]);
+    *off += bytes;
+    Ok(out)
+}
+
+fn gl_read_u64(data: &[u8], off: &mut usize) -> Result<u64> {
+    ensure!(*off + 8 <= data.len(), "truncated u64");
+    let v = u64::from_le_bytes(data[*off..*off + 8].try_into().unwrap());
+    *off += 8;
+    Ok(v)
+}
+
+fn gl_read_u32(data: &[u8], off: &mut usize) -> Result<u32> {
+    ensure!(*off + 4 <= data.len(), "truncated u32");
+    let v = u32::from_le_bytes(data[*off..*off + 4].try_into().unwrap());
+    *off += 4;
+    Ok(v)
+}
+
+fn gl_read_u8(data: &[u8], off: &mut usize) -> Result<u8> {
+    ensure!(*off + 1 <= data.len(), "truncated u8");
+    let v = data[*off];
+    *off += 1;
+    Ok(v)
+}
+
+fn encode_gl_cmd(cmd: &GlWorkerCmd, want_ack: bool) -> Result<Vec<u8>> {
+    let mut b = Vec::with_capacity(64);
+    let ack_bit: u8 = if want_ack { 0x80 } else { 0 };
+    match cmd {
+        GlWorkerCmd::Reset(_) => b.push(0 | 0x80),
+        GlWorkerCmd::SavePrefix { ephemeral, min_len } => {
+            b.push(1 | ack_bit);
+            b.push(u8::from(*ephemeral));
+            b.extend_from_slice(&(*min_len as u64).to_le_bytes());
+        }
+        GlWorkerCmd::RestorePrefix { prompt, allow_exact } => {
+            b.push(2 | ack_bit);
+            b.push(u8::from(*allow_exact));
+            gl_push_u32_slice(&mut b, prompt);
+        }
+        GlWorkerCmd::RewindZero => b.push(3 | ack_bit),
+        GlWorkerCmd::TruncateKvHist { len } => {
+            b.push(4 | ack_bit);
+            b.extend_from_slice(&(*len as u64).to_le_bytes());
+        }
+        GlWorkerCmd::StashChatGlob { pfx, max_dirty } => {
+            b.push(5 | ack_bit);
+            b.extend_from_slice(&(*max_dirty as u64).to_le_bytes());
+            gl_push_u32_slice(&mut b, pfx);
+        }
+        GlWorkerCmd::PopChatGlob => b.push(6 | ack_bit),
+        GlWorkerCmd::Prefill { prompt, want_last_logits, df2_win } => {
+            b.push(7 | ack_bit);
+            b.push(u8::from(*want_last_logits));
+            b.extend_from_slice(&(*df2_win as u64).to_le_bytes());
+            gl_push_u32_slice(&mut b, prompt);
+        }
+        GlWorkerCmd::AdvanceM1 { tok, pos, want_logits } => {
+            b.push(8 | ack_bit);
+            b.push(u8::from(*want_logits));
+            b.extend_from_slice(&tok.to_le_bytes());
+            b.extend_from_slice(&(*pos as u64).to_le_bytes());
+        }
+        GlWorkerCmd::VerifyTree { toks, pos0, parents } => {
+            b.push(9 | ack_bit);
+            b.extend_from_slice(&(*pos0 as u64).to_le_bytes());
+            gl_push_u32_slice(&mut b, toks);
+            b.extend_from_slice(bytemuck::cast_slice(parents));
+        }
+        GlWorkerCmd::VerifyBatchGreedy { toks, pos0 } => {
+            b.push(10 | ack_bit);
+            b.extend_from_slice(&(*pos0 as u64).to_le_bytes());
+            gl_push_u32_slice(&mut b, toks);
+        }
+        GlWorkerCmd::VerifyBatchLogits { toks, pos0 } => {
+            b.push(11 | ack_bit);
+            b.extend_from_slice(&(*pos0 as u64).to_le_bytes());
+            gl_push_u32_slice(&mut b, toks);
+        }
+        GlWorkerCmd::CompactTree { pos, path, count } => {
+            b.push(12 | ack_bit);
+            b.extend_from_slice(&(*pos as u64).to_le_bytes());
+            b.push(*count as u8);
+            for &p in path {
+                b.push(p as u8);
+            }
+        }
+        GlWorkerCmd::CommitHist { cur_pos, slice } => {
+            b.push(13 | ack_bit);
+            b.extend_from_slice(&(*cur_pos as u64).to_le_bytes());
+            gl_push_u32_slice(&mut b, slice);
+        }
+        GlWorkerCmd::Shutdown => b.push(14),
+    }
+    Ok(b)
+}
+
+enum GlDecodedCmd {
+    Reset,
+    SavePrefix { ephemeral: bool, min_len: usize },
+    RestorePrefix { prompt: Vec<u32>, allow_exact: bool },
+    RewindZero,
+    TruncateKvHist { len: usize },
+    StashChatGlob { pfx: Vec<u32>, max_dirty: usize },
+    PopChatGlob,
+    Prefill { prompt: Vec<u32>, want_last_logits: bool, df2_win: usize },
+    AdvanceM1 { tok: u32, pos: usize, want_logits: bool },
+    VerifyTree { toks: Vec<u32>, pos0: usize, parents: [u32; 64] },
+    VerifyBatchGreedy { toks: Vec<u32>, pos0: usize },
+    VerifyBatchLogits { toks: Vec<u32>, pos0: usize },
+    CompactTree { pos: usize, path: [usize; 16], count: usize },
+    CommitHist { cur_pos: usize, slice: Vec<u32> },
+    Shutdown,
+}
+
+fn decode_gl_cmd(data: &[u8]) -> Result<(GlDecodedCmd, bool)> {
+    let mut off = 0usize;
+    let raw_tag = gl_read_u8(data, &mut off)?;
+    let want_ack = (raw_tag & 0x80) != 0;
+    let tag = raw_tag & 0x7F;
+    let cmd = match tag {
+        0 => GlDecodedCmd::Reset,
+        1 => {
+            let ephemeral = gl_read_u8(data, &mut off)? != 0;
+            let min_len = gl_read_u64(data, &mut off)? as usize;
+            GlDecodedCmd::SavePrefix { ephemeral, min_len }
+        }
+        2 => {
+            let allow_exact = gl_read_u8(data, &mut off)? != 0;
+            let prompt = gl_read_u32_slice(data, &mut off)?;
+            GlDecodedCmd::RestorePrefix { prompt, allow_exact }
+        }
+        3 => GlDecodedCmd::RewindZero,
+        4 => {
+            let len = gl_read_u64(data, &mut off)? as usize;
+            GlDecodedCmd::TruncateKvHist { len }
+        }
+        5 => {
+            let max_dirty = gl_read_u64(data, &mut off)? as usize;
+            let pfx = gl_read_u32_slice(data, &mut off)?;
+            GlDecodedCmd::StashChatGlob { pfx, max_dirty }
+        }
+        6 => GlDecodedCmd::PopChatGlob,
+        7 => {
+            let want_last_logits = gl_read_u8(data, &mut off)? != 0;
+            let df2_win = gl_read_u64(data, &mut off)? as usize;
+            let prompt = gl_read_u32_slice(data, &mut off)?;
+            GlDecodedCmd::Prefill { prompt, want_last_logits, df2_win }
+        }
+        8 => {
+            let want_logits = gl_read_u8(data, &mut off)? != 0;
+            let tok = gl_read_u32(data, &mut off)?;
+            let pos = gl_read_u64(data, &mut off)? as usize;
+            GlDecodedCmd::AdvanceM1 { tok, pos, want_logits }
+        }
+        9 => {
+            let pos0 = gl_read_u64(data, &mut off)? as usize;
+            let toks = gl_read_u32_slice(data, &mut off)?;
+            ensure!(off + 64 * 4 <= data.len(), "truncated VerifyTree parents");
+            let mut parents = [0u32; 64];
+            bytemuck::cast_slice_mut::<u32, u8>(&mut parents).copy_from_slice(&data[off..off + 256]);
+            GlDecodedCmd::VerifyTree { toks, pos0, parents }
+        }
+        10 => {
+            let pos0 = gl_read_u64(data, &mut off)? as usize;
+            let toks = gl_read_u32_slice(data, &mut off)?;
+            GlDecodedCmd::VerifyBatchGreedy { toks, pos0 }
+        }
+        11 => {
+            let pos0 = gl_read_u64(data, &mut off)? as usize;
+            let toks = gl_read_u32_slice(data, &mut off)?;
+            GlDecodedCmd::VerifyBatchLogits { toks, pos0 }
+        }
+        12 => {
+            let pos = gl_read_u64(data, &mut off)? as usize;
+            let count = gl_read_u8(data, &mut off)? as usize;
+            ensure!(off + 16 <= data.len(), "truncated CompactTree path");
+            let mut path = [0usize; 16];
+            for i in 0..16 {
+                path[i] = data[off + i] as usize;
+            }
+            GlDecodedCmd::CompactTree { pos, path, count }
+        }
+        13 => {
+            let cur_pos = gl_read_u64(data, &mut off)? as usize;
+            let slice = gl_read_u32_slice(data, &mut off)?;
+            GlDecodedCmd::CommitHist { cur_pos, slice }
+        }
+        14 => GlDecodedCmd::Shutdown,
+        other => bail!("unknown Glimmer cluster cmd tag {other}"),
+    };
+    Ok((cmd, want_ack))
 }
 
 struct GlTpState {
@@ -125,29 +513,158 @@ enum GlWorkerCmd {
     Shutdown,
 }
 
-struct GlRank1Handle {
-    tx: Option<mpsc::Sender<GlWorkerCmd>>,
-    join: Option<std::thread::JoinHandle<()>>,
-    dev_name: String,
-    vram_bytes: usize,
+enum GlRank1Handle {
+    Local {
+        tx: Option<mpsc::Sender<GlWorkerCmd>>,
+        join: Option<std::thread::JoinHandle<()>>,
+        dev_name: String,
+        vram_bytes: usize,
+    },
+    Cluster {
+        master: Arc<Mutex<ClusterMaster>>,
+        mailbox: Arc<RdmaMailbox>,
+        tx_seq: AtomicU64,
+        ack_seq: AtomicU64,
+        unacked: AtomicU32,
+        comm: Arc<GlimmerTpComm>,
+        peer_watch: Option<ClusterPeerWatch>,
+        dev_name: String,
+        vram_bytes: usize,
+        shut_down: AtomicBool,
+    },
 }
 
 impl GlRank1Handle {
-    fn send(&self, cmd: GlWorkerCmd) -> Result<()> {
-        if let Some(tx) = &self.tx {
-            tx.send(cmd).map_err(|_| anyhow::anyhow!("GlimmerCuda TP=2 rank-1 worker exited unexpectedly"))?;
+    fn dev_name(&self) -> &str {
+        match self {
+            Self::Local { dev_name, .. } | Self::Cluster { dev_name, .. } => dev_name,
         }
-        Ok(())
+    }
+
+    fn vram_bytes(&self) -> usize {
+        match self {
+            Self::Local { vram_bytes, .. } | Self::Cluster { vram_bytes, .. } => *vram_bytes,
+        }
+    }
+
+    fn is_cluster(&self) -> bool {
+        matches!(self, Self::Cluster { .. })
+    }
+
+    fn note_gpu_barrier(&self) {
+        if let Self::Cluster { unacked, .. } = self {
+            unacked.store(0, Ordering::Release);
+        }
+    }
+
+    fn send(&self, cmd: GlWorkerCmd) -> Result<()> {
+        match self {
+            Self::Local { tx, .. } => {
+                if let Some(tx) = tx {
+                    tx.send(cmd).map_err(|_| {
+                        anyhow::anyhow!("GlimmerCuda TP=2 rank-1 worker exited unexpectedly")
+                    })?;
+                }
+                Ok(())
+            }
+            Self::Cluster {
+                mailbox,
+                tx_seq,
+                ack_seq,
+                unacked,
+                comm,
+                ..
+            } => {
+                if comm.is_rdma_aborted() {
+                    return Err(anyhow::Error::new(ClusterPeerLost(
+                        comm.rdma_last_error()
+                            .unwrap_or_else(|| "Glimmer RDMA proxy aborted".into()),
+                    )));
+                }
+                comm.wake_rdma();
+                let is_gpu_op = matches!(
+                    cmd,
+                    GlWorkerCmd::Prefill { .. }
+                        | GlWorkerCmd::AdvanceM1 { .. }
+                        | GlWorkerCmd::VerifyTree { .. }
+                        | GlWorkerCmd::VerifyBatchGreedy { .. }
+                        | GlWorkerCmd::VerifyBatchLogits { .. }
+                );
+                let is_reset = matches!(cmd, GlWorkerCmd::Reset(_));
+                // Keep at most 3 unacked slots in flight (RDMA_MAILBOX_SLOTS = 4).
+                let want_ack = is_reset
+                    || (!is_gpu_op && unacked.load(Ordering::Acquire) >= 2);
+                let encoded = encode_gl_cmd(&cmd, want_ack)?;
+                let multi_chunk = encoded.len() > GL_MB_MAX_CHUNK;
+                gl_mb_send_framed(mailbox, tx_seq, ack_seq, &encoded)?;
+                if want_ack {
+                    let a = ack_seq.fetch_add(1, Ordering::AcqRel) + 1;
+                    let reply = mailbox.recv_bytes(a).ok_or_else(|| {
+                        anyhow::Error::new(ClusterPeerLost("Glimmer mailbox ack aborted".into()))
+                    })?;
+                    unacked.store(0, Ordering::Release);
+                    if !reply.is_empty() && reply[0] != 0 {
+                        let msg = String::from_utf8_lossy(&reply[1..]);
+                        bail!("GlimmerCuda cluster rank 1 error: {msg}");
+                    }
+                    if let GlWorkerCmd::Reset(ack_tx) = cmd {
+                        let _ = ack_tx.send(Ok(()));
+                    }
+                } else if multi_chunk {
+                    // Multi-chunk transfer already synchronized through the penultimate chunk.
+                    unacked.store(1, Ordering::Release);
+                } else {
+                    unacked.fetch_add(1, Ordering::AcqRel);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn shutdown_cluster(&mut self) {
+        if let Self::Cluster {
+            master,
+            mailbox,
+            tx_seq,
+            ack_seq,
+            comm,
+            peer_watch,
+            shut_down,
+            ..
+        } = self
+        {
+            if shut_down.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            if let Some(mut w) = peer_watch.take() {
+                w.stop_and_join();
+            }
+            if !comm.is_rdma_aborted() {
+                if let Ok(enc) = encode_gl_cmd(&GlWorkerCmd::Shutdown, false) {
+                    let _ = gl_mb_send_framed(mailbox, tx_seq, ack_seq, &enc);
+                }
+            }
+            if let Ok(mut m) = master.lock() {
+                m.shutdown_sync(DEFAULT_SHUTDOWN_TIMEOUT);
+            }
+            mailbox.abort();
+            comm.abort_rdma();
+        }
     }
 }
 
 impl Drop for GlRank1Handle {
     fn drop(&mut self) {
-        if let Some(tx) = self.tx.take() {
-            let _ = tx.send(GlWorkerCmd::Shutdown);
-        }
-        if let Some(j) = self.join.take() {
-            let _ = j.join();
+        match self {
+            Self::Local { tx, join, .. } => {
+                if let Some(tx) = tx.take() {
+                    let _ = tx.send(GlWorkerCmd::Shutdown);
+                }
+                if let Some(j) = join.take() {
+                    let _ = j.join();
+                }
+            }
+            Self::Cluster { .. } => self.shutdown_cluster(),
         }
     }
 }
@@ -1067,7 +1584,6 @@ pub struct GlimmerCuda {
     glob_kv_q8: bool,
     target_layers: Vec<usize>,
     last_prefix_hit: usize,
-    last_prefix_report: prefix_cache::PrefixReport,
     weights: GlimmerWeights,
     scratch: GlimmerScratch,
     dflash2: Option<GlimmerDFlash2Cuda>,
@@ -1111,6 +1627,8 @@ pub struct GlimmerCuda {
     lm_head_argmax_fused: AtomicBool,
     vram_baseline_free: usize,
     uma_allocated_bytes: usize,
+    model_path: std::path::PathBuf,
+    kv_snapshot: Option<(std::path::PathBuf, [u64; 3])>,
     last_batch_tree: bool,
     last_batch_compacted: usize,
     mslot: Option<GlimmerMultiSlotPool>,
@@ -1216,7 +1734,11 @@ impl GlimmerCuda {
         let syncs_per_step = (2 * cfg.n_layer as i32) + 4;
         let ctxs = [Context::primary(&dev0)?, Context::primary(&dev1)?];
         let ctx_aligned = ctx_len.next_multiple_of(32).max(64);
-        let eff_chunk = chunk.clamp(16, 4096).min(ctx_aligned).max(16);
+        // On <=14 GiB cards (e.g. 12 GB RTX 5070), cap prefill chunk at 512 so TP=2 NVFP4 + DFlash-2
+        // fits comfortably (~10.5 GiB) without exhausting VRAM on 4096-row scratch.
+        let min_vram = dev0.total_mem().unwrap_or(0).min(dev1.total_mem().unwrap_or(0));
+        let vram_chunk_cap = if min_vram > 0 && min_vram <= 14 * (1usize << 30) { 512 } else { 4096 };
+        let eff_chunk = chunk.clamp(16, vram_chunk_cap).min(ctx_aligned).max(16);
         let small_slot = GLIMMER_MAX_VERIFY_M.saturating_mul(h).max(128);
         let bulk_slot = eff_chunk.max(GLIMMER_MAX_BURST_M).saturating_mul(h).max(small_slot);
         let mut comm = GlimmerTpComm::open(&ctxs, small_slot, bulk_slot, syncs_per_step)?;
@@ -1364,13 +1886,211 @@ impl GlimmerCuda {
             rank0.vram_used_bytes() as f64 / (1u64 << 30) as f64,
             r1_vram as f64 / (1u64 << 30) as f64,
         );
-        rank0.rank1 = Some(GlRank1Handle {
+        rank0.rank1 = Some(GlRank1Handle::Local {
             tx: Some(cmd_tx),
             join: Some(join),
             dev_name: r1_name,
             vram_bytes: r1_vram,
         });
         Ok(rank0)
+    }
+
+    /// Opens a 2-node RoCEv2 RDMA `TP=2` `GlimmerCuda` (NVFP4/GGUF or HF dir, text-only, optional DFlash-2 on Rank 0).
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_cluster(
+        peer: &PeerSpec,
+        model_path: &std::path::Path,
+        hf_bf16: bool,
+        g: &Gguf,
+        sc: &Sidecar,
+        ctx_len: usize,
+        chunk: usize,
+        kv_bf16: bool,
+        draft_gguf: Option<(&Gguf, &Sidecar)>,
+        n_draft: usize,
+        device_ordinal: Option<usize>,
+    ) -> Result<Self> {
+        let dev = Device::get(device_ordinal.unwrap_or(0))?;
+        let cfg = GlimmerConfig::from_gguf(g)?;
+        ensure!(
+            cfg.n_head as usize % 2 == 0
+                && cfg.n_kv as usize % 2 == 0
+                && cfg.n_kv >= 2
+                && cfg.n_ff as usize % 256 == 0,
+            "Glimmer TP=2 cluster requires even n_head/n_kv and 256-aligned n_ff (got nh={} nkv={} ff={})",
+            cfg.n_head,
+            cfg.n_kv,
+            cfg.n_ff
+        );
+        let h = cfg.n_embd as usize;
+        let syncs_per_step = (2 * cfg.n_layer as i32) + 4;
+        let ctx_aligned = ctx_len.next_multiple_of(32).max(64);
+        let vram = dev.total_mem().unwrap_or(0);
+        let vram_chunk_cap = if vram > 0 && vram <= 14 * (1usize << 30) { 512 } else { 4096 };
+        let eff_chunk = chunk.clamp(16, vram_chunk_cap).min(ctx_aligned).max(16);
+        let small_slot = GLIMMER_MAX_VERIFY_M.saturating_mul(h).max(128);
+        let bulk_slot = eff_chunk.max(GLIMMER_MAX_BURST_M).saturating_mul(h).max(small_slot);
+        // Keep M <= 64 (decode, Tree-16/32/48/64 verify, BurstEdit <= 64) on exact BF16 push-sum
+        // (CUDA-Graph-safe, zero FP8 loss) and engage dual-rail FP8 DMA on M >= 65 prefills.
+        let dma_min_bytes: usize = std::env::var("LUNATIC_GLIMMER_DMA_MIN")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(GLIMMER_MAX_VERIFY_M * h * 2 + 2);
+
+        let model_abs = resolve_cluster_path(model_path)?.to_string_lossy().into_owned();
+        let opts = GlGeneralClusterOpts {
+            kv_bf16,
+            hf_bf16,
+            eff_chunk,
+            small_slot,
+            bulk_slot,
+            syncs_per_step,
+            dma_min_bytes,
+        };
+        let hs = ClusterHandshake::new(
+            ClusterEngineKind::GlimmerGeneral,
+            model_abs,
+            None,
+            None,
+            ctx_len,
+            eff_chunk,
+            0,
+            serde_json::to_string(&opts)?,
+        );
+        let mut master = ClusterMaster::connect_or_spawn(peer, &hs)?;
+        let peer_ip = peer
+            .peer_ip_hint()
+            .and_then(|s| s.parse::<std::net::Ipv4Addr>().ok());
+
+        let ctx = Context::primary(&dev)?;
+        let (mut comm, mailbox) = GlimmerTpComm::open_rdma_with_peer_ip(
+            &ctx,
+            0,
+            small_slot,
+            bulk_slot,
+            syncs_per_step,
+            peer_ip,
+            |local_hs| master.exchange_rdma(local_hs),
+        )?;
+        for ep in &mut comm.endpoints {
+            ep.dma_min_bytes = dma_min_bytes;
+        }
+        let comm = Arc::new(comm);
+        let ep0 = comm.endpoints[0].clone();
+        let master = Arc::new(Mutex::new(master));
+        let vocab_gather = GlVocabGather::new_cluster_master(Arc::clone(&master), Arc::clone(&comm));
+
+        let mut rank0 = Self::open_on_device_tp(
+            dev,
+            g,
+            sc,
+            ctx_len,
+            eff_chunk,
+            kv_bf16,
+            draft_gguf,
+            n_draft,
+            Some(GlTpState {
+                local: GlLocal::new(0, 2),
+                ep: ep0,
+                syncs_per_step,
+                vocab_gather,
+                _comm_keepalive: Arc::clone(&comm),
+            }),
+            None,
+            1,
+        )?;
+        if model_path.is_dir() {
+            rank0.load_hf_input_scales(model_path);
+        }
+
+        let init_payload = serde_json::json!({
+            "force_slots": rank0.prefix_slots.len(),
+            "force_glob_q8": rank0.glob_kv_q8,
+        })
+        .to_string();
+        let (r1_name, r1_vram) = {
+            let mut m = master.lock().unwrap();
+            m.conn_mut().send_frame(
+                &ClusterCmd::Rpc {
+                    op: "gl_init".into(),
+                    payload_json: init_payload,
+                },
+                &[],
+            )?;
+            let (ack, _): (ClusterAck, Vec<u8>) = m.conn_mut().recv_frame()?;
+            match ack {
+                ClusterAck::Ok { payload_json } => {
+                    let v: serde_json::Value = serde_json::from_str(&payload_json)?;
+                    let name = v
+                        .get("dev_name")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("remote-gpu")
+                        .to_string();
+                    let vram = v.get("vram_bytes").and_then(|n| n.as_u64()).unwrap_or(0) as usize;
+                    (name, vram)
+                }
+                ClusterAck::Err { message } => {
+                    bail!("GlimmerCuda cluster rank 1 init failed: {message}")
+                }
+                other => bail!("unexpected GlimmerCuda cluster init ack: {other:?}"),
+            }
+        };
+
+        let watch_stream = master.lock().unwrap().conn_mut().try_clone_stream()?;
+        let peer_watch = ClusterPeerWatch::start_glimmer(
+            watch_stream,
+            Arc::clone(&comm),
+            Arc::clone(&mailbox),
+            "glimmer-r0",
+        )?;
+
+        g.advise_dontneed();
+        sc.advise_dontneed_all();
+        eprintln!(
+            "  GlimmerCuda TP=2 RDMA VRAM per rank (GiB): [{:.3}, {:.3}]",
+            rank0.vram_used_bytes() as f64 / (1u64 << 30) as f64,
+            r1_vram as f64 / (1u64 << 30) as f64,
+        );
+        rank0.rank1 = Some(GlRank1Handle::Cluster {
+            master,
+            mailbox,
+            tx_seq: AtomicU64::new(0),
+            ack_seq: AtomicU64::new(0),
+            unacked: AtomicU32::new(0),
+            comm,
+            peer_watch: Some(peer_watch),
+            dev_name: r1_name,
+            vram_bytes: r1_vram,
+            shut_down: AtomicBool::new(false),
+        });
+        Ok(rank0)
+    }
+
+    pub fn is_cluster(&self) -> bool {
+        self.rank1.as_ref().is_some_and(GlRank1Handle::is_cluster)
+    }
+
+    pub fn shutdown_cluster(&mut self) {
+        if let Some(r1) = &mut self.rank1 {
+            r1.shutdown_cluster();
+        }
+    }
+
+    fn sync_stream_checked(&self) -> Result<()> {
+        self.stream.synchronize()?;
+        if let Some(tp) = &self.tp {
+            if tp._comm_keepalive.is_rdma_aborted() {
+                let msg = tp
+                    ._comm_keepalive
+                    .rdma_last_error()
+                    .unwrap_or_else(|| "Glimmer RDMA proxy aborted".to_string());
+                return Err(anyhow::Error::new(ClusterPeerLost(msg)));
+            }
+        }
+        if let Some(r1) = &self.rank1 {
+            r1.note_gpu_barrier();
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1551,6 +2271,8 @@ impl GlimmerCuda {
             8usize
         } else if total_vram >= 30 * GIB && free_after_kv >= 4 * GIB {
             4usize
+        } else if free_after_kv >= 2 * GIB && slot_snap_bytes <= 24 * (1 << 20) {
+            4usize
         } else if free_after_kv >= GIB || slot_snap_bytes <= 24 * (1 << 20) {
             2usize
         } else {
@@ -1586,10 +2308,11 @@ impl GlimmerCuda {
             * GLIMMER_MXFP8_BLK32_HEAD_BYTES)
             .max(16);
         let shadow_total_bytes = swa_shadow_bytes.saturating_add(glob_shadow_bytes);
-        let (mxfp8_kv_shadow, mxfp8_alloc_bytes) = if sm == Sm::Sm121a
+        let shadow_margin = if is_uma_sm121a { 2 * GIB } else { GIB };
+        let (mxfp8_kv_shadow, mxfp8_alloc_bytes) = if kernels.sm.has_nvfp4_hw()
             && !glob_kv_q8
             && cfg.head_dim == 128
-            && free_after_prefix >= shadow_total_bytes.saturating_add(2 * GIB)
+            && free_after_prefix >= shadow_total_bytes.saturating_add(shadow_margin)
         {
             let d_swa = DeviceBuffer::alloc(&ctx, swa_shadow_bytes)?;
             let d_glob = DeviceBuffer::alloc(&ctx, glob_shadow_bytes)?;
@@ -1641,7 +2364,6 @@ impl GlimmerCuda {
             glob_kv_q8,
             target_layers,
             last_prefix_hit: 0,
-            last_prefix_report: prefix_cache::PrefixReport::default(),
             weights,
             scratch,
             dflash2,
@@ -1685,6 +2407,8 @@ impl GlimmerCuda {
             lm_head_argmax_fused: AtomicBool::new(false),
             vram_baseline_free: free_before,
             uma_allocated_bytes,
+            model_path: g.path.clone(),
+            kv_snapshot: crate::kv_snapshot::env_path(&g.path),
             last_batch_tree: false,
             last_batch_compacted: 0,
             mslot,
@@ -1696,7 +2420,7 @@ impl GlimmerCuda {
     pub fn device_name(&self) -> String {
         let d0 = self.dev.name().unwrap_or_else(|_| "CUDA".to_string());
         if let Some(r1) = &self.rank1 {
-            format!("{d0} + {}", r1.dev_name)
+            format!("{d0} + {}", r1.dev_name())
         } else {
             d0
         }
@@ -1718,10 +2442,182 @@ impl GlimmerCuda {
             }
         };
         if let Some(r1) = &self.rank1 {
-            v0.max(r1.vram_bytes)
+            v0.max(r1.vram_bytes())
         } else {
             v0
         }
+    }
+
+    pub fn tok_hist(&self) -> &[u32] {
+        &self.tok_hist
+    }
+
+    pub fn set_kv_snapshot_path(&mut self, path: Option<std::path::PathBuf>) -> Result<()> {
+        self.kv_snapshot = path.map(|p| (p, crate::kv_snapshot::ident(&self.model_path)));
+        Ok(())
+    }
+
+    fn kv_snapshot_header(&self, ident: [u64; 3]) -> crate::kv_snapshot::Header {
+        let nkv = self.local().nkv(&self.cfg);
+        let glob_head_u32 = if self.glob_kv_q8 { 34usize } else { 64usize };
+        let glob_tok_bytes = 2 * nkv * glob_head_u32 * 4;
+        crate::kv_snapshot::Header {
+            engine: crate::kv_snapshot::Engine::Glimmer,
+            ident,
+            ctx_cap: self.ctx_cap,
+            kv_q8: self.glob_kv_q8,
+            n_layers: self.cfg.n_swa_layers() + self.cfg.n_global_layers(),
+            kv_tok_bytes: glob_tok_bytes,
+            mtp: false,
+        }
+    }
+
+    /// `serve --kv-snapshot`: dump the live `TP = 1` SWA + Global KV `[0..len)` atomically.
+    pub fn save_kv_snapshot(&self) -> Result<bool> {
+        if self.tp.is_some() {
+            return Ok(false);
+        }
+        let Some((ref path, ident)) = self.kv_snapshot else {
+            return Ok(false);
+        };
+        let len = self.tok_hist.len();
+        if len == 0 {
+            return Ok(false);
+        }
+        let t0 = std::time::Instant::now();
+        self.ctx.bind()?;
+        self.stream.synchronize()?;
+
+        let nkv = self.local().nkv(&self.cfg);
+        let glob_head_u32 = if self.glob_kv_q8 { 34usize } else { 64usize };
+        let glob_tok_bytes = 2 * nkv * glob_head_u32 * 4;
+        let glob_row_bytes = len * glob_tok_bytes;
+        let glob_layer_stride = self.ctx_cap * glob_tok_bytes;
+        let n_glob = self.cfg.n_global_layers();
+
+        let mut w = crate::kv_snapshot::Writer::new(&self.kv_snapshot_header(ident));
+        w.usize(self.swa_ring_len);
+        w.usize(len);
+        w.tokens(&self.tok_hist);
+        for &d in &self.tok_mm_digests {
+            w.u64(d);
+        }
+        if self.swa_kv_bytes > 0 {
+            let mut buf = vec![0u8; self.swa_kv_bytes];
+            unsafe {
+                crate::runtime::copy_dtoh_raw_async(buf.as_mut_ptr(), self.d_kv_swa.ptr(), self.swa_kv_bytes, &self.stream)?;
+            }
+            self.stream.synchronize()?;
+            w.bytes(&buf);
+        }
+        if glob_row_bytes > 0 {
+            let mut buf = vec![0u8; glob_row_bytes];
+            for gl in 0..n_glob {
+                let src = self.d_kv_glob.ptr() + (gl * glob_layer_stride) as u64;
+                unsafe {
+                    crate::runtime::copy_dtoh_raw_async(buf.as_mut_ptr(), src, glob_row_bytes, &self.stream)?;
+                }
+                self.stream.synchronize()?;
+                w.bytes(&buf);
+            }
+        }
+        let raw = w.finish();
+        crate::kv_snapshot::write_atomic(path, &raw)?;
+        eprintln!(
+            "Glimmer: saved kv snapshot {} ({len} tokens, {:.1} MiB) in {:.1} ms",
+            path.display(),
+            raw.len() as f64 / 1_048_576.0,
+            t0.elapsed().as_secs_f64() * 1e3,
+        );
+        Ok(true)
+    }
+
+    /// `serve --kv-snapshot`: restore a matching snapshot at startup; mismatches start cold cleanly.
+    pub fn restore_kv_snapshot(&mut self) -> Result<bool> {
+        if self.tp.is_some() {
+            return Ok(false);
+        }
+        let Some((path, ident)) = self.kv_snapshot.clone() else {
+            return Ok(false);
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => {
+                eprintln!("Glimmer: kv snapshot {} unreadable: {e}", path.display());
+                return Ok(false);
+            }
+        };
+        let t0 = std::time::Instant::now();
+        match self.apply_kv_snapshot(&bytes, ident) {
+            Ok(len) => {
+                eprintln!(
+                    "Glimmer: restored kv snapshot {} ({len} tokens, {:.1} MiB) in {:.1} ms",
+                    path.display(),
+                    bytes.len() as f64 / 1_048_576.0,
+                    t0.elapsed().as_secs_f64() * 1e3,
+                );
+                Ok(true)
+            }
+            Err(e) => {
+                eprintln!("Glimmer: kv snapshot {} ignored: {e}", path.display());
+                let _ = self.reset();
+                Ok(false)
+            }
+        }
+    }
+
+    fn apply_kv_snapshot(&mut self, bytes: &[u8], ident: [u64; 3]) -> Result<usize> {
+        let mut r = crate::kv_snapshot::Reader::new(bytes)?;
+        self.kv_snapshot_header(ident).check(r.header())?;
+
+        let swa_ring = r.usize()?;
+        ensure!(swa_ring == self.swa_ring_len, "written for a different SWA ring ({swa_ring} != {})", self.swa_ring_len);
+        let len = r.usize()?;
+        ensure!(len > 0 && len <= self.ctx_cap, "invalid snapshot length {len}");
+        let tok_hist = r.tokens(len)?;
+        let mut mm_digests = Vec::with_capacity(len);
+        for _ in 0..len {
+            mm_digests.push(r.u64()?);
+        }
+
+        let nkv = self.local().nkv(&self.cfg);
+        let glob_head_u32 = if self.glob_kv_q8 { 34usize } else { 64usize };
+        let glob_tok_bytes = 2 * nkv * glob_head_u32 * 4;
+        let glob_row_bytes = len * glob_tok_bytes;
+        let glob_layer_stride = self.ctx_cap * glob_tok_bytes;
+        let n_glob = self.cfg.n_global_layers();
+
+        self.ctx.bind()?;
+        if self.swa_kv_bytes > 0 {
+            let s = r.bytes(self.swa_kv_bytes)?;
+            unsafe {
+                crate::runtime::copy_htod_raw_async(self.d_kv_swa.ptr(), s.as_ptr(), self.swa_kv_bytes, &self.stream)?;
+            }
+        }
+        for gl in 0..n_glob {
+            let dst = self.d_kv_glob.ptr() + (gl * glob_layer_stride) as u64;
+            let s = r.bytes(glob_row_bytes)?;
+            unsafe {
+                crate::runtime::copy_htod_raw_async(dst, s.as_ptr(), glob_row_bytes, &self.stream)?;
+            }
+        }
+        r.finish()?;
+        self.stream.synchronize()?;
+
+        self.invalidate_mxfp8_shadow();
+        if let Some(ref mut df2) = self.dflash2 {
+            df2.reset(&self.stream)?;
+            self.stream.synchronize()?;
+        }
+        self.stashed_chat_glob = None;
+        self.tok_hist = tok_hist.clone();
+        self.tok_mm_digests = mm_digests.clone();
+        self.gpu_kv_tokens = tok_hist;
+        self.gpu_kv_mm_digests = mm_digests;
+        self.last_prefix_hit = 0;
+        let _ = self.save_prefix_ckpt_with_policy(false, 1);
+        Ok(len)
     }
 
     pub fn pos(&self) -> usize {
@@ -1799,7 +2695,7 @@ impl GlimmerCuda {
             .layers
             .first()
             .is_some_and(|l| l.w_o.nvfp4_rep_sm120);
-        if matches!(self.kernels.sm, Sm::Sm121a) && trunk_nvfp4_rep && self.tp.is_none() {
+        if self.kernels.sm.has_nvfp4_hw() && trunk_nvfp4_rep && self.tp.is_none() {
             64
         } else {
             32
@@ -1827,7 +2723,11 @@ impl GlimmerCuda {
     }
 
     pub fn backend_summary(&self) -> String {
-        let tp_tag = if self.rank1.is_some() { " TP=2" } else { "" };
+        let tp_tag = match &self.rank1 {
+            Some(r1) if r1.is_cluster() => " TP=2 (RDMA)",
+            Some(_) => " TP=2",
+            None => "",
+        };
         let slots_tag = match &self.mslot {
             Some(ms) => format!(", slots={} (paged_glob_pages={})", ms.n_slots, ms.total_pages),
             None => String::new(),
@@ -2250,11 +3150,54 @@ impl GlimmerCuda {
                 allow_exact,
             })?;
         }
-        let (live_best, stashed_best) = self.restorable_prefix_lens(prompt, prompt_mm_digests, allow_exact);
-        if stashed_best > live_best {
-            self.pop_stashed_chat_glob_local()?;
-        }
+        let digests_match = |slot_ds: &[u64], l: usize| -> bool {
+            debug_assert_eq!(slot_ds.len(), l);
+            match prompt_mm_digests {
+                Some(pds) => pds[..l] == slot_ds[..l],
+                None => slot_ds.iter().all(|&d| d == 0),
+            }
+        };
         let need_df2 = self.dflash2.is_some();
+        if let Some(ref st) = self.stashed_chat_glob {
+            let live_best = self
+                .prefix_slots
+                .iter()
+                .filter(|ps| {
+                    let l = ps.tokens.len();
+                    l > 0
+                        && (if allow_exact { l <= prompt.len() } else { l < prompt.len() })
+                        && (!need_df2 || ps.has_df2_snapshot)
+                        && prompt[..l] == ps.tokens[..l]
+                        && digests_match(&ps.mm_digests, l)
+                        && self.gpu_kv_tokens.len() >= l
+                        && self.gpu_kv_tokens[..l] == ps.tokens[..l]
+                        && self.gpu_kv_mm_digests[..l] == ps.mm_digests[..l]
+                })
+                .map(|ps| ps.tokens.len())
+                .max()
+                .unwrap_or(0);
+            let stashed_best = self
+                .prefix_slots
+                .iter()
+                .filter(|ps| {
+                    let l = ps.tokens.len();
+                    !ps.ephemeral
+                        && l > 0
+                        && (if allow_exact { l <= prompt.len() } else { l < prompt.len() })
+                        && (!need_df2 || ps.has_df2_snapshot)
+                        && prompt[..l] == ps.tokens[..l]
+                        && digests_match(&ps.mm_digests, l)
+                        && st.saved_tokens.len() >= l
+                        && st.saved_tokens[..l] == ps.tokens[..l]
+                        && st.saved_mm_digests[..l] == ps.mm_digests[..l]
+                })
+                .map(|ps| ps.tokens.len())
+                .max()
+                .unwrap_or(0);
+            if stashed_best > live_best {
+                self.pop_stashed_chat_glob_local()?;
+            }
+        }
         let mut best: Option<(usize, usize)> = None;
         for (si, ps) in self.prefix_slots.iter().enumerate() {
             let l = ps.tokens.len();
@@ -2264,9 +3207,7 @@ impl GlimmerCuda {
             if need_df2 && !ps.has_df2_snapshot {
                 continue;
             }
-            if prompt[..l] != ps.tokens[..l]
-                || !Self::prefix_digests_match(prompt_mm_digests, &ps.mm_digests, l)
-            {
+            if prompt[..l] != ps.tokens[..l] || !digests_match(&ps.mm_digests, l) {
                 continue;
             }
             // Global-KV safety invariant: reject any slot whose positions in Global NoPE KV
@@ -2313,15 +3254,6 @@ impl GlimmerCuda {
                 self.tok_mm_digests.resize(hit, 0);
             }
             self.last_prefix_hit = hit;
-            let report = prefix_cache::build_simple_report(
-                prompt,
-                hit,
-                self.prefix_slots.iter().map(|s| s.tokens.as_slice()),
-                false,
-                false,
-                false,
-            );
-            self.last_prefix_report = report;
             Ok(hit)
         } else {
             self.invalidate_mxfp8_shadow();
@@ -2330,126 +3262,8 @@ impl GlimmerCuda {
                 self.ctx.bind()?;
                 df2.reset(&self.stream)?;
             }
-            let report = prefix_cache::build_simple_report(
-                prompt,
-                0,
-                self.prefix_slots.iter().map(|s| s.tokens.as_slice()),
-                false,
-                false,
-                false,
-            );
-            self.last_prefix_report = report;
             Ok(0)
         }
-    }
-
-    fn prefix_digests_match(prompt_mm_digests: Option<&[u64]>, slot_ds: &[u64], l: usize) -> bool {
-        debug_assert_eq!(slot_ds.len(), l);
-        match prompt_mm_digests {
-            Some(pds) => pds[..l] == slot_ds[..l],
-            None => slot_ds.iter().all(|&d| d == 0),
-        }
-    }
-
-    /// Read-only eligibility for the single-stream restore path: returns `(live_best, stashed_best)`
-    /// — the longest prefix whose SWA/DFlash snapshot exists and whose Global NoPE KV positions are
-    /// still live or stashed intact. Shared with `reusable_prefix_len` so the scheduler's probe and
-    /// the actual restore never disagree (strict chat semantics: an exact prompt is not reused).
-    fn restorable_prefix_lens(
-        &self,
-        prompt: &[u32],
-        prompt_mm_digests: Option<&[u64]>,
-        allow_exact: bool,
-    ) -> (usize, usize) {
-        let need_df2 = self.dflash2.is_some();
-        let live_best = self
-            .prefix_slots
-            .iter()
-            .filter(|ps| {
-                Self::prefix_slot_matches(
-                    prompt,
-                    prompt_mm_digests,
-                    &ps.tokens,
-                    &ps.mm_digests,
-                    ps.has_df2_snapshot,
-                    need_df2,
-                    &self.gpu_kv_tokens,
-                    &self.gpu_kv_mm_digests,
-                    allow_exact,
-                )
-            })
-            .map(|ps| ps.tokens.len())
-            .max()
-            .unwrap_or(0);
-        let stashed_best = self.stashed_chat_glob.as_ref().map_or(0, |st| {
-            self.prefix_slots
-                .iter()
-                .filter(|ps| {
-                    !ps.ephemeral
-                        && Self::prefix_slot_matches(
-                            prompt,
-                            prompt_mm_digests,
-                            &ps.tokens,
-                            &ps.mm_digests,
-                            ps.has_df2_snapshot,
-                            need_df2,
-                            &st.saved_tokens,
-                            &st.saved_mm_digests,
-                            allow_exact,
-                        )
-                })
-                .map(|ps| ps.tokens.len())
-                .max()
-                .unwrap_or(0)
-        });
-        (live_best, stashed_best)
-    }
-
-    /// One shared eligibility predicate for the single-stream restore and the scheduler's
-    /// `reusable_prefix_len` probe: exact-prompt policy, draft-snapshot availability, image
-    /// digests and the Global NoPE KV safety invariant (positions must still be live/stashed).
-    #[allow(clippy::too_many_arguments)]
-    fn prefix_slot_matches(
-        prompt: &[u32],
-        prompt_mm_digests: Option<&[u64]>,
-        slot_tokens: &[u32],
-        slot_digests: &[u64],
-        slot_has_df2_snapshot: bool,
-        need_df2: bool,
-        kv_tokens: &[u32],
-        kv_mm_digests: &[u64],
-        allow_exact: bool,
-    ) -> bool {
-        let l = slot_tokens.len();
-        if l == 0 || (if allow_exact { l > prompt.len() } else { l >= prompt.len() }) {
-            return false;
-        }
-        if l > kv_tokens.len() || l > kv_mm_digests.len() {
-            return false;
-        }
-        if need_df2 && !slot_has_df2_snapshot {
-            return false;
-        }
-        if prompt[..l] != slot_tokens[..l]
-            || !GlimmerCuda::prefix_digests_match(prompt_mm_digests, slot_digests, l)
-        {
-            return false;
-        }
-        kv_tokens[..l] == slot_tokens[..l] && kv_mm_digests[..l] == slot_digests[..l]
-    }
-
-    /// Cached prompt tokens a strict chat request would reuse right now through the single-stream
-    /// restore path. `0` means a cold/diverged prompt or an incompatible image/draft snapshot.
-    pub fn reusable_prefix_len(&self, prompt: &[u32]) -> usize {
-        if prompt.is_empty() {
-            return 0;
-        }
-        let (live, stashed) = self.restorable_prefix_lens(prompt, None, false);
-        live.max(stashed)
-    }
-
-    pub fn last_prefix_report(&self) -> &prefix_cache::PrefixReport {
-        &self.last_prefix_report
     }
 
     pub fn restore_prefix_or_reset(&mut self, prompt: &[u32]) -> Result<usize> {
@@ -2462,7 +3276,7 @@ impl GlimmerCuda {
     }
 
     fn use_long_m1_graph(&self, pos0: usize) -> bool {
-        self.kernels.sm == Sm::Sm121a
+        self.kernels.is_compact_blackwell()
             && pos0 >= GLIMMER_LONG_M1_POS_MIN
             && !env_flag("LUNATIC_NO_LONG_M1_SK48")
     }
@@ -2581,7 +3395,7 @@ impl GlimmerCuda {
             .first()
             .is_some_and(|l| l.w_o.nvfp4_rep_sm120);
         let need_q8 = !trunk_nvfp4_rep
-            || QscLinear::nvfp4_rep_needs_q8(self.kernels.sm, m);
+            || QscLinear::nvfp4_rep_needs_q8_for(&self.kernels, m);
         let head_m_est = match head {
             GlimmerHeadMode::None => 0,
             GlimmerHeadMode::LastArgmax | GlimmerHeadMode::LastLogits => 1,
@@ -2591,7 +3405,7 @@ impl GlimmerCuda {
         };
         let final_need_q8 = head != GlimmerHeadMode::None
             && (!self.weights.w_output.nvfp4_rep_sm120
-                || QscLinear::nvfp4_rep_needs_q8(self.kernels.sm, head_m_est)
+                || QscLinear::nvfp4_rep_needs_q8_for(&self.kernels, head_m_est)
                 || ((self.weights.w_output.is_q6kp() || self.weights.w_output.is_q8p())
                     && matches!(head, GlimmerHeadMode::LastArgmax | GlimmerHeadMode::VerifyArgmaxAll)));
         let xn_q8_ptr = if need_q8 { self.scratch.d_xn_q8.ptr() } else { 0 };
@@ -2605,9 +3419,8 @@ impl GlimmerCuda {
         const GL_TAP_POSTNORM_BF16_IN: i32 = 1 << 16;
         const GL_ELEM_FLAG_BF16_H: i32 = 1 << 17;
 
-        let w4a4_qkvg_prequant = if self.kernels.sm == Sm::Sm121a
+        let w4a4_qkvg_prequant = if self.kernels.sm.has_nvfp4_hw()
             && m >= 128
-            && !has_tp
             && !need_q8
             && !env_flag("LUNATIC_NO_W4A4_ATTN_PREFILL")
             && self.weights.layers.iter().all(|l| {
@@ -2808,7 +3621,7 @@ impl GlimmerCuda {
         let group = nh / nkv;
         let toks_per_cta = (128 / group).max(1);
         let use_mxfp8_fa3 = paged_batch.is_none()
-            && self.kernels.sm == Sm::Sm121a
+            && self.kernels.sm.has_nvfp4_hw()
             && !self.glob_kv_q8
             && self.cfg.head_dim == 128
             && m >= 128
@@ -3183,7 +3996,7 @@ impl GlimmerCuda {
                                 &LaunchConfig::new([gx, nkv as u32, 1], [512, 1, 1], &self.stream),
                                 &mut aa,
                             )?;
-                        } else if self.kernels.sm == Sm::Sm121a
+                        } else if self.kernels.is_compact_blackwell()
                             && !lw.is_swa
                             && known_pos0 + m > 114_688
                             && m <= self.scratch.part_rows_cap
@@ -3205,7 +4018,7 @@ impl GlimmerCuda {
                                     )?;
                                 }
                             }
-                        } else if self.kernels.sm == Sm::Sm121a
+                        } else if self.kernels.is_compact_blackwell()
                             && !lw.is_swa
                             && m >= 256
                             && !env_flag("LUNATIC_NO_MXFP8_PER_QHEAD")
@@ -3367,7 +4180,8 @@ impl GlimmerCuda {
                 _ => None,
             };
             if let Some((x_fp4_ptr, x_sf_ptr)) = prequant_gu {
-                let post_attn_flags = (if w4a4_attn_prefill { 2 } else { 0 })
+                // `tp_allreduce_sub` always reduces BF16 partials into F32 `d_sub_out`, so `bf16_in` only holds for TP=1.
+                let post_attn_flags = (if w4a4_attn_prefill && !has_tp { 2 } else { 0 })
                     | (if bf16_h { GL_ELEM_FLAG_BF16_H } else { 0 });
                 let mut post_attn_fp4 = GlimmerElemArgs {
                     tokens: 0,
@@ -3430,7 +4244,7 @@ impl GlimmerCuda {
             };
             let bf16_ffn_gu = matches!(&lw.w_ffn_gu, DevGlimmerFfnGu::Fused(w) if w.nvfp4_rep_sm120)
                 && prequant_down.is_some()
-                && self.kernels.sm == Sm::Sm121a
+                && self.kernels.sm.has_nvfp4_hw()
                 && (m >= 128 || m <= 32)
                 && !env_flag("LUNATIC_NO_BF16_FFN_GU");
             let fused_gu_swiglu = bf16_ffn_gu
@@ -3624,6 +4438,7 @@ impl GlimmerCuda {
                 self.weights.out_norm.ptr()
             };
             if bf16_ffn_down {
+                let sub_in_bf16_flag = if !has_tp { GL_TAP_POSTNORM_BF16_IN } else { 0 };
                 let next_2term_qkvg = !is_last_layer
                     && two_term_qkvg
                     && (!glob_only_2term || !self.weights.layers[il + 1].is_swa);
@@ -3644,7 +4459,7 @@ impl GlimmerCuda {
                         m: m as i32,
                         dim: h as i32,
                         tap_or_flags: (lw.tap_slot & 0xFFFF)
-                            | GL_TAP_POSTNORM_BF16_IN
+                            | sub_in_bf16_flag
                             | if bf16_h { GL_ELEM_FLAG_BF16_H } else { 0 },
                         n_taps,
                         post_eps: self.cfg.post_norm_eps,
@@ -3685,7 +4500,7 @@ impl GlimmerCuda {
                         m: m as i32,
                         dim: h as i32,
                         tap_or_flags: (lw.tap_slot & 0xFFFF)
-                            | GL_TAP_POSTNORM_BF16_IN
+                            | sub_in_bf16_flag
                             | if bf16_h { GL_ELEM_FLAG_BF16_H } else { 0 },
                         n_taps,
                         post_eps: self.cfg.post_norm_eps,
@@ -3999,14 +4814,14 @@ impl GlimmerCuda {
 
     fn read_logits_rows(&self, rows: usize) -> Result<Vec<f32>> {
         self.ctx.bind()?;
-        self.stream.synchronize()?;
+        self.sync_stream_checked()?;
         let local = self.local();
         let (v_off, v_local) = local.vocab_range(&self.cfg);
         let full_vocab = self.cfg.vocab_size as usize;
         let mut part = vec![0.0f32; rows * v_local];
         self.scratch.d_logits.read(0, bytemuck::cast_slice_mut(&mut part))?;
         if let Some(tp) = &self.tp && local.can_shard_vocab(&self.cfg) {
-            Ok(tp.vocab_gather.gather_rows(local.rank, v_off, v_local, full_vocab, rows, &part))
+            tp.vocab_gather.gather_rows(local.rank, v_off, v_local, full_vocab, rows, &part)
         } else {
             Ok(part)
         }
@@ -4113,7 +4928,7 @@ impl GlimmerCuda {
         }
 
         let mut id_bytes = [0u8; 4];
-        self.stream.synchronize()?;
+        self.sync_stream_checked()?;
         self.scratch.d_next_ids.read(0, &mut id_bytes)?;
         Ok(u32::from_le_bytes(id_bytes))
     }
@@ -4541,7 +5356,7 @@ impl GlimmerCuda {
         self.record_kv_written(pos0, toks);
 
         let mut out_ids = vec![0u32; m];
-        self.stream.synchronize()?;
+        self.sync_stream_checked()?;
         self.scratch.d_next_ids.read(0, bytemuck::cast_slice_mut(&mut out_ids))?;
         Ok(out_ids)
     }
@@ -4603,7 +5418,7 @@ impl GlimmerCuda {
         self.scratch.d_tokens.write_async(0, bytemuck::cast_slice(&t_i32[..m]), &self.stream)?;
         self.enqueue_verify_graph(m, pos0, Some(&parents[..m]))?;
         let mut out_ids = vec![0u32; m];
-        self.stream.synchronize()?;
+        self.sync_stream_checked()?;
         self.scratch.d_next_ids.read(0, bytemuck::cast_slice_mut(&mut out_ids))?;
         Ok(out_ids)
     }
@@ -4710,12 +5525,12 @@ impl GlimmerCuda {
             chunk_idx += 1;
             ring_flight += 1;
             if is_last {
-                self.stream.synchronize()?;
+                self.sync_stream_checked()?;
                 if want_last_logits {
                     let _ = self.read_logits_rows(1)?;
                 }
             } else if ring_flight >= ring_n || need_taps {
-                self.stream.synchronize()?;
+                self.sync_stream_checked()?;
                 ring_flight = 0;
             }
         }
@@ -4829,14 +5644,14 @@ impl GlimmerCuda {
             ring_flight += 1;
 
             if is_last {
-                self.stream.synchronize()?;
+                self.sync_stream_checked()?;
                 if !want_last_logits {
                     let mut id_bytes = [0u8; 4];
                     self.scratch.d_next_ids.read(0, &mut id_bytes)?;
                     last_pred = u32::from_le_bytes(id_bytes);
                 }
             } else if ring_flight >= ring_n || need_taps {
-                self.stream.synchronize()?;
+                self.sync_stream_checked()?;
                 ring_flight = 0;
             }
         }
@@ -4844,7 +5659,7 @@ impl GlimmerCuda {
         if !defer_tail_df2 {
             let obs_tail = &prompt[prompt.len().saturating_sub(8192)..];
             self.finish_deferred_tail_df2(None, obs_tail)?;
-            self.stream.synchronize()?;
+            self.sync_stream_checked()?;
         }
         Ok((last_pred, deferred_tail))
     }
@@ -5231,15 +6046,20 @@ impl GlimmerCuda {
     ) -> Result<(Vec<u32>, CudaSpecStats)> {
         let (flat_ids, mm_digests, img_spans, text_only_ids) = self.flatten_mm_segments(segs)?;
         let hit = self.restore_prefix_inner_mm(&flat_ids, Some(&mm_digests), false)?;
-        let greedy = sample.is_none_or(|(sc, _)| sc.temp <= 0.0);
-        let rng_state = sample.map(|(_, seed)| if seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { seed }).unwrap_or(1);
+        let has_pp = sample.is_some_and(|(sc, _)| sc.has_presence_penalty());
+        let greedy = sample.is_none_or(|(sc, _)| sc.is_greedy());
+        let mut rng_state = sample.map(|(_, seed)| if seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { seed }).unwrap_or(1);
         let (anchor, deferred_tail) = if greedy {
             self.prefill_mm_ex(&flat_ids, &mm_digests, &img_spans, hit, false, true)?
-        } else {
+        } else if !has_pp {
             let (_, dt) = self.prefill_mm_ex(&flat_ids, &mm_digests, &img_spans, hit, true, true)?;
             let (scfg, base_seed) = sample.unwrap();
             self.enqueue_sample_logits_rows_gpu(1, scfg, base_seed, 0)?;
             (self.read_sampled_ids_gpu(1)?[0], dt)
+        } else {
+            let (_, dt) = self.prefill_mm_ex(&flat_ids, &mm_digests, &img_spans, hit, true, true)?;
+            let logits = self.read_logits_rows(1)?;
+            (sample_host_logits(&logits, sample.unwrap().0, &mut rng_state), dt)
         };
         let obs_text: Vec<u32> = flat_ids[hit..]
             .iter()
@@ -5283,42 +6103,14 @@ impl GlimmerCuda {
     ) -> Result<(Vec<u32>, CudaSpecStats)> {
         ensure!(!prompt.is_empty(), "empty prompt");
         let hit = self.restore_prefix_or_reset(prompt)?;
-        self.chat_stream_with_prediction_restored(
-            prompt,
-            hit,
-            max_new,
-            sample,
-            prediction_tokens,
-            shadow_views,
-            sink,
-        )
-    }
-
-    /// [`Self::chat_stream_with_prediction`] for a caller that already restored the prompt
-    /// (`restore_prefix_or_reset`, published to `cached_out`); skips the duplicate restore.
-    pub fn chat_stream_with_prediction_restored(
-        &mut self,
-        prompt: &[u32],
-        hit: usize,
-        max_new: usize,
-        sample: Option<(&CudaSampleCfg, u64)>,
-        prediction_tokens: Option<&[u32]>,
-        shadow_views: &[Vec<u32>],
-        sink: &mut dyn FnMut(u32) -> bool,
-    ) -> Result<(Vec<u32>, CudaSpecStats)> {
-        ensure!(!prompt.is_empty(), "empty prompt");
-        ensure!(
-            hit < prompt.len(),
-            "restored prefix {hit} leaves no suffix for chat prompt {}",
-            prompt.len()
-        );
         let suffix = &prompt[hit..];
-        let greedy = sample.is_none_or(|(sc, _)| sc.temp <= 0.0);
+        let has_pp = sample.is_some_and(|(sc, _)| sc.has_presence_penalty());
+        let greedy = sample.is_none_or(|(sc, _)| sc.is_greedy());
         let mut rng_state = sample.map(|(_, seed)| if seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { seed }).unwrap_or(1);
 
         let (anchor, deferred_tail) = if greedy {
             self.prefill_inner_ex(suffix, false, true)?
-        } else if self.tp.is_none() {
+        } else if self.tp.is_none() && !has_pp {
             let (_, dt) = self.prefill_inner_ex(suffix, true, true)?;
             let (scfg, base_seed) = sample.unwrap();
             self.enqueue_sample_logits_rows_gpu(1, scfg, base_seed, 0)?;
@@ -5386,7 +6178,14 @@ impl GlimmerCuda {
             return Ok((emitted, stats));
         }
 
-        let use_suffix = suffix_enabled()
+        let has_pp = sample.is_some_and(|(sc, _)| sc.has_presence_penalty());
+        let mut pp = model::sample::PresencePenalty::new(
+            sample.map_or(0.0, |(sc, _)| sc.presence_penalty),
+            self.cfg.vocab_size as usize,
+        );
+        pp.record(anchor);
+        let use_suffix = !has_pp
+            && suffix_enabled()
             && (prediction_tokens.is_some_and(|p| p.len() >= 4)
                 || !shadow_views.is_empty()
                 || prompt.len() >= 16);
@@ -5444,7 +6243,7 @@ impl GlimmerCuda {
             let mut df2_pipelined_tree: Option<usize> = None;
             let mut tree_round = false;
             let mut tree_parents = [0u32; 64];
-            if !have_block && self.has_draft() && max_step >= 2 && rem_ctx >= 2 {
+            if !has_pp && !have_block && self.has_draft() && max_step >= 2 && rem_ctx >= 2 {
                 let want_nd = self.n_draft.min(rem_ctx - 1);
                 if want_nd >= 1 {
                     let want_tree = self.tree_decode_nodes();
@@ -5558,13 +6357,14 @@ impl GlimmerCuda {
                 }
                 anchor = if greedy {
                     self.step_m1(anchor, cur_pos)?
-                } else if self.tp.is_none() {
+                } else if self.tp.is_none() && !has_pp {
                     let (scfg, base_seed) = sample.unwrap();
                     self.step_sampled_gpu(anchor, cur_pos, scfg, base_seed, emitted.len())?
                 } else {
-                    let (_, logits) = self.step_logits(anchor, cur_pos)?;
-                    sample_host_logits(&logits, sample.unwrap().0, &mut rng_state)
+                    let (_, mut logits) = self.step_logits(anchor, cur_pos)?;
+                    crate::runner::sample_host_logits_with_presence(&mut logits, sample.unwrap().0, &mut rng_state, &pp)
                 };
+                pp.record(anchor);
                 if let Some(ref mut df2) = self.dflash2 {
                     df2.observe_tokens(&self.kernels, &self.stream, self.weights.df2_target_w_out(), &[anchor])?;
                 }
@@ -6270,192 +7070,6 @@ impl GlimmerCuda {
         if let Some(ref mut df2) = self.dflash2.as_mut().filter(|d| d.has_mslot_pool()) {
             df2.clone_seq_slot(dst_slot, src_slot, &self.stream)?;
         }
-        Ok(())
-    }
-
-    /// Per-request batched prefill results. The paged multi-slot pool has no cross-request
-    /// prefix snapshots, so every row reports `disabled`; identical prompts cloned within one
-    /// wave are in-wave sharing, not a cross-request cache hit.
-    pub fn prefill_ragged_slots_detailed(
-        &mut self,
-        reqs: &[(usize, &[u32], Option<(CudaSampleCfg, u64)>)],
-    ) -> Result<Vec<crate::BatchedPrefillRow>> {
-        let lens: Vec<usize> = reqs.iter().map(|(_, ids, _)| ids.len()).collect();
-        let first = self.prefill_ragged_slots(reqs)?;
-        Ok(first
-            .into_iter()
-            .zip(lens)
-            .map(|(t, n)| crate::BatchedPrefillRow::disabled(t, n))
-            .collect())
-    }
-
-    /// Whether this engine can prefill an idle lone sampled request on the single-stream
-    /// restore/linear-prefill path and hand its prompt state to a paged decode slot. Needs
-    /// TP=1, the multi-slot paged pool, and no draft head (single-stream draft rings are not
-    /// migrated into the paged draft pool).
-    pub fn supports_linear_handoff(&self) -> bool {
-        self.mslot.is_some() && self.tp.is_none() && !self.has_draft()
-    }
-
-    /// Idle lone sampled request: one real single-stream restore + linear prefill (saving a
-    /// prompt checkpoint on cold and warm turns alike), then transfer the live prompt KV into
-    /// paged slot `slot` so `step_batched_slots` resumes decode and a peer can join mid-reply.
-    /// The first token is sampled at the caller's seed; paged decode continues from
-    /// `seed + BATCH_SEED_STEP` at position `prompt.len()`.
-    pub fn prefill_linear_handoff(
-        &mut self,
-        slot: usize,
-        prompt: &[u32],
-        sample: Option<(CudaSampleCfg, u64)>,
-    ) -> Result<crate::BatchedPrefillRow> {
-        ensure!(!prompt.is_empty(), "prefill_linear_handoff requires a non-empty prompt");
-        ensure!(self.tp.is_none(), "GlimmerCuda::prefill_linear_handoff requires TP=1");
-        ensure!(!self.has_draft(), "GlimmerCuda::prefill_linear_handoff requires no draft head");
-        let Some(ms) = &self.mslot else {
-            bail!("GlimmerCuda::prefill_linear_handoff requires multi-slot GlimmerCuda (n_slots >= 2)");
-        };
-        ensure!(slot < ms.n_slots, "slot {slot} >= n_slots {}", ms.n_slots);
-        ensure!(
-            prompt.len() <= ms.slot_ctx_cap,
-            "prompt len {} exceeds slot_ctx_cap {}",
-            prompt.len(),
-            ms.slot_ctx_cap
-        );
-        // Reserve paged capacity before touching any single-stream or slot state.
-        let want_pages = prompt.len().div_ceil(GLIMMER_KV_PAGE_SIZE);
-        let reclaimable = ms.slot_pages[slot].len();
-        ensure!(
-            want_pages <= ms.free_pages.len() + reclaimable,
-            "GlimmerCuda Global KV page pool exhausted on linear handoff: need {want_pages} page(s) ({} tok/page), available={}/{}",
-            GLIMMER_KV_PAGE_SIZE,
-            ms.free_pages.len() + reclaimable,
-            ms.total_pages
-        );
-
-        // Capture pre-request tags for miss attribution: the prompt checkpoint saved below must
-        // not make a cold first turn look like a prefix hit.
-        let entries_before: Vec<Vec<u32>> = self.prefix_slots.iter().map(|s| s.tokens.clone()).collect();
-        let hit = self.restore_prefix_or_reset(prompt)?;
-        let suffix = &prompt[hit..];
-        ensure!(!suffix.is_empty(), "restore returned the whole chat prompt; handoff needs a suffix token");
-        let greedy = sample.is_none_or(|(sc, _)| sc.temp <= 0.0);
-        let (anchor, deferred_tail) = if greedy {
-            self.prefill_inner_ex(suffix, false, true)?
-        } else {
-            let (_, dt) = self.prefill_inner_ex(suffix, true, true)?;
-            let (scfg, base_seed) = sample.expect("non-greedy handoff requires a sample config");
-            self.enqueue_sample_logits_rows_gpu(1, &scfg, base_seed, 0)?;
-            (self.read_sampled_ids_gpu(1)?[0], dt)
-        };
-        let obs_tail = &suffix[suffix.len().saturating_sub(8192)..];
-        self.finish_deferred_tail_df2(deferred_tail, obs_tail)?;
-        if let Some(df2) = &mut self.dflash2 {
-            df2.observe_tokens(&self.kernels, &self.stream, self.weights.df2_target_w_out(), &[anchor])?;
-        }
-        let _ = self.save_prefix_ckpt();
-
-        self.handoff_live_state_to_paged_slot(slot, prompt.len())?;
-        let prefix_report = prefix_cache::build_simple_report(
-            prompt,
-            hit,
-            entries_before.iter().map(Vec::as_slice),
-            false,
-            false,
-            false,
-        );
-        Ok(crate::BatchedPrefillRow {
-            first_token: anchor,
-            restored_tokens: hit,
-            prefix_report,
-        })
-    }
-
-    /// Copy the live single-stream prompt state (`[0..pos_len)`) into paged slot `slot`:
-    /// Global NoPE KV into the slot's reserved pages by page row, and the SWA ring by logical
-    /// position because the stream ring and the paged slot ring have different lengths. Leaves
-    /// the single-stream buffers (and their prefix checkpoint) untouched.
-    fn handoff_live_state_to_paged_slot(&mut self, slot: usize, pos_len: usize) -> Result<()> {
-        ensure!(
-            pos_len <= self.tok_hist.len() && pos_len <= self.gpu_kv_tokens.len(),
-            "linear handoff prompt state is not live (pos_len={pos_len}, tok_hist={}, gpu_kv={})",
-            self.tok_hist.len(),
-            self.gpu_kv_tokens.len()
-        );
-        ensure!(pos_len <= self.ctx_cap, "linear handoff position {pos_len} exceeds ctx {}", self.ctx_cap);
-        let n_swa_layers = self.cfg.n_swa_layers();
-        let n_glob_layers = self.cfg.n_global_layers();
-        let nkv = self.local().nkv(&self.cfg);
-        let swa_row_bytes = 2 * nkv * 64 * 4;
-        let glob_head_u32 = if self.glob_kv_q8 { 34usize } else { 64usize };
-        let glob_row_bytes = 2 * nkv * glob_head_u32 * 4;
-        let stream_swa_ring = self.swa_ring_len;
-        let want_pages = pos_len.div_ceil(GLIMMER_KV_PAGE_SIZE);
-        let (phys_pages, mslot_swa_ring, glob_pool_ptr, swa_pool_ptr) = {
-            let ms = self
-                .mslot
-                .as_mut()
-                .context("multi-slot pool not initialized for linear handoff")?;
-            ensure!(slot < ms.n_slots, "slot {slot} >= n_slots {}", ms.n_slots);
-            // Reserve capacity across the slot's own pages plus the free pool before mutation.
-            ensure!(
-                want_pages <= ms.free_pages.len() + ms.slot_pages[slot].len(),
-                "GlimmerCuda Global KV page pool exhausted on linear handoff: need {want_pages} page(s) ({} tok/page), free={}/{}",
-                GLIMMER_KV_PAGE_SIZE,
-                ms.free_pages.len(),
-                ms.total_pages
-            );
-            ms.free_slot_pages_host(slot);
-            ensure!(
-                want_pages <= ms.free_pages.len(),
-                "GlimmerCuda Global KV page pool exhausted on linear handoff allocation"
-            );
-            let mp = ms.max_pages_per_slot;
-            let base = slot * mp;
-            for lp in 0..want_pages {
-                let phys = ms.free_pages.pop().expect("prechecked free_pages");
-                ms.slot_pages[slot].push(phys);
-                ms.host_page_table[base + lp] = phys;
-            }
-            ms.slot_pos[slot] = pos_len;
-            let pages = ms.slot_pages[slot].clone();
-            let table_slice = ms.host_page_table[base..base + mp].to_vec();
-            self.ctx.bind()?;
-            ms.d_page_table
-                .write_async(base * 4, bytemuck::cast_slice(&table_slice), &self.stream)?;
-            (pages, ms.swa_ring_len, ms.d_glob_pages.ptr(), ms.d_swa_slots.ptr())
-        };
-        self.ctx.bind()?;
-        if let Some(df2) = self.dflash2.as_mut().filter(|d| d.has_mslot_pool()) {
-            df2.reset_seq_slot(slot, &self.stream)?;
-        }
-        // Global NoPE KV: linear `[layer][ctx_cap][row]` -> `[phys_page][layer][256][row]`.
-        let glob_layer_page_bytes = GLIMMER_KV_PAGE_SIZE * glob_row_bytes;
-        let glob_page_bytes = n_glob_layers * glob_layer_page_bytes;
-        for (lp, &phys) in phys_pages.iter().enumerate() {
-            let start = lp * GLIMMER_KV_PAGE_SIZE;
-            let count = (pos_len - start).min(GLIMMER_KV_PAGE_SIZE);
-            let bytes = count * glob_row_bytes;
-            for layer in 0..n_glob_layers {
-                let src = self.d_kv_glob.ptr() + ((layer * self.ctx_cap + start) * glob_row_bytes) as u64;
-                let dst = glob_pool_ptr
-                    + (phys as usize * glob_page_bytes + layer * glob_layer_page_bytes) as u64;
-                copy_dtod_async(dst, src, bytes, &self.stream)?;
-            }
-        }
-        // Local SWA window: linear ring -> per-slot ring by logical position (`%` maps each ring).
-        let win = (self.cfg.n_swa as usize).min(pos_len);
-        let win_start = pos_len - win;
-        for layer in 0..n_swa_layers {
-            let src_layer = self.d_kv_swa.ptr() + (layer * stream_swa_ring * swa_row_bytes) as u64;
-            let dst_layer = swa_pool_ptr
-                + (((slot * n_swa_layers + layer) * mslot_swa_ring) * swa_row_bytes) as u64;
-            for pos in win_start..pos_len {
-                let src = src_layer + ((pos % stream_swa_ring) * swa_row_bytes) as u64;
-                let dst = dst_layer + ((pos % mslot_swa_ring) * swa_row_bytes) as u64;
-                copy_dtod_async(dst, src, swa_row_bytes, &self.stream)?;
-            }
-        }
-        self.stream.synchronize()?;
         Ok(())
     }
 
@@ -7443,6 +8057,247 @@ impl GlimmerCuda {
     }
 }
 
+/// Rank 1 worker event loop for [`ClusterEngineKind::GlimmerGeneral`] (`GlimmerCuda` over RDMA `TP=2`).
+pub(crate) fn run_glimmer_general_worker(
+    hs: ClusterHandshake,
+    mut conn: ClusterConn,
+    device: usize,
+) -> Result<()> {
+    let opts: GlGeneralClusterOpts = serde_json::from_str(&hs.opts_json)
+        .context("parse GlimmerGeneral cluster opts")?;
+    let peer_ip = conn
+        .peer_addr()
+        .ok()
+        .and_then(|sa| match sa.ip() {
+            std::net::IpAddr::V4(v4) => Some(v4),
+            std::net::IpAddr::V6(_) => None,
+        });
+
+    let dev = Device::get(device)?;
+    let ctx = Context::primary(&dev)?;
+    let (mut comm, mailbox) = GlimmerTpComm::open_rdma_with_peer_ip(
+        &ctx,
+        1,
+        opts.small_slot,
+        opts.bulk_slot,
+        opts.syncs_per_step,
+        peer_ip,
+        |local_hs| {
+            let (cmd, _): (ClusterCmd, Vec<u8>) = conn.recv_frame()?;
+            match cmd {
+                ClusterCmd::RdmaExchange(peer_hs) => {
+                    conn.send_frame(&ClusterAck::RdmaExchange(local_hs), &[])?;
+                    Ok(peer_hs)
+                }
+                other => bail!("GlimmerGeneral worker expected RdmaExchange, got {other:?}"),
+            }
+        },
+    )?;
+    for ep in &mut comm.endpoints {
+        ep.dma_min_bytes = opts.dma_min_bytes;
+    }
+    let comm = Arc::new(comm);
+    let ep1 = comm.endpoints[1].clone();
+
+    // Receive `(force_slots, force_glob_q8)` from Rank 0 so KV layout matches Rank 0 exactly.
+    let (force_slots, force_glob_q8) = {
+        let (cmd, _): (ClusterCmd, Vec<u8>) = conn.recv_frame()?;
+        match cmd {
+            ClusterCmd::Rpc { op, payload_json } if op == "gl_init" => {
+                let v: serde_json::Value = serde_json::from_str(&payload_json)?;
+                let fs = v.get("force_slots").and_then(|n| n.as_u64()).unwrap_or(1) as usize;
+                let fq = v.get("force_glob_q8").and_then(|b| b.as_bool()).unwrap_or(false);
+                (fs, fq)
+            }
+            other => bail!("GlimmerGeneral worker expected gl_init, got {other:?}"),
+        }
+    };
+
+    let watch_stream = conn.try_clone_stream()?;
+    let conn = Arc::new(Mutex::new(conn));
+    let vocab_gather = GlVocabGather::new_cluster_worker(Arc::clone(&conn), Arc::clone(&comm));
+
+    let init_res: Result<GlimmerCuda> = (|| {
+        let model_path = std::path::Path::new(&hs.model_path);
+        let (g, sc) = if model_path.is_dir() {
+            crate::glimmer_hf::open_or_build_glimmer_hf_cache(model_path, opts.hf_bf16)?
+        } else {
+            let g = Gguf::open(model_path)?;
+            let sc_path = model_path.with_extension("qsc");
+            let sc = match Sidecar::open(&sc_path) {
+                Ok(s) if !s.needs_rebuild(&g) && s.header().align >= 4096 => s,
+                _ => {
+                    sidecar::build(&g, &sc_path, 4096)?;
+                    Sidecar::open(&sc_path)?
+                }
+            };
+            (g, sc)
+        };
+        let mut r1 = GlimmerCuda::open_on_device_tp(
+            dev,
+            &g,
+            &sc,
+            hs.ctx_len,
+            opts.eff_chunk,
+            opts.kv_bf16,
+            None,
+            0,
+            Some(GlTpState {
+                local: GlLocal::new(1, 2),
+                ep: ep1,
+                syncs_per_step: opts.syncs_per_step,
+                vocab_gather,
+                _comm_keepalive: Arc::clone(&comm),
+            }),
+            Some((force_slots, force_glob_q8)),
+            1,
+        )?;
+        if model_path.is_dir() {
+            r1.load_hf_input_scales(model_path);
+        }
+        g.advise_dontneed();
+        sc.advise_dontneed_all();
+        Ok(r1)
+    })();
+
+    let mut r1 = match init_res {
+        Ok(r) => {
+            let payload = serde_json::json!({
+                "dev_name": r.device_name(),
+                "vram_bytes": r.vram_used_bytes(),
+            })
+            .to_string();
+            conn.lock()
+                .unwrap()
+                .send_frame(&ClusterAck::Ok { payload_json: payload }, &[])?;
+            r
+        }
+        Err(e) => {
+            let _ = conn
+                .lock()
+                .unwrap()
+                .send_frame(&ClusterAck::Err { message: format!("{e:#}") }, &[]);
+            return Err(e);
+        }
+    };
+
+    let mut peer_watch = ClusterPeerWatch::start_glimmer(
+        watch_stream,
+        Arc::clone(&comm),
+        Arc::clone(&mailbox),
+        "glimmer-r1",
+    )?;
+
+    let rx_seq = AtomicU64::new(0);
+    let ack_seq = AtomicU64::new(0);
+
+    loop {
+        let raw = match gl_mb_recv_framed(&mailbox, &rx_seq, &ack_seq) {
+            Ok(v) => v,
+            Err(e) => {
+                if crate::cluster::is_cluster_peer_lost(&e) {
+                    break;
+                }
+                return Err(e);
+            }
+        };
+        comm.wake_rdma();
+        let (cmd, want_ack) = decode_gl_cmd(&raw)?;
+        let res: Result<()> = match cmd {
+            GlDecodedCmd::Shutdown => break,
+            GlDecodedCmd::Reset => r1.reset(),
+            GlDecodedCmd::SavePrefix { ephemeral, min_len } => {
+                r1.save_prefix_ckpt_with_policy(ephemeral, min_len)
+            }
+            GlDecodedCmd::RestorePrefix { prompt, allow_exact } => {
+                r1.restore_prefix_inner(&prompt, allow_exact).map(|_| ())
+            }
+            GlDecodedCmd::RewindZero => r1.rewind_to_zero_local(),
+            GlDecodedCmd::TruncateKvHist { len } => {
+                if r1.gpu_kv_tokens.len() > len {
+                    r1.gpu_kv_tokens.truncate(len);
+                    r1.gpu_kv_mm_digests.truncate(len);
+                }
+                r1.clamp_mxfp8_shadow(len);
+                Ok(())
+            }
+            GlDecodedCmd::StashChatGlob { pfx, max_dirty } => {
+                r1.stash_warm_chat_glob_local(&pfx, max_dirty)
+            }
+            GlDecodedCmd::PopChatGlob => r1.pop_stashed_chat_glob_local(),
+            GlDecodedCmd::Prefill {
+                prompt,
+                want_last_logits,
+                df2_win,
+            } => r1.prefill_worker_rank1(&prompt, want_last_logits, df2_win),
+            GlDecodedCmd::AdvanceM1 {
+                tok,
+                pos,
+                want_logits,
+            } => (|| {
+                let _ = r1.advance_m1(tok, pos, want_logits)?;
+                if want_logits {
+                    let _ = r1.read_logits_rows(1)?;
+                }
+                Ok(())
+            })(),
+            GlDecodedCmd::VerifyTree {
+                toks,
+                pos0,
+                parents,
+            } => r1.verify_tree_greedy(&toks, pos0, &parents).map(|_| ()),
+            GlDecodedCmd::VerifyBatchGreedy { toks, pos0 } => {
+                r1.verify_batch_greedy(&toks, pos0).map(|_| ())
+            }
+            GlDecodedCmd::VerifyBatchLogits { toks, pos0 } => {
+                r1.verify_batch_logits(&toks, pos0).map(|_| ())
+            }
+            GlDecodedCmd::CompactTree { pos, path, count } => {
+                r1.compact_tree_path(pos, &path, count)
+            }
+            GlDecodedCmd::CommitHist { cur_pos, slice } => {
+                r1.commit_hist_local(cur_pos, &slice);
+                Ok(())
+            }
+        };
+
+        if want_ack {
+            let a = ack_seq.fetch_add(1, Ordering::AcqRel) + 1;
+            match res {
+                Ok(()) => {
+                    let _ = mailbox.send_bytes(a, &[0u8]);
+                }
+                Err(e) => {
+                    let msg = format!("{e:#}");
+                    let mut reply = Vec::with_capacity(1 + msg.len().min(4000));
+                    reply.push(1u8);
+                    reply.extend_from_slice(&msg.as_bytes()[..msg.len().min(4000)]);
+                    let _ = mailbox.send_bytes(a, &reply);
+                    eprintln!("GlimmerCuda cluster rank 1 error: {msg}");
+                    break;
+                }
+            }
+        } else if let Err(e) = res {
+            eprintln!("GlimmerCuda cluster rank 1 error: {e:#}");
+            mailbox.abort();
+            comm.abort_rdma();
+            break;
+        }
+    }
+
+    // Wait for graceful TCP Shutdown command from Rank 0 so synchronous teardown gets ShutdownAck.
+    peer_watch.stop_and_join();
+    if let Ok(mut c) = conn.lock() {
+        let _ = c.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+        if let Ok((ClusterCmd::Shutdown, _)) = c.recv_frame::<ClusterCmd>() {
+            let _ = c.send_frame(&ClusterAck::ShutdownAck, &[]);
+        }
+    }
+    mailbox.abort();
+    comm.abort_rdma();
+    Ok(())
+}
+
 /// GB10 (`Sm121a`) batched DFlash-2 draft width for `b` live slots. Keeps `B * W` on the
 /// 48-SM Tensor-Core arithmetic ridge (`M = 32..256`): `B <= 16` drafts `W = 16` (`M <= 256`,
 /// the top of the ridge, twice the tokens per verify); `17 <= B <= 32` drops to `W = 8` while
@@ -7505,72 +8360,5 @@ mod tests {
         assert_eq!(l0.vocab_range(&cfg), (0, 101024));
         assert_eq!(l1.vocab_range(&cfg), (101024, 101024));
         assert_eq!(l0.vocab_range(&cfg).1 % 32, 0);
-    }
-}
-
-#[cfg(test)]
-mod prefix_eligibility_tests {
-    use super::GlimmerCuda;
-
-    #[allow(clippy::too_many_arguments)]
-    fn matches(
-        prompt: &[u32],
-        prompt_digests: Option<&[u64]>,
-        slot_tokens: &[u32],
-        slot_digests: &[u64],
-        has_df2: bool,
-        need_df2: bool,
-        kv_tokens: &[u32],
-        kv_digests: &[u64],
-        allow_exact: bool,
-    ) -> bool {
-        GlimmerCuda::prefix_slot_matches(
-            prompt,
-            prompt_digests,
-            slot_tokens,
-            slot_digests,
-            has_df2,
-            need_df2,
-            kv_tokens,
-            kv_digests,
-            allow_exact,
-        )
-    }
-
-    #[test]
-    fn strict_chat_rejects_exact_prompt_but_priming_accepts_it() {
-        let prompt = [1u32, 2, 3, 4];
-        let zeros = [0u64; 4];
-        assert!(!matches(&prompt, None, &prompt, &zeros, true, false, &prompt, &zeros, false));
-        assert!(matches(&prompt, None, &prompt, &zeros, true, false, &prompt, &zeros, true));
-        // A shorter cached prefix is eligible for chat and its cached length is what remains.
-        assert!(matches(&prompt, None, &prompt[..3], &zeros[..3], true, false, &prompt, &zeros, false));
-    }
-
-    #[test]
-    fn requires_draft_snapshot_when_a_drafter_is_loaded() {
-        let prompt = [1u32, 2, 3, 4];
-        let zeros = [0u64; 4];
-        assert!(!matches(&prompt, None, &prompt[..3], &zeros[..3], false, true, &prompt, &zeros, false));
-        assert!(matches(&prompt, None, &prompt[..3], &zeros[..3], true, true, &prompt, &zeros, false));
-    }
-
-    #[test]
-    fn image_digests_and_global_kv_must_match() {
-        let prompt = [1u32, 2, 3, 4];
-        let slot_tokens = &prompt[..3];
-        let text_digests = [0u64; 3];
-        // A slot saved with an image cannot be reused for the same text without that image.
-        let image_slot = [9u64, 9, 9];
-        assert!(!matches(&prompt, None, slot_tokens, &image_slot, true, false, slot_tokens, &image_slot, false));
-        // Matching image digests are eligible, and a changed image digest is not.
-        let prompt_img = [9u64, 9, 9, 0];
-        assert!(matches(&prompt, Some(&prompt_img), slot_tokens, &image_slot, true, false, slot_tokens, &image_slot, false));
-        let changed = [9u64, 8, 9, 0];
-        assert!(!matches(&prompt, Some(&changed), slot_tokens, &image_slot, true, false, slot_tokens, &image_slot, false));
-        // Global NoPE KV positions overwritten by a divergent conversation reject the slot.
-        let diverged = [1u32, 2, 99];
-        assert!(!matches(&prompt, None, slot_tokens, &text_digests, true, false, &diverged, &text_digests, false));
-        assert!(!matches(&prompt, None, slot_tokens, &text_digests, true, false, &prompt[..2], &text_digests[..2], false));
     }
 }

@@ -28,8 +28,8 @@ pub const MAX_LANES: usize = crate::qwen4_dflash2_lanes::MAX_LANES;
 pub(super) const PASS_ROWS: usize = kernels::qwen4::VERIFY_NAX_TOKENS as usize;
 /// Rows of the recorded passes (multiples of 4 up to `PASS_ROWS = 32`).
 pub(super) const PASS_WIDTHS: [u32; 8] = [4, 8, 12, 16, 20, 24, 28, 32];
-/// Tokens of a prefill chunk while lanes wait for it: about 0.4 s on an M5 Pro.
-const SHARED_CHUNK: usize = 1024;
+/// Maximum prefill chunk size during lane admission (contended chunks adapt below this via `InterleaveState`).
+pub const SHARED_CHUNK: usize = 1024;
 
 /// A pass's steps that treat all rows alike. Before step `cuts[i]` go the lanes' steps of `LaneLayer` i.
 pub(super) struct Pass {
@@ -206,12 +206,24 @@ struct Lane {
     draft_rng: Option<Rng>,
     burst: ShadowBurstDrafter,
     policy: DraftPolicy,
+    stops: Vec<u32>,
+    need_exact_rewind: bool,
 }
 
-struct PendingAsyncLaneDraft {
-    pend: PendingLanesDraft,
-    /// Ordered `(lane, anchor_tok, ctx_pos)` for every lane submitted in `pend`.
-    anchors: Vec<(usize, u32, u32)>,
+enum PendingAsyncLaneDraft {
+    Legacy {
+        pend: PendingLanesDraft,
+        /// Ordered `(lane, anchor_tok, ctx_pos)` for every lane submitted in `pend`.
+        anchors: Vec<(usize, u32, u32)>,
+    },
+    DecodeAhead {
+        tail_ticket: vk::GpuCmdTicket,
+        head_ticket: Option<vk::GpuCmdTicket>,
+        needs_head: bool,
+        /// Ordered `(lane, anchor_tok, ctx_pos)` for each GPU draft slot `0..n`.
+        anchors: Vec<(usize, u32, u32)>,
+        deferred_observed: Vec<u32>,
+    },
 }
 
 pub(super) struct Lanes {
@@ -233,7 +245,12 @@ pub(super) struct Lanes {
     lanes: Vec<Option<Lane>>,
     /// Greedy (`[0]`) and sampled (`[1]`) multi-lane pass cost models.
     pass_costs: [LanePassCosts; 2],
+    // The newcomer owns the live slot while other lanes run between its prefill chunks.
+    prefill_paused: bool,
     pending_draft: Option<PendingAsyncLaneDraft>,
+    /// Tokens whose DFlash-2 shortlist observation was deferred while a `DecodeAhead` draft tail ran
+    /// and later drained before `draft_for_lanes` could observe them (e.g. lane arrival/eviction/bank grow).
+    pending_observe: Vec<u32>,
     totals: LaneTotals,
 }
 
@@ -408,7 +425,9 @@ impl Lanes {
             recordings: Vec::new(),
             lanes: (0..n).map(|_| None).collect(),
             pass_costs: [LanePassCosts::m5_pro_default(), LanePassCosts::m5_pro_default()],
+            prefill_paused: false,
             pending_draft: None,
+            pending_observe: Vec::new(),
             totals: LaneTotals::default(),
         }
     }
@@ -691,8 +710,7 @@ impl Qwen4Gpu {
         let bytes = self.lane_state_bytes();
         let used = || gpu.allocated.load(std::sync::atomic::Ordering::Relaxed);
         // Look before any history is given up.
-        let banks = (0..self.attn_banks.len()).filter(|&i| self.can_empty_bank(i, usize::MAX)).map(|i| &self.attn_banks[i]);
-        let freed: u64 = banks.map(|b| b.kv.size + b.pool.size - self.emptied_bank().1).sum();
+        let freed = self.reclaimable_bank_bytes(usize::MAX);
         if self.bank_cap(gpu).is_some_and(|cap| used() + bytes > cap + freed) {
             bail!("{} MiB for lanes would pass the GPU memory cap", bytes >> 20);
         }
@@ -745,6 +763,19 @@ impl Qwen4Gpu {
                 l.gdn_conv_all = Some(gc);
                 l.ple_conv_all = Some(pc);
                 l.bufs = b;
+                if let (Some(da), Some(df2)) = (&mut self.decode_ahead, &self.dflash2) {
+                    let lane_frames: Vec<&Buf> = self.lanes.as_ref().unwrap().bufs.iter().map(|lb| &lb.frame).collect();
+                    let slot_frames = df2.lane_slot_frame_bufs();
+                    let slot_anchors = df2.lane_slot_anchor_bufs();
+                    da.bind_lanes(
+                        gpu,
+                        &lane_frames,
+                        df2.lane_commit_frames_buf(),
+                        &slot_frames,
+                        &slot_anchors,
+                        &self.keep[self.lanes.as_ref().unwrap().rows.dummy],
+                    )?;
+                }
                 Ok(())
             }
             Err(e) => {
@@ -798,6 +829,7 @@ impl Qwen4Gpu {
         }
         self.lanes_prepare(gpu)?;
         self.drain_pending_lanes_draft(gpu)?;
+        self.flush_pending_lanes_observe(gpu, sc)?;
         let l = self.lanes.as_ref().unwrap();
         let Some(lane) = l.lanes.iter().take(l.bufs.len()).position(Option::is_none) else {
             return Ok(Admitted { first: None, cached_tokens: 0, outcome: Admission::Alone(Why::AllLanesTaken) });
@@ -817,7 +849,10 @@ impl Qwen4Gpu {
         let mut rng = req.sample.map(|(_, seed)| Rng::new(seed));
         let sample = req.sample.map(|(cfg, _)| cfg);
         let mut pause = |eng: &mut Self| -> Result<bool> {
-            let go_on = between(eng)?;
+            eng.lanes.as_mut().unwrap().prefill_paused = true;
+            let result = between(eng);
+            eng.lanes.as_mut().unwrap().prefill_paused = false;
+            let go_on = result?;
             eng.flush_lanes(gpu)?; // the next chunk overwrites what pending commits read
             Ok(go_on)
         };
@@ -826,7 +861,12 @@ impl Qwen4Gpu {
             let chunk = self.prefill.as_ref().map_or(SHARED_CHUNK, |pf| pf.chunk_cap().min(SHARED_CHUNK));
             self.set_prefill_chunk_cap(Some(chunk));
         }
-        let pause: Option<&mut dyn FnMut(&mut Self) -> Result<bool>> = if alone { None } else { Some(&mut pause) };
+        let uncached = req.prompt.len() - cached;
+        // Enable `pause` even when `alone == true` so `short_waiter`, `aside_due`, and cancellation
+        // checks fire between chunks during long cold prefills; skip `pause` whenever the uncached
+        // tail is eligible for `can_small_verify` (`<= batch_m`) or too short for `prefill_fast_ex_inner` (`< 16`).
+        let pause: Option<&mut dyn FnMut(&mut Self) -> Result<bool>> =
+            if should_enable_admit_pause(uncached, self.batch_m) { Some(&mut pause) } else { None };
         let first_res = self.first_token_inner(gpu, &req.prompt[cached..], false, exact_hit, sample, rng.as_mut(), pause, true, None);
         self.set_prefill_chunk_cap(old_chunk);
         let (first, pending_ft) = first_res?;
@@ -867,10 +907,23 @@ impl Qwen4Gpu {
         if let (Some(df2), Some(sc)) = (&mut self.dflash2, sc) {
             if alone {
                 df2.restart_shortlist(gpu, sc)?;
+                self.shortlist_epoch = self.shortlist_epoch.wrapping_add(1).max(1);
             }
-            df2.observe_tokens(gpu, sc, req.prompt)?;
+            let bank_ref = &self.attn_banks[bank];
+            let obs_prefix = shortlist_observed_prefix(
+                cached,
+                bank_ref.shortlist_epoch,
+                bank_ref.shortlist_observed_len,
+                self.shortlist_epoch,
+            );
+            let obs = shortlist_observe_slice(req.prompt, obs_prefix, alone);
+            self.last_shortlist_observed_len = obs.len();
+            df2.observe_tokens(gpu, sc, obs)?;
             df2.observe_tokens(gpu, sc, req.prediction.unwrap_or_default())?;
             df2.observe_tokens(gpu, sc, &[first])?;
+            let bank_mut = &mut self.attn_banks[bank];
+            bank_mut.shortlist_epoch = self.shortlist_epoch;
+            bank_mut.shortlist_observed_len = req.prompt.len();
         }
 
         let toks = self.tok_hist.clone();
@@ -900,6 +953,8 @@ impl Qwen4Gpu {
             draft_rng,
             burst: ShadowBurstDrafter::new(&toks, req.prediction, req.shadow_views),
             policy,
+            stops: Vec::new(),
+            need_exact_rewind: false,
             toks,
         };
         let l = self.lanes.as_mut().unwrap();
@@ -929,6 +984,7 @@ impl Qwen4Gpu {
         if reqs.is_empty() {
             return results;
         }
+        let _ = self.drain_pending_lanes_draft(gpu);
         if let Err(e) = self.lanes_prepare(gpu) {
             for idx in 0..reqs.len() {
                 results.push(Err(anyhow::anyhow!("{e:#}")));
@@ -937,6 +993,12 @@ impl Qwen4Gpu {
             return results;
         }
         if let Err(e) = self.drain_pending_lanes_draft(gpu) {
+            for _ in 0..reqs.len() {
+                results.push(Err(anyhow::anyhow!("{e:#}")));
+            }
+            return results;
+        }
+        if let Err(e) = self.flush_pending_lanes_observe(gpu, sc) {
             for _ in 0..reqs.len() {
                 results.push(Err(anyhow::anyhow!("{e:#}")));
             }
@@ -953,6 +1015,7 @@ impl Qwen4Gpu {
             lane: usize,
             bank: usize,
             first: u32,
+            cached: usize,
             toks: Vec<u32>,
             df2_from: usize,
             req: &'a LaneRequest<'a>,
@@ -1384,6 +1447,8 @@ impl Qwen4Gpu {
                         }
                         self.attn_banks[bi].tokens.clear();
                         self.attn_banks[bi].mtp_kv_len = 0;
+                        self.attn_banks[bi].shortlist_epoch = 0;
+                        self.attn_banks[bi].shortlist_observed_len = 0;
                         for a in &mut self.prefix_slots {
                             if a.bank == AnchorBank::Bank(bi) {
                                 a.tokens.clear();
@@ -1549,6 +1614,8 @@ impl Qwen4Gpu {
                             draft_rng: None,
                             burst: ShadowBurstDrafter::new(&[], None, &[]),
                             policy: DraftPolicy::new(StepCosts::untimed(true), false),
+                            stops: Vec::new(),
+                            need_exact_rewind: false,
                             toks: Vec::new(),
                         };
                         let l = self.lanes.as_mut().unwrap();
@@ -1557,6 +1624,7 @@ impl Qwen4Gpu {
                             lane: meta.lane,
                             bank: bi,
                             first: post.chosen,
+                            cached: 0,
                             toks,
                             df2_from,
                             req,
@@ -1694,11 +1762,13 @@ impl Qwen4Gpu {
                     draft_rng: None,
                     burst: ShadowBurstDrafter::new(&[], None, &[]),
                     policy: DraftPolicy::new(StepCosts::untimed(true), false),
+                    stops: Vec::new(),
+                    need_exact_rewind: false,
                     toks: Vec::new(),
                 };
                 let l = self.lanes.as_mut().unwrap();
                 l.lanes[lane] = Some(placeholder);
-                deferred.push(DeferredLane { lane, bank, first, toks, df2_from, req, rng });
+                deferred.push(DeferredLane { lane, bank, first, cached, toks, df2_from, req, rng });
                 admitted(Admission::Lane(lane))
             })();
             slot_results[idx] = Some(res);
@@ -1709,11 +1779,24 @@ impl Qwen4Gpu {
         // Finalize deferred drafter shortlist observation + `ShadowBurstDrafter` setup after all
         // requests in the batch have emitted token 0.
         if let (Some(df2), Some(sc)) = (&mut self.dflash2, sc) {
-            if alone_before && !deferred.is_empty() {
-                let _ = df2.restart_shortlist(gpu, sc);
+            if alone_before && !deferred.is_empty() && df2.restart_shortlist(gpu, sc).is_ok() {
+                self.shortlist_epoch = self.shortlist_epoch.wrapping_add(1).max(1);
             }
             for d in &deferred {
-                let _ = df2.observe_tokens(gpu, sc, d.req.prompt);
+                let bank_ref = &self.attn_banks[d.bank];
+                let obs_prefix = shortlist_observed_prefix(
+                    d.cached,
+                    bank_ref.shortlist_epoch,
+                    bank_ref.shortlist_observed_len,
+                    self.shortlist_epoch,
+                );
+                let obs = shortlist_observe_slice(d.req.prompt, obs_prefix, alone_before);
+                self.last_shortlist_observed_len = obs.len();
+                if df2.observe_tokens(gpu, sc, obs).is_ok() {
+                    let bank_mut = &mut self.attn_banks[d.bank];
+                    bank_mut.shortlist_epoch = self.shortlist_epoch;
+                    bank_mut.shortlist_observed_len = d.req.prompt.len();
+                }
                 let _ = df2.observe_tokens(gpu, sc, d.req.prediction.unwrap_or_default());
                 let _ = df2.observe_tokens(gpu, sc, &[d.first]);
             }
@@ -1723,7 +1806,6 @@ impl Qwen4Gpu {
         let relax_think = self.relax_think;
         let acc_greedy = self.verify_budget.acceptance(false);
         let acc_sampled = self.verify_budget.acceptance(true);
-        let l = self.lanes.as_mut().unwrap();
         for d in deferred {
             let sample = d
                 .req
@@ -1758,8 +1840,11 @@ impl Qwen4Gpu {
                 draft_rng,
                 burst: ShadowBurstDrafter::new(&d.toks, d.req.prediction, d.req.shadow_views),
                 policy,
+                stops: Vec::new(),
+                need_exact_rewind: false,
                 toks: d.toks,
             };
+            let l = self.lanes.as_mut().unwrap();
             l.lanes[d.lane] = Some(state);
         }
         results
@@ -1783,9 +1868,20 @@ impl Qwen4Gpu {
         self.live_bank_idx.filter(|&b| !self.lane_owns(b) && self.attn_banks[b].tokens == self.tok_hist)
     }
 
+    /// Supply stop token IDs for an admitted lane so GPU `DecodeAhead` (`SpecVerifierGpu`) stops at the exact token.
+    pub fn set_lane_stops(&mut self, lane: usize, stops: &[u32]) {
+        if let Some(l) = self.lanes.as_mut() {
+            if let Some(Some(st)) = l.lanes.get_mut(lane) {
+                st.stops.clear();
+                st.stops.extend_from_slice(stops);
+            }
+        }
+    }
+
     /// One round: commit what the last one accepted, draft for every lane, verify all drafts in one pass, and hand the
     /// accepted tokens to `sink(lane, token)`, which returns `false` to end that lane's reply. Returns the lanes that ended.
-    /// The turn's end of those is in the prefix cache, as after `generate_stream_spec`.
+    /// The turn's end goes to the prefix cache. If a sink stops inside an already committed draft
+    /// during another prompt's prefill, only the stopped lane's prompt is retained.
     ///
     /// After an error all lanes are gone, without a trace in the prefix cache but for their prompts.
     pub fn lanes_round(&mut self, gpu: &Gpu, sc: Option<&Sidecar>, sink: &mut dyn FnMut(usize, u32) -> bool) -> Result<Vec<(usize, LaneEnd)>> {
@@ -1819,7 +1915,7 @@ impl Qwen4Gpu {
             let l = self.lanes.as_ref().unwrap();
             (l.totals.draft_secs, l.totals.pass_secs)
         };
-        let (mut trees, bursts, drafted) = self.draft_for_lanes(gpu, &running)?;
+        let (mut trees, bursts, drafted) = self.draft_for_lanes(gpu, sc, &running)?;
         let verify_all = std::env::var("LUNATIC_VERIFY_ROWS").is_ok_and(|v| v == "all");
         let cost_idx = {
             let l = self.lanes.as_ref().unwrap();
@@ -1861,77 +1957,23 @@ impl Qwen4Gpu {
                 }),
             )
         };
-        self.pass_for_lanes(gpu, &parts, false)?;
-        if self.cfg.vocab_size >= 4096 && std::env::var_os("LUNATIC_SPEC_COSTS").is_none() {
-            let l = self.lanes.as_mut().unwrap();
-            let draft_ms = ((l.totals.draft_secs - draft_before) * 1e3) as f32;
-            let pass_ms = ((l.totals.pass_secs - pass_before) * 1e3) as f32;
-            l.pass_costs[obs_cost_idx].observe_round(pass_width, running.len(), active_rows, draft_ms, pass_ms);
-        }
 
-        // Follow the target through each lane's drafts.
-        let vocab = self.cfg.vocab_size as usize;
-        let mut preds = [0u32; PASS_ROWS];
-        gpu.read_buf(&self.keep[self.i_argmax], bytemuck::cast_slice_mut(&mut preds))?;
-        let mut tiles_buf = Vec::new();
-        let sparse_tiles: Option<&[u32]> = self.read_sorted_lm_tiles(gpu, &mut tiles_buf)?.map(|n| &tiles_buf[..n]);
-        let logits = &self.keep[self.i_logits];
-        assert!(logits.host_visible && logits.size >= (PASS_ROWS * vocab * 4) as u64);
-        // SAFETY: in bounds and page-aligned, and the GPU is done with it until the next submission, after the last use.
-        let logits: &[f32] = unsafe { std::slice::from_raw_parts(logits.ptr as *const f32, PASS_ROWS * vocab) };
-        let spec_reject = self.spec_reject;
-        let relax_think = self.relax_think;
-        let walk = |part: &Part, sample: &mut Option<(SampleCfg, Rng)>, in_think: bool| {
-            let t = part.tree;
-            let parents = (!t.is_linear).then_some(&t.parents[..]);
-            let proposals = (!t.proposals.is_empty()).then_some((&t.proposals[..], &t.is_deterministic[..]));
-            let sample_pair = sample.as_mut().map(|(cfg, rng)| (&*cfg, rng));
-            verify_draft_tree_relaxed(
-                &t.tokens,
-                parents,
-                proposals,
-                spec_reject,
-                sample_pair,
-                relax_think,
-                in_think,
-                |node| Ok(preds[part.first + node]),
-                |node, cfg| {
-                    let row = part.first + node;
-                    let row_lg = &logits[row * vocab..][..vocab];
-                    Ok(match sparse_tiles {
-                        Some(t) => target_distribution_sparse_tiles(row_lg, t, kernels::qwen4_lm_head::LM_HEAD_TILE_COLS as usize, vocab, cfg),
-                        None => target_distribution(row_lg, cfg),
-                    })
-                },
-            )
-        };
-        let l = self.lanes.as_mut().unwrap();
-        let mut samplers: Vec<_> = parts
-            .iter()
-            .map(|p| {
-                let lane = l.lanes[p.lane].as_mut().unwrap();
-                (lane.sample.take(), lane.in_think)
-            })
-            .collect();
-        let walked: Vec<Result<(Vec<usize>, u32)>> = std::thread::scope(|scope| {
-            let mut jobs = parts.iter().zip(&mut samplers);
-            let own = jobs.next();
-            // A draw costs a pass over the vocabulary; reading an argmax costs nothing.
-            let others: Vec<_> = jobs
-                .map(|(p, (s, th))| {
-                    let th = *th;
-                    if s.is_some() || relax_think.is_some_and(|rc| rc.needs_logits(th, &p.tree.tokens)) {
-                        Err(scope.spawn(move || walk(p, s, th)))
-                    } else {
-                        Ok(walk(p, s, th))
+        let use_da_round = crate::qwen4_decode_ahead::decode_ahead_enabled()
+            && self.relax_think.is_none()
+            && self.dflash2.is_some()
+            && self.decode_ahead.as_ref().is_some_and(|da| da.has_lanes_pipes())
+            && parts.len() <= crate::spec_gpu::SPEC_DEFAULT_MAX_LANES
+            && parts.iter().all(|p| {
+                let lane = self.lanes.as_ref().unwrap().lanes[p.lane].as_ref().unwrap();
+                p.width > 0
+                    && p.width <= 16
+                    && !p.tree.tokens.is_empty()
+                    && lane.stops.len() <= crate::spec_gpu::SPEC_MAX_STOPS
+                    && match lane.sample.as_ref() {
+                        None => true,
+                        Some((cfg, _)) => !crate::sample::is_sampled_temp_f32(cfg.temp) || self.use_gpu_reject(cfg),
                     }
-                })
-                .collect();
-            own.map(|(p, (s, th))| walk(p, s, *th))
-                .into_iter()
-                .chain(others.into_iter().map(|w| w.unwrap_or_else(|t| t.join().expect("sampling"))))
-                .collect()
-        });
+            });
 
         let mut seen: Vec<u32> = Vec::new();
         let mut budget_batches: Vec<(bool, Vec<crate::qwen4_spec::BudgetLabel>)> = Vec::with_capacity(parts.len());
@@ -1947,117 +1989,460 @@ impl Qwen4Gpu {
             ended: bool,
         }
         let mut post_books: Vec<PostLaneBook> = Vec::with_capacity(parts.len());
-        for ((part, (sampler, _)), walked) in parts.iter().zip(samplers).zip(walked) {
-            let (path, bonus) = walked?;
-            let l = self.lanes.as_mut().unwrap();
-            let lane = l.lanes[part.lane].as_mut().unwrap();
-            lane.sample = sampler;
-            // A reply that ends on an accepted draft keeps what plain decoding would have: all tokens but the last.
-            let mut end = None;
-            let mut n = 1;
-            for tok in path.iter().map(|&node| part.tree.tokens[node]).chain([bonus]) {
-                lane.next = tok;
-                if let Some(rc) = relax_think {
-                    lane.in_think = rc.advance(lane.in_think, tok);
-                }
-                lane.left -= 1;
-                l.totals.tokens += 1;
-                seen.push(tok);
-                if !sink(part.lane, tok) {
-                    end = Some(LaneEnd::Stopped);
-                } else if lane.left == 0 {
-                    end = Some(LaneEnd::Length);
-                }
-                if end.is_some() || n > path.len() {
-                    break;
-                }
-                n += 1;
-            }
-            let kept: Vec<u32> = [0].iter().chain(&path[..n - 1]).map(|&node| part.tree.tokens[node]).collect();
-            let pack = pack_pending_path(&path[..n - 1], 1);
-            lane.pending = Some(Pending {
-                first: part.first,
-                width: part.width,
-                n,
-                path: (!part.tree.is_linear).then_some(pack),
-                start: lane.toks.len() as u32,
-            });
-            lane.toks.extend_from_slice(&kept);
-            let j = running.iter().position(|&i| i == part.lane).expect("a running lane");
-            if drafted[j] && (lane.sample.is_none() || !self.spec_reject) {
-                budget_batches.push((lane.sample.is_some(), part.tree.budget_labels(&path, bonus)));
-            }
-            if let Some(ref bp) = bursts[j] {
-                if bp.match_len >= 3 && !bp.from_prediction {
-                    let out = part.tree.lookup_outcome(&bp.tokens, &path, bonus);
-                    if !out.verified.is_empty() {
-                        lookup_batches.push((lane.sample.is_some(), bp.match_len, out));
-                    }
-                }
-            }
-            l.totals.turns += 1;
-            l.totals.rows += part.tree.tokens.len();
-            ended.extend(end.map(|e| (part.lane, e)));
-            post_books.push(PostLaneBook {
-                lane: part.lane,
-                j,
-                kept,
-                path,
-                bonus,
-                tree_tokens_len: part.tree.tokens.len(),
-                raw_pred_acc: part.tree.raw_pred_acc,
-                ended: end.is_some(),
-            });
-        }
 
-        // Launch next round's GPU commit + draft asynchronously BEFORE CPU burst/policy/VerifyBudget/PLE bookkeeping
-        // when all lanes survive with bank room and no shortlist update is needed!
-        let can_async_lanes = ended.is_empty()
-            && self.dflash2.as_ref().is_some_and(|df2| !df2.needs_observe(&seen))
-            && running.iter().all(|&i| {
+        if use_da_round {
+            let mut spec_ins = Vec::with_capacity(parts.len());
+            let mut reject_ins = Vec::with_capacity(parts.len());
+            let mut da_cfgs = Vec::with_capacity(parts.len());
+            let mut any_sampled = false;
+            {
                 let l = self.lanes.as_ref().unwrap();
-                let lane = l.lanes[i].as_ref().unwrap();
-                lane.drafting
-                    && lane.left > 0
-                    && lane.toks.len() + 8 <= self.attn_banks[lane.bank].cap
-                    && lane.toks.len() + 8 <= self.ctx_rows().min(self.ctx as usize)
-            });
-        if can_async_lanes {
-            let e = self.cfg.n_embd as usize;
-            let mut anchor_embs: Vec<Vec<f32>> = vec![vec![0.0f32; e]; running.len()];
-            let mut anchor_meta: Vec<(usize, u32, u32)> = Vec::with_capacity(running.len());
-            for (j, &i) in running.iter().enumerate() {
-                let (next, pos) = {
-                    let lane = self.lanes.as_ref().unwrap().lanes[i].as_ref().unwrap();
-                    (lane.next, lane.toks.len() as u32)
-                };
-                self.embed_token(next, &mut anchor_embs[j]);
-                anchor_meta.push((i, next, pos));
-            }
-            self.write_commits(gpu, &running)?;
-            let l = self.lanes.as_ref().unwrap();
-            let (before, commits) = l.commit_runs(&running);
-            let anchors: Vec<LaneDraftAnchor<'_>> = anchor_meta
-                .iter()
-                .enumerate()
-                .map(|(j, &(lane_id, next, pos))| {
-                    let lane = l.lanes[lane_id].as_ref().unwrap();
-                    LaneDraftAnchor {
-                        lane: lane_id,
-                        anchor_tok: next,
-                        anchor_emb: &anchor_embs[j],
-                        ctx_pos: pos,
-                        max_drafts: lane.left.min(7),
+                for p in &parts {
+                    let lane = l.lanes[p.lane].as_ref().unwrap();
+                    let mut si = crate::spec_gpu::SpecLaneIn::default();
+                    si.row_offset = p.first as u32;
+                    si.max_retained = lane.left as u32;
+                    let mut pars = Vec::with_capacity(p.tree.tokens.len());
+                    pars.push(-1i32);
+                    for k in 1..p.tree.tokens.len() {
+                        pars.push(if p.tree.is_linear { (k - 1) as i32 } else { p.tree.parents[k] as i32 });
                     }
+                    si.set_tree(&p.tree.tokens, &pars);
+                    let _ = si.set_stops(&lane.stops);
+                    let mut rej = crate::qwen4_decode_ahead::Q4RejectLaneIn::default();
+                    if let Some((ref cfg, ref rng)) = lane.sample {
+                        if crate::sample::is_sampled_temp_f32(cfg.temp) {
+                            any_sampled = true;
+                            si.input_mode = crate::spec_gpu::SPEC_INPUT_TOP64;
+                            si.set_sample_cfg(cfg);
+                            rej.set_rng(rng);
+                            rej.mode = crate::qwen4_decode_ahead::Q4_REJECT_MODE_SPEC_REJECT;
+                            if !p.tree.proposals.is_empty() {
+                                rej.set_proposals(&p.tree.proposals, &p.tree.is_deterministic);
+                            }
+                        } else {
+                            si.input_mode = crate::spec_gpu::SPEC_INPUT_WINNERS;
+                            rej.mode = crate::qwen4_decode_ahead::Q4_REJECT_MODE_GREEDY;
+                        }
+                    } else {
+                        si.input_mode = crate::spec_gpu::SPEC_INPUT_WINNERS;
+                        rej.mode = crate::qwen4_decode_ahead::Q4_REJECT_MODE_GREEDY;
+                    }
+                    spec_ins.push(si);
+                    reject_ins.push(rej);
+                    da_cfgs.push(crate::qwen4_decode_ahead::Q4DaLaneCfg {
+                        start_pos: lane.toks.len() as u32,
+                        first_row: p.first as u32,
+                        width: p.width as u32,
+                        target_lane: p.lane as u32,
+                        live_slot: 0,
+                        n_state_slots: 1,
+                        flags: if !p.tree.is_linear { crate::qwen4_decode_ahead::Q4_DA_FLAG_TREE } else { 0 },
+                        rpos: 0,
+                    });
+                }
+            }
+            let draft_slot_lanes: Vec<usize> = {
+                let l = self.lanes.as_ref().unwrap();
+                let all_draft = parts.iter().all(|p| {
+                    let lane = l.lanes[p.lane].as_ref().unwrap();
+                    lane.drafting && lane.left > 1
+                });
+                if all_draft {
+                    parts.iter().map(|p| p.lane).collect()
+                } else {
+                    Vec::new()
+                }
+            };
+            let include_head = !draft_slot_lanes.is_empty()
+                && self.dflash2.as_ref().is_some_and(|df2| !df2.has_shortlist());
+
+            let (outs, new_rngs, tail_tk) = self.pass_for_lanes_da_async(
+                gpu,
+                &parts,
+                &spec_ins,
+                any_sampled.then_some(reject_ins.as_slice()),
+                &da_cfgs,
+                any_sampled,
+                &draft_slot_lanes,
+                include_head,
+            )?;
+            if self.cfg.vocab_size >= 4096 && std::env::var_os("LUNATIC_SPEC_COSTS").is_none() {
+                let l = self.lanes.as_mut().unwrap();
+                let draft_ms = ((l.totals.draft_secs - draft_before) * 1e3) as f32;
+                let pass_ms = ((l.totals.pass_secs - pass_before) * 1e3) as f32;
+                l.pass_costs[obs_cost_idx].observe_round(pass_width, running.len(), active_rows, draft_ms, pass_ms);
+            }
+
+            let mut any_early_sink_stop = false;
+            for (b, part) in parts.iter().enumerate() {
+                let out = outs[b];
+                let gpu_retained = (out.retained_count as usize).clamp(1, part.tree.tokens.len());
+                let mut path = Vec::with_capacity(gpu_retained - 1);
+                for s in 1..gpu_retained {
+                    path.push(out.retained_rows[s] as usize);
+                }
+                let bonus = out.output_tokens[gpu_retained - 1];
+                let l = self.lanes.as_mut().unwrap();
+                let lane = l.lanes[part.lane].as_mut().unwrap();
+                if let (Some(rngs), Some((cfg, rng))) = (new_rngs.as_ref(), lane.sample.as_mut()) {
+                    if crate::sample::is_sampled_temp_f32(cfg.temp) {
+                        rng.set_state(rngs[b]);
+                    }
+                }
+                let mut end = None;
+                let mut n = 1;
+                for &tok in &out.output_tokens[..gpu_retained] {
+                    lane.next = tok;
+                    lane.left -= 1;
+                    l.totals.tokens += 1;
+                    seen.push(tok);
+                    if !sink(part.lane, tok) {
+                        end = Some(LaneEnd::Stopped);
+                    } else if lane.left == 0 {
+                        end = Some(LaneEnd::Length);
+                    }
+                    if end.is_some() || n >= gpu_retained {
+                        break;
+                    }
+                    n += 1;
+                }
+                if n < gpu_retained {
+                    lane.need_exact_rewind = true;
+                    any_early_sink_stop = true;
+                }
+                let kept: Vec<u32> = [0].iter().chain(&path[..n - 1]).map(|&node| part.tree.tokens[node]).collect();
+                // Target state (`ReplaySSM` + `Q4_OP_TREE_COMPACT_KV`) ALREADY committed in `main_cmd`
+                // and DFlash-2 taps are ALREADY committing in `tail_cmd`.
+                lane.pending = None;
+                lane.toks.extend_from_slice(&kept);
+                let j = running.iter().position(|&i| i == part.lane).expect("a running lane");
+                if drafted[j] && (lane.sample.is_none() || !self.spec_reject) {
+                    budget_batches.push((lane.sample.is_some(), part.tree.budget_labels(&path, bonus)));
+                }
+                if let Some(ref bp) = bursts[j] {
+                    if bp.match_len >= 3 && !bp.from_prediction {
+                        let out_l = part.tree.lookup_outcome(&bp.tokens, &path, bonus);
+                        if !out_l.verified.is_empty() {
+                            lookup_batches.push((lane.sample.is_some(), bp.match_len, out_l));
+                        }
+                    }
+                }
+                l.totals.turns += 1;
+                l.totals.rows += part.tree.tokens.len();
+                ended.extend(end.map(|e| (part.lane, e)));
+                post_books.push(PostLaneBook {
+                    lane: part.lane,
+                    j,
+                    kept,
+                    path,
+                    bonus,
+                    tree_tokens_len: part.tree.tokens.len(),
+                    raw_pred_acc: part.tree.raw_pred_acc,
+                    ended: end.is_some(),
+                });
+            }
+
+            let can_keep_da = ended.is_empty()
+                && !any_early_sink_stop
+                && !draft_slot_lanes.is_empty()
+                && running.iter().all(|&i| {
+                    let l = self.lanes.as_ref().unwrap();
+                    let lane = l.lanes[i].as_ref().unwrap();
+                    lane.drafting
+                        && lane.left > 0
+                        && lane.toks.len() + 8 <= self.attn_banks[lane.bank].cap
+                        && lane.toks.len() + 8 <= self.ctx_rows().min(self.ctx as usize)
+                });
+            if can_keep_da {
+                let anchor_meta: Vec<(usize, u32, u32)> = {
+                    let l = self.lanes.as_ref().unwrap();
+                    draft_slot_lanes
+                        .iter()
+                        .map(|&lane_id| {
+                            let lane = l.lanes[lane_id].as_ref().unwrap();
+                            (lane_id, lane.next, lane.toks.len() as u32)
+                        })
+                        .collect()
+                };
+                if include_head {
+                    self.lanes.as_mut().unwrap().pending_draft = Some(PendingAsyncLaneDraft::DecodeAhead {
+                        tail_ticket: tail_tk,
+                        head_ticket: None,
+                        needs_head: false,
+                        anchors: anchor_meta,
+                        deferred_observed: Vec::new(),
+                    });
+                } else if self.dflash2.as_ref().is_some_and(|df2| !df2.needs_observe(&seen)) {
+                    // Queue deferred draft head IMMEDIATELY onto Ticket 3 while 5 draft layers execute!
+                    let head_runs = self.dflash2.as_ref().unwrap().lanes_da_head_runs(draft_slot_lanes.len())?;
+                    let htk = match gpu.submit_runs_async(&head_runs) {
+                        Ok(t) => t,
+                        Err(err) => {
+                            let _ = gpu.settle_async();
+                            return Err(err);
+                        }
+                    };
+                    self.lanes.as_mut().unwrap().pending_draft = Some(PendingAsyncLaneDraft::DecodeAhead {
+                        tail_ticket: tail_tk,
+                        head_ticket: Some(htk),
+                        needs_head: false,
+                        anchors: anchor_meta,
+                        deferred_observed: Vec::new(),
+                    });
+                } else {
+                    self.lanes.as_mut().unwrap().pending_draft = Some(PendingAsyncLaneDraft::DecodeAhead {
+                        tail_ticket: tail_tk,
+                        head_ticket: None,
+                        needs_head: true,
+                        anchors: anchor_meta,
+                        deferred_observed: seen.clone(),
+                    });
+                }
+            } else {
+                // Drain `tail_tk` so DFlash-2 tap commits complete before `close_lane` or next round.
+                match gpu.wait_cmd(tail_tk) {
+                    Ok(secs) => self.lanes.as_mut().unwrap().totals.draft_gpu_secs += secs,
+                    Err(err) => {
+                        let _ = gpu.settle_async();
+                        return Err(err);
+                    }
+                }
+            }
+        } else {
+            self.pass_for_lanes(gpu, &parts, false)?;
+            if self.cfg.vocab_size >= 4096 && std::env::var_os("LUNATIC_SPEC_COSTS").is_none() {
+                let l = self.lanes.as_mut().unwrap();
+                let draft_ms = ((l.totals.draft_secs - draft_before) * 1e3) as f32;
+                let pass_ms = ((l.totals.pass_secs - pass_before) * 1e3) as f32;
+                l.pass_costs[obs_cost_idx].observe_round(pass_width, running.len(), active_rows, draft_ms, pass_ms);
+            }
+
+            // Follow the target through each lane's drafts.
+            let vocab = self.cfg.vocab_size as usize;
+            let mut preds = [0u32; PASS_ROWS];
+            gpu.read_buf(&self.keep[self.i_argmax], bytemuck::cast_slice_mut(&mut preds))?;
+            let mut tiles_buf = Vec::new();
+            let sparse_tiles: Option<&[u32]> = self.read_sorted_lm_tiles(gpu, &mut tiles_buf)?.map(|n| &tiles_buf[..n]);
+            let logits = &self.keep[self.i_logits];
+            assert!(logits.host_visible && logits.size >= (PASS_ROWS * vocab * 4) as u64);
+            // SAFETY: in bounds and page-aligned, and the GPU is done with it until the next submission, after the last use.
+            let logits: &[f32] = unsafe { std::slice::from_raw_parts(logits.ptr as *const f32, PASS_ROWS * vocab) };
+            let spec_reject = self.spec_reject;
+            let relax_think = self.relax_think;
+            let walk = |part: &Part, sample: &mut Option<(SampleCfg, Rng)>, in_think: bool, stops: &[u32], left: usize| {
+                if let Some((ref cfg, ref mut rng)) = *sample {
+                    if spec_reject
+                        && relax_think.is_none()
+                        && !cfg.has_presence_penalty()
+                        && crate::sample::is_sampled_temp_f32(cfg.temp)
+                        && cfg.top_k > 0
+                        && cfg.top_k <= crate::spec_gpu::SPEC_TOP_K as u32
+                        && part.tree.tokens.len() <= crate::qwen4_decode_ahead::Q4_REJECT_MAX_NODES
+                        && stops.len() <= crate::spec_gpu::SPEC_MAX_STOPS
+                    {
+                        let t = part.tree;
+                        let mut si = crate::spec_gpu::SpecLaneIn::default();
+                        si.row_offset = 0;
+                        si.max_retained = left as u32;
+                        let mut pars = Vec::with_capacity(t.tokens.len());
+                        pars.push(-1i32);
+                        for k in 1..t.tokens.len() {
+                            pars.push(if t.is_linear { (k - 1) as i32 } else { t.parents[k] as i32 });
+                        }
+                        si.set_tree(&t.tokens, &pars);
+                        let _ = si.set_stops(stops);
+                        si.input_mode = crate::spec_gpu::SPEC_INPUT_TOP64;
+                        si.set_sample_cfg(cfg);
+                        let mut rej = crate::qwen4_decode_ahead::Q4RejectLaneIn::default();
+                        rej.set_rng(rng);
+                        rej.mode = crate::qwen4_decode_ahead::Q4_REJECT_MODE_SPEC_REJECT;
+                        if !t.proposals.is_empty() {
+                            rej.set_proposals(&t.proposals, &t.is_deterministic);
+                        }
+                        let mut top64_all =
+                            vec![crate::spec_gpu::TopPair::default(); t.tokens.len() * crate::spec_gpu::SPEC_TOP_K];
+                        for node in 0..t.tokens.len() {
+                            let row = part.first + node;
+                            let row_lg = &logits[row * vocab..][..vocab];
+                            let row_t64 = Self::cpu_extract_top64(row_lg, sparse_tiles, vocab);
+                            top64_all[node * crate::spec_gpu::SPEC_TOP_K..(node + 1) * crate::spec_gpu::SPEC_TOP_K]
+                                .copy_from_slice(&row_t64);
+                        }
+                        let (out, new_rng) = crate::qwen4_decode_ahead::verify_lane_reject_cpu(&top64_all, &[], &si, &rej);
+                        rng.set_state(new_rng);
+                        let retained = (out.retained_count as usize).clamp(1, t.tokens.len());
+                        let mut path = Vec::with_capacity(retained - 1);
+                        for s in 1..retained {
+                            path.push(out.retained_rows[s] as usize);
+                        }
+                        return Ok((path, out.output_tokens[retained - 1]));
+                    }
+                }
+                let t = part.tree;
+                let parents = (!t.is_linear).then_some(&t.parents[..]);
+                let proposals = (!t.proposals.is_empty()).then_some((&t.proposals[..], &t.is_deterministic[..]));
+                let sample_pair = sample.as_mut().map(|(cfg, rng)| (&*cfg, rng));
+                verify_draft_tree_relaxed(
+                    &t.tokens,
+                    parents,
+                    proposals,
+                    spec_reject,
+                    sample_pair,
+                    relax_think,
+                    in_think,
+                    |node| Ok(preds[part.first + node]),
+                    |node, cfg| {
+                        let row = part.first + node;
+                        let row_lg = &logits[row * vocab..][..vocab];
+                        Ok(match sparse_tiles {
+                            Some(t) => target_distribution_sparse_tiles(row_lg, t, kernels::qwen4_lm_head::LM_HEAD_TILE_COLS as usize, vocab, cfg),
+                            None => target_distribution(row_lg, cfg),
+                        })
+                    },
+                )
+            };
+            let l = self.lanes.as_mut().unwrap();
+            let mut samplers: Vec<_> = parts
+                .iter()
+                .map(|p| {
+                    let lane = l.lanes[p.lane].as_mut().unwrap();
+                    (lane.sample.take(), lane.in_think, lane.stops.clone(), lane.left)
                 })
                 .collect();
-            let pend = self
-                .dflash2
-                .as_mut()
-                .unwrap()
-                .submit_lanes_commit_and_draft_async(gpu, &before, &commits, &anchors)?;
-            self.committed(&running);
-            self.lanes.as_mut().unwrap().pending_draft = Some(PendingAsyncLaneDraft { pend, anchors: anchor_meta });
+            let walked: Vec<Result<(Vec<usize>, u32)>> = std::thread::scope(|scope| {
+                let mut jobs = parts.iter().zip(&mut samplers);
+                let own = jobs.next();
+                // A draw costs a pass over the vocabulary; reading an argmax costs nothing.
+                let others: Vec<_> = jobs
+                    .map(|(p, (s, th, stops, left))| {
+                        let th = *th;
+                        let left = *left;
+                        if s.is_some() || relax_think.is_some_and(|rc| rc.needs_logits(th, &p.tree.tokens)) {
+                            Err(scope.spawn(move || walk(p, s, th, stops, left)))
+                        } else {
+                            Ok(walk(p, s, th, stops, left))
+                        }
+                    })
+                    .collect();
+                own.map(|(p, (s, th, stops, left))| walk(p, s, *th, stops, *left))
+                    .into_iter()
+                    .chain(others.into_iter().map(|w| w.unwrap_or_else(|t| t.join().expect("sampling"))))
+                    .collect()
+            });
+
+            for ((part, (sampler, _, _, _)), walked) in parts.iter().zip(samplers).zip(walked) {
+                let (path, bonus) = walked?;
+                let l = self.lanes.as_mut().unwrap();
+                let lane = l.lanes[part.lane].as_mut().unwrap();
+                lane.sample = sampler;
+                // A reply that ends on an accepted draft keeps what plain decoding would have: all tokens but the last.
+                let mut end = None;
+                let mut n = 1;
+                for tok in path.iter().map(|&node| part.tree.tokens[node]).chain([bonus]) {
+                    lane.next = tok;
+                    if let Some(rc) = relax_think {
+                        lane.in_think = rc.advance(lane.in_think, tok);
+                    }
+                    lane.left -= 1;
+                    l.totals.tokens += 1;
+                    seen.push(tok);
+                    if !sink(part.lane, tok) {
+                        end = Some(LaneEnd::Stopped);
+                    } else if lane.left == 0 {
+                        end = Some(LaneEnd::Length);
+                    }
+                    if end.is_some() || n > path.len() {
+                        break;
+                    }
+                    n += 1;
+                }
+                let kept: Vec<u32> = [0].iter().chain(&path[..n - 1]).map(|&node| part.tree.tokens[node]).collect();
+                let pack = pack_pending_path(&path[..n - 1], 1);
+                lane.pending = Some(Pending {
+                    first: part.first,
+                    width: part.width,
+                    n,
+                    path: (!part.tree.is_linear).then_some(pack),
+                    start: lane.toks.len() as u32,
+                });
+                lane.toks.extend_from_slice(&kept);
+                let j = running.iter().position(|&i| i == part.lane).expect("a running lane");
+                if drafted[j] && (lane.sample.is_none() || !self.spec_reject) {
+                    budget_batches.push((lane.sample.is_some(), part.tree.budget_labels(&path, bonus)));
+                }
+                if let Some(ref bp) = bursts[j] {
+                    if bp.match_len >= 3 && !bp.from_prediction {
+                        let out = part.tree.lookup_outcome(&bp.tokens, &path, bonus);
+                        if !out.verified.is_empty() {
+                            lookup_batches.push((lane.sample.is_some(), bp.match_len, out));
+                        }
+                    }
+                }
+                l.totals.turns += 1;
+                l.totals.rows += part.tree.tokens.len();
+                ended.extend(end.map(|e| (part.lane, e)));
+                post_books.push(PostLaneBook {
+                    lane: part.lane,
+                    j,
+                    kept,
+                    path,
+                    bonus,
+                    tree_tokens_len: part.tree.tokens.len(),
+                    raw_pred_acc: part.tree.raw_pred_acc,
+                    ended: end.is_some(),
+                });
+            }
+
+            // Launch next round's GPU commit + draft asynchronously BEFORE CPU burst/policy/VerifyBudget/PLE bookkeeping
+            // when all lanes survive with bank room and no shortlist update is needed!
+            let can_async_lanes = ended.is_empty()
+                && self.dflash2.as_ref().is_some_and(|df2| !df2.needs_observe(&seen))
+                && running.iter().all(|&i| {
+                    let l = self.lanes.as_ref().unwrap();
+                    let lane = l.lanes[i].as_ref().unwrap();
+                    lane.drafting
+                        && lane.left > 0
+                        && lane.toks.len() + 8 <= self.attn_banks[lane.bank].cap
+                        && lane.toks.len() + 8 <= self.ctx_rows().min(self.ctx as usize)
+                });
+            if can_async_lanes {
+                let e = self.cfg.n_embd as usize;
+                let mut anchor_embs: Vec<Vec<f32>> = vec![vec![0.0f32; e]; running.len()];
+                let mut anchor_meta: Vec<(usize, u32, u32)> = Vec::with_capacity(running.len());
+                for (j, &i) in running.iter().enumerate() {
+                    let (next, pos) = {
+                        let lane = self.lanes.as_ref().unwrap().lanes[i].as_ref().unwrap();
+                        (lane.next, lane.toks.len() as u32)
+                    };
+                    self.embed_token(next, &mut anchor_embs[j]);
+                    anchor_meta.push((i, next, pos));
+                }
+                self.write_commits(gpu, &running)?;
+                let l = self.lanes.as_ref().unwrap();
+                let (before, commits) = l.commit_runs(&running);
+                let anchors: Vec<LaneDraftAnchor<'_>> = anchor_meta
+                    .iter()
+                    .enumerate()
+                    .map(|(j, &(lane_id, next, pos))| {
+                        let lane = l.lanes[lane_id].as_ref().unwrap();
+                        LaneDraftAnchor {
+                            lane: lane_id,
+                            anchor_tok: next,
+                            anchor_emb: &anchor_embs[j],
+                            ctx_pos: pos,
+                            max_drafts: lane.left.min(7),
+                        }
+                    })
+                    .collect();
+                let pend = self
+                    .dflash2
+                    .as_mut()
+                    .unwrap()
+                    .submit_lanes_commit_and_draft_async(gpu, &before, &commits, &anchors)?;
+                self.committed(&running);
+                self.lanes.as_mut().unwrap().pending_draft = Some(PendingAsyncLaneDraft::Legacy { pend, anchors: anchor_meta });
+            }
         }
 
         // Run CPU post-verify bookkeeping IN PARALLEL with the in-flight GPU commit+draft!
@@ -2110,14 +2495,55 @@ impl Qwen4Gpu {
         Ok(ended)
     }
 
+    /// Flush any deferred DFlash-2 shortlist observations queued when a `DecodeAhead` draft tail
+    /// was drained outside `draft_for_lanes` (e.g. lane admission, close, or bank growth).
+    fn flush_pending_lanes_observe(&mut self, gpu: &Gpu, sc: Option<&Sidecar>) -> Result<()> {
+        let Some(sc) = sc else {
+            return Ok(());
+        };
+        let obs = match self.lanes.as_mut() {
+            Some(l) if !l.pending_observe.is_empty() => std::mem::take(&mut l.pending_observe),
+            _ => return Ok(()),
+        };
+        if let Some(df2) = &mut self.dflash2 {
+            df2.observe_tokens(gpu, sc, &obs)?;
+        }
+        Ok(())
+    }
+
     /// Wait for any in-flight async commit+draft submission on lanes so GPU state is settled.
     pub(super) fn drain_pending_lanes_draft(&mut self, gpu: &Gpu) -> Result<()> {
         let Some(pend) = self.lanes.as_mut().and_then(|l| l.pending_draft.take()) else {
             return Ok(());
         };
-        if let Some(df2) = &self.dflash2 {
-            let secs = df2.drain_pending_lanes_draft(gpu, pend.pend)?;
-            self.lanes.as_mut().unwrap().totals.draft_gpu_secs += secs;
+        match pend {
+            PendingAsyncLaneDraft::Legacy { pend, .. } => {
+                if let Some(df2) = &self.dflash2 {
+                    let secs = df2.drain_pending_lanes_draft(gpu, pend)?;
+                    self.lanes.as_mut().unwrap().totals.draft_gpu_secs += secs;
+                }
+            }
+            PendingAsyncLaneDraft::DecodeAhead {
+                tail_ticket,
+                head_ticket,
+                deferred_observed,
+                ..
+            } => {
+                if !deferred_observed.is_empty() {
+                    self.lanes.as_mut().unwrap().pending_observe.extend_from_slice(&deferred_observed);
+                }
+                let r1 = gpu.wait_cmd(tail_ticket);
+                let r2 = if let Some(htk) = head_ticket { gpu.wait_cmd(htk) } else { Ok(0.0) };
+                match (r1, r2) {
+                    (Ok(s1), Ok(s2)) => {
+                        self.lanes.as_mut().unwrap().totals.draft_gpu_secs += s1 + s2;
+                    }
+                    (Err(e), _) | (_, Err(e)) => {
+                        let _ = gpu.settle_async();
+                        return Err(e);
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -2158,8 +2584,14 @@ impl Qwen4Gpu {
     /// Drafts for the lanes `running`, and the commits of all pending rows in the same submission. Per lane its tree
     /// (at least the root), the lookup's proposal, and whether the drafter ran.
     #[allow(clippy::type_complexity)]
-    fn draft_for_lanes(&mut self, gpu: &Gpu, running: &[usize]) -> Result<(Vec<Df2DraftTree>, Vec<Option<BurstProposal>>, Vec<bool>)> {
+    fn draft_for_lanes(
+        &mut self,
+        gpu: &Gpu,
+        sc: Option<&Sidecar>,
+        running: &[usize],
+    ) -> Result<(Vec<Df2DraftTree>, Vec<Option<BurstProposal>>, Vec<bool>)> {
         let t0 = Instant::now();
+        self.flush_pending_lanes_observe(gpu, sc)?;
         let mut trees: Vec<Df2DraftTree> = running.iter().map(|_| Df2DraftTree::default()).collect();
         let (mut bursts, mut drafted) = (Vec::new(), Vec::new());
         let has_df2 = self.dflash2.is_some();
@@ -2228,17 +2660,117 @@ impl Qwen4Gpu {
         let all = self.lanes.as_ref().unwrap().running();
         let mut pending_async = self.lanes.as_mut().unwrap().pending_draft.take();
         let picked: Vec<usize> = (0..running.len()).filter(|&j| drafted[j]).collect();
-        let async_matches = pending_async.as_ref().is_some_and(|pa| {
+        // Check `DecodeAhead` hit (matches by lane_id regardless of `parts` slot ordering) or legacy async hit.
+        let da_slot_map: Option<Vec<(usize, usize)>> = match pending_async.as_ref() {
+            Some(PendingAsyncLaneDraft::DecodeAhead { anchors: pa_anchors, .. }) if pa_anchors.len() == picked.len() => {
+                let l = self.lanes.as_ref().unwrap();
+                let mut map = Vec::with_capacity(pa_anchors.len());
+                let mut ok = true;
+                for &(la, tok, pos) in pa_anchors {
+                    if let Some(picked_idx) = picked.iter().position(|&j| running[j] == la) {
+                        let lane = l.lanes[la].as_ref().unwrap();
+                        if tok == lane.next && pos == lane.toks.len() as u32 && lane.pending.is_none() {
+                            map.push((picked_idx, lane.left.min(7)));
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                ok.then_some(map)
+            }
+            _ => None,
+        };
+        let legacy_matches = match pending_async.as_ref() {
+            Some(PendingAsyncLaneDraft::Legacy { anchors: pa_anchors, .. }) => {
+                let l = self.lanes.as_ref().unwrap();
+                pa_anchors.len() == picked.len()
+                    && pa_anchors.iter().zip(&picked).all(|(&(la, tok, pos), &j)| {
+                        let lane_id = running[j];
+                        let lane = l.lanes[lane_id].as_ref().unwrap();
+                        la == lane_id && tok == lane.next && pos == lane.toks.len() as u32 && lane.pending.is_none()
+                    })
+            }
+            _ => false,
+        };
+
+        let secs = if let (Some(slot_to_job), true) = (da_slot_map, self.dflash2.is_some()) {
+            let Some(PendingAsyncLaneDraft::DecodeAhead {
+                tail_ticket,
+                head_ticket,
+                needs_head,
+                anchors: pa_anchors,
+                deferred_observed,
+            }) = pending_async.take()
+            else {
+                unreachable!()
+            };
+            let t_da_wait = Instant::now();
+            if let Err(e) = gpu.wait_cmd(tail_ticket) {
+                let _ = gpu.settle_async();
+                return Err(e);
+            }
+            if let Some(htk) = head_ticket {
+                if let Err(e) = gpu.wait_cmd(htk) {
+                    let _ = gpu.settle_async();
+                    return Err(e);
+                }
+            } else if needs_head {
+                if !deferred_observed.is_empty() {
+                    if let (Some(df2), Some(sc_ref)) = (&mut self.dflash2, sc) {
+                        df2.observe_tokens(gpu, sc_ref, &deferred_observed)?;
+                    }
+                }
+                let head_runs = self.dflash2.as_ref().unwrap().lanes_da_head_runs(pa_anchors.len())?;
+                gpu.submit_runs(&head_runs)?;
+            }
+            let secs = t_da_wait.elapsed().as_secs_f64();
             let l = self.lanes.as_ref().unwrap();
-            pa.anchors.len() == picked.len()
-                && pa.anchors.iter().zip(&picked).all(|(&(la, tok, pos), &j)| {
-                    let lane_id = running[j];
-                    let lane = l.lanes[lane_id].as_ref().unwrap();
-                    la == lane_id && tok == lane.next && pos == lane.toks.len() as u32 && lane.pending.is_none()
+            let df2 = self.dflash2.as_mut().unwrap();
+            let drafts: Vec<LaneDraft> = picked
+                .iter()
+                .map(|&j| {
+                    let lane = l.lanes[running[j]].as_ref().unwrap();
+                    LaneDraft {
+                        lane: running[j],
+                        anchor_tok: lane.next,
+                        anchor_emb: &anchors[j],
+                        ctx_pos: lane.toks.len() as u32,
+                        max_drafts: lane.left.min(7),
+                        policy: &lane.policy,
+                        verify_all: true,
+                        burst_alt: bursts[j].as_ref().filter(|bp| !bp.tokens.is_empty() && bp.match_len >= 3).map(|bp| {
+                            let eff_mlen = if bp.from_prediction { bp.match_len.max(64) } else { bp.match_len };
+                            (bp.tokens.as_slice(), eff_mlen)
+                        }),
+                        stoch: stoch_seeds[j].and_then(|seed| lane.sample.as_ref().map(|(cfg, _)| (cfg, seed))),
+                    }
                 })
-        });
-        let secs = if async_matches && self.dflash2.is_some() {
-            let pa = pending_async.take().unwrap();
+                .collect();
+            let picked_sampled: Vec<bool> = picked
+                .iter()
+                .map(|&j| l.lanes[running[j]].as_ref().unwrap().sample.is_some())
+                .collect();
+            let mut grown: Vec<Df2DraftTree> = picked.iter().map(|&j| std::mem::take(&mut trees[j])).collect();
+            df2.read_lanes_draft_with_lookup(
+                gpu,
+                &slot_to_job,
+                &drafts,
+                Some(&self.lookup_acceptance),
+                &picked_sampled,
+                &mut grown,
+            )?;
+            for (j, tree) in picked.into_iter().zip(grown) {
+                trees[j] = tree;
+            }
+            secs
+        } else if legacy_matches && self.dflash2.is_some() {
+            let Some(PendingAsyncLaneDraft::Legacy { pend, .. }) = pending_async.take() else {
+                unreachable!()
+            };
             let l = self.lanes.as_ref().unwrap();
             let df2 = self.dflash2.as_mut().unwrap();
             let drafts: Vec<LaneDraft> = picked
@@ -2268,7 +2800,7 @@ impl Qwen4Gpu {
             let mut grown: Vec<Df2DraftTree> = picked.iter().map(|&j| std::mem::take(&mut trees[j])).collect();
             let secs = df2.finish_lanes_draft_with_lookup(
                 gpu,
-                pa.pend,
+                pend,
                 &drafts,
                 Some(&self.lookup_acceptance),
                 &picked_sampled,
@@ -2281,8 +2813,28 @@ impl Qwen4Gpu {
         } else {
             let mut drained_secs = 0.0;
             if let Some(pa) = pending_async.take() {
-                if let Some(df2) = &self.dflash2 {
-                    drained_secs += df2.drain_pending_lanes_draft(gpu, pa.pend)?;
+                match pa {
+                    PendingAsyncLaneDraft::Legacy { pend, .. } => {
+                        if let Some(df2) = &self.dflash2 {
+                            drained_secs += df2.drain_pending_lanes_draft(gpu, pend)?;
+                        }
+                    }
+                    PendingAsyncLaneDraft::DecodeAhead { tail_ticket, head_ticket, deferred_observed, .. } => {
+                        let r1 = gpu.wait_cmd(tail_ticket);
+                        let r2 = if let Some(htk) = head_ticket { gpu.wait_cmd(htk) } else { Ok(0.0) };
+                        match (r1, r2) {
+                            (Ok(s1), Ok(s2)) => drained_secs += s1 + s2,
+                            (Err(e), _) | (_, Err(e)) => {
+                                let _ = gpu.settle_async();
+                                return Err(e);
+                            }
+                        }
+                        if !deferred_observed.is_empty() {
+                            if let (Some(df2), Some(sc_ref)) = (&mut self.dflash2, sc) {
+                                df2.observe_tokens(gpu, sc_ref, &deferred_observed)?;
+                            }
+                        }
+                    }
                 }
             }
             self.write_commits(gpu, &all)?;
@@ -2421,12 +2973,42 @@ impl Qwen4Gpu {
         self.flush_some(gpu, &[i])?;
         let l = self.lanes.as_mut().unwrap();
         let lane = l.lanes[i].take().expect("a running lane");
+        if lane.need_exact_rewind {
+            // Custom caller sink stopped mid-round inside accepted drafts (`n < gpu_retained`),
+            // so `main_cmd` already committed past `lane.toks.len()`. Truncate the bank back to
+            // `prompt_len`, flush any other lanes' scratch, restore from `PromptEnd` (or earlier),
+            // replay only the exact suffix in the live slot, and save the exact `GenEnd` anchor.
+            let bank_idx = lane.bank;
+            self.attn_banks[bank_idx].tokens.truncate(lane.prompt_len);
+            self.attn_banks[bank_idx].mtp_kv_len = self.attn_banks[bank_idx].mtp_kv_len.min(lane.prompt_len);
+            // Replaying even one token here would overwrite the newcomer's live state.
+            // Keep PromptEnd and let a retry compute the suffix on its own turn.
+            if l.prefill_paused {
+                return Ok(());
+            }
+            self.flush_lanes(gpu)?;
+            let target = lane.toks;
+            let hit = self.restore_prefix_or_reset(gpu, &target, false)?;
+            if hit < target.len() {
+                let _ = self.prefill_fast(gpu, &target[hit..], false)?;
+            }
+            if target.len() > lane.prompt_len {
+                let _ = self.save_prefix_ckpt_exact(gpu, false, None, None, prefix_cache::AnchorKind::GenEnd)?;
+            }
+            return Ok(());
+        }
         let len = lane.toks.len();
         let tick = self.next_tick();
         let bank = &mut self.attn_banks[lane.bank];
         bank.tokens = lane.toks;
         bank.mtp_kv_len = bank.mtp_kv_len.min(lane.prompt_len);
         bank.last_used_tick = tick;
+        if self.dflash2.is_some()
+            && bank.shortlist_epoch == self.shortlist_epoch
+            && bank.shortlist_observed_len >= lane.prompt_len
+        {
+            bank.shortlist_observed_len = len;
+        }
         if len == lane.prompt_len || self.prefix_slots.len() <= self.attn_banks.len() {
             return Ok(());
         }
@@ -2611,6 +3193,221 @@ impl Qwen4Gpu {
         totals.pass_secs += t0.elapsed().as_secs_f64();
         Ok(())
     }
+
+    /// Multi-lane `DecodeAhead` verify+commit (`main_cmd` on Ticket 1 via `submit_runs_gated_async`,
+    /// preserving Layer-0 PLE overlap) chained immediately with `tail_cmd` (`draft_prep + DFlash-2 tap
+    /// commit + 5 draft layers [+ head]`) on Ticket 2 BEFORE waiting for Ticket 1.
+    #[allow(clippy::too_many_arguments)]
+    fn pass_for_lanes_da_async(
+        &mut self,
+        gpu: &Gpu,
+        parts: &[Part],
+        spec_ins: &[crate::spec_gpu::SpecLaneIn],
+        reject_ins: Option<&[crate::qwen4_decode_ahead::Q4RejectLaneIn]>,
+        da_cfgs: &[crate::qwen4_decode_ahead::Q4DaLaneCfg],
+        any_sampled: bool,
+        draft_slot_lanes: &[usize],
+        include_head: bool,
+    ) -> Result<(Vec<crate::spec_gpu::SpecLaneOut>, Option<Vec<u64>>, vk::GpuCmdTicket)> {
+        let t0 = Instant::now();
+        let total: usize = parts.iter().map(|p| p.width).sum();
+        let pass_width = total.next_multiple_of(4).clamp(4, PASS_ROWS);
+        debug_assert!(parts.iter().all(|p| p.first + p.width <= pass_width));
+        let short_limit = self.cfg.idx_top_k / self.cfg.idx_kpool.max(1) * 4;
+        let (e, hc_dim) = (self.cfg.n_embd as usize, self.cfg.hc_dim() as usize);
+        let mut kinds = Vec::with_capacity(parts.len());
+        let mut commit_keys = Vec::with_capacity(parts.len());
+        let (mut used, mut ple_rows) = (0u32, Vec::new());
+        if self.ple_table.is_some() {
+            for p in parts {
+                let lane = self.lanes.as_ref().unwrap().lanes[p.lane].as_ref().expect("a running lane");
+                let (pos, n) = (lane.toks.len() as u32, p.tree.tokens.len());
+                ple_rows.extend(self.ple_rows_after(&lane.toks, &p.tree.tokens, n, pos, Some(p.tree)));
+            }
+            self.ple_table.as_mut().unwrap().start_prefetch(&ple_rows);
+        }
+        self.scratch_res_in.clear();
+        self.scratch_res_in.resize(pass_width * hc_dim, 0.0);
+        let mut emb_stack = [0.0f32; 2048];
+        let mut emb_heap = Vec::new();
+        let emb: &mut [f32] = if e <= emb_stack.len() {
+            &mut emb_stack[..e]
+        } else {
+            emb_heap.resize(e, 0.0);
+            &mut emb_heap[..]
+        };
+        for p in parts {
+            let lane = self.lanes.as_ref().unwrap().lanes[p.lane].as_ref().expect("a running lane");
+            let (pos, n) = (lane.toks.len() as u32, p.tree.tokens.len());
+            debug_assert!(n <= p.width && pos as usize + p.width <= self.attn_banks[lane.bank].cap);
+            for (row, &tok) in (p.first..).zip(&p.tree.tokens) {
+                used |= 1 << row;
+                self.embed_token(tok, emb);
+                self.scratch_res_in[row * hc_dim..][..hc_dim].chunks_exact_mut(e).for_each(|s| s.copy_from_slice(emb));
+            }
+            let tree = if p.tree.is_linear { 0 } else { Q4_RMODE_TREE };
+            let mut frame = [0u32; 24];
+            (frame[0], frame[2], frame[6]) = (pos, 1, 0x2000_0000 | tree | n as u32);
+            if !p.tree.is_linear {
+                p.tree.write_frame_tree(p.width, &mut frame);
+            }
+            gpu.write_buf(&self.lanes.as_ref().unwrap().bufs[p.lane].frame, bytemuck::cast_slice(&frame))?;
+            let bank_idx = self.lanes.as_ref().unwrap().lanes[p.lane].as_ref().expect("a running lane").bank;
+            let kind = Kind::Verify { short: pos + p.width as u32 <= short_limit };
+            self.ensure_recording(gpu, p.lane, kind, p.width, p.first)?;
+            self.ensure_recording(gpu, p.lane, Kind::Commit, p.width, p.first)?;
+            kinds.push((bank_idx, kind, p.width, p.first));
+            commit_keys.push((bank_idx, Kind::Commit, p.width, p.first));
+        }
+        gpu.write_buf(&self.keep[self.i_res_hc], bytemuck::cast_slice(&self.scratch_res_in))?;
+        {
+            let l = self.lanes.as_ref().unwrap();
+            gpu.write_buf(&self.keep[l.rows.used], bytemuck::cast_slice(&[used, 0, 0, 0]))?;
+            if let Some(i_cfg) = self.i_lm_cfg {
+                let cap = kernels::qwen4_lm_head::LM_HEAD_RANKED_MAX_K;
+                let mut max_k = 1u32;
+                for p in parts {
+                    let lane = l.lanes[p.lane].as_ref().unwrap();
+                    if let Some((ref sc, _)) = lane.sample {
+                        if crate::sample::is_sampled_temp_f32(sc.temp) {
+                            max_k = if sc.top_k == 0 || sc.top_k > cap { 0 } else { max_k.max(sc.top_k) };
+                            if max_k == 0 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                gpu.write_buf(&self.keep[i_cfg], bytemuck::cast_slice(&[max_k, used, 0u32, 0u32]))?;
+            }
+        }
+
+        // Upload `SpecLaneIn` + optional `Q4RejectLaneIn` + `Q4DaLaneCfg` and ensure cached DA recordings exist.
+        let use_reject_pipe = reject_ins.is_some();
+        let n_lanes = parts.len() as u32;
+        let vc_key = (n_lanes, pass_width as u32, used, use_reject_pipe);
+        {
+            let da = self.decode_ahead.as_ref().unwrap();
+            da.write_inputs(gpu, spec_ins, da_cfgs)?;
+            if let Some(rejs) = reject_ins {
+                da.write_reject_inputs(gpu, rejs)?;
+            }
+            if !self.da_lanes_vc_cache.contains_key(&vc_key) {
+                let rec = da.record_verify_and_commit_prep(
+                    gpu,
+                    true,
+                    n_lanes,
+                    pass_width as u32,
+                    used,
+                    any_sampled || use_reject_pipe,
+                    use_reject_pipe,
+                )?;
+                self.da_lanes_vc_cache.insert(vc_key, rec);
+            }
+            if !self.da_lanes_dp_cache.contains_key(&n_lanes) {
+                let rec = da.record_draft_prep(gpu, true, n_lanes)?;
+                self.da_lanes_dp_cache.insert(n_lanes, rec);
+            }
+        }
+
+        let pass_idx = pass_width / 4 - 1;
+        let allow_ple_overlap = self.ple_table.as_ref().is_some_and(|p| p.has_prefetch_in_flight())
+            && std::env::var("LUNATIC_NO_ASYNC_PLE").ok().as_deref() != Some("1");
+        let (pre_segs, post_segs) = {
+            let pass = &self.lanes.as_ref().unwrap().passes[pass_idx];
+            pass_segments(&pass.cuts, pass.cmd.n_steps(), if allow_ple_overlap { pass.pre_ple } else { None })
+        };
+        let dim = self.cfg.ple_emb_dim() as usize;
+        let i_ple_emb = self.i_ple_emb;
+        let keep = &self.keep;
+        let ple_table = &mut self.ple_table;
+        let scratch_ple_in = &mut self.scratch_ple_in;
+        let ple_io_secs = &mut self.ple_io_secs;
+
+        let main_tk = {
+            let l = self.lanes.as_ref().unwrap();
+            let pass = &l.passes[pass_idx];
+            let recs: Vec<&Recording> = parts.iter().zip(&kinds).map(|(p, key)| &l.recordings[p.lane][key]).collect();
+            let commit_recs: Vec<(&RecordedCmd, &[Phase])> = parts
+                .iter()
+                .zip(&commit_keys)
+                .map(|(p, key)| {
+                    let r = &l.recordings[p.lane][key];
+                    (&r.cmd, &r.cuts[0][..])
+                })
+                .collect();
+            let runs_pre = build_runs_from_segs(pass, &recs, &pre_segs);
+            let mut runs_post = build_runs_from_segs(pass, &recs, &post_segs);
+            runs_post.push(Run::whole(&self.da_lanes_vc_cache[&vc_key]));
+            side_by_side(&commit_recs, &mut runs_post);
+
+            gpu.submit_runs_gated_async(&runs_pre, &runs_post, || -> Result<()> {
+                if let Some(ple) = ple_table.as_mut() {
+                    let t_ple = Instant::now();
+                    let n: usize = parts.iter().map(|p| p.tree.tokens.len()).sum();
+                    scratch_ple_in.resize(n * dim, 0.0);
+                    ple.gather_into(&ple_rows, scratch_ple_in)?;
+                    let mut at = 0;
+                    for p in parts {
+                        let len = p.tree.tokens.len() * dim;
+                        gpu.write_buf_at(
+                            &keep[i_ple_emb],
+                            (p.first * dim * 4) as u64,
+                            bytemuck::cast_slice(&scratch_ple_in[at..at + len]),
+                        )?;
+                        at += len;
+                    }
+                    *ple_io_secs += t_ple.elapsed().as_secs_f64();
+                }
+                Ok(())
+            })?
+        };
+
+        // Immediately queue `tail_cmd` on Ticket 2 BEFORE waiting for `main_tk`!
+        let tap_ranges: Vec<(usize, usize, usize)> = parts.iter().map(|p| (p.lane, p.first, p.width)).collect();
+        let tail_tk = {
+            let dp_cmd = &self.da_lanes_dp_cache[&n_lanes];
+            let df2 = self.dflash2.as_ref().unwrap();
+            let mut tail_runs = vec![Run::whole(dp_cmd)];
+            tail_runs.extend(df2.lanes_da_tail_runs(&tap_ranges, draft_slot_lanes, include_head)?);
+            match gpu.submit_runs_async(&tail_runs) {
+                Ok(tk) => tk,
+                Err(err) => {
+                    let _ = gpu.settle_async();
+                    return Err(err);
+                }
+            }
+        };
+
+        let secs = match gpu.wait_cmd(main_tk) {
+            Ok(s) => s,
+            Err(err) => {
+                let _ = gpu.settle_async();
+                return Err(err);
+            }
+        };
+        let outs = match self.decode_ahead.as_ref().unwrap().read_outputs(gpu, parts.len()) {
+            Ok(o) => o,
+            Err(err) => {
+                let _ = gpu.settle_async();
+                return Err(err);
+            }
+        };
+        let new_rngs = if use_reject_pipe {
+            match self.decode_ahead.as_ref().unwrap().read_rng_states(gpu, parts.len()) {
+                Ok(v) => Some(v),
+                Err(err) => {
+                    let _ = gpu.settle_async();
+                    return Err(err);
+                }
+            }
+        } else {
+            None
+        };
+        let totals = &mut self.lanes.as_mut().unwrap().totals;
+        totals.pass_gpu_secs += secs;
+        totals.pass_secs += t0.elapsed().as_secs_f64();
+        Ok((outs, new_rngs, tail_tk))
+    }
 }
 
 impl Lanes {
@@ -2717,7 +3514,7 @@ impl Qwen4Gpu {
         self.lanes_prepare(gpu)?;
         self.reset_state(gpu)?;
         let res = (|| -> Result<()> {
-            let scfg = SampleCfg { temp, top_k: 40, top_p: 1.0, min_p: 0.0 };
+            let scfg = SampleCfg { temp, top_k: 40, top_p: 1.0, min_p: 0.0, presence_penalty: 0.0 };
             for (i, prompt) in prompts.iter().enumerate() {
                 let req = LaneRequest {
                     prompt,
@@ -2741,7 +3538,7 @@ impl Qwen4Gpu {
             anyhow::ensure!(running.len() == 3, "expected 3 running lanes, got {}", running.len());
 
             // Generate one set of real DFlash-2 draft trees for the 3 active lanes.
-            let (base_trees, _, _) = self.draft_for_lanes(gpu, &running)?;
+            let (base_trees, _, _) = self.draft_for_lanes(gpu, sc, &running)?;
             let short_limit = self.cfg.idx_top_k / self.cfg.idx_kpool.max(1) * 4;
             let (e, hc_dim) = (self.cfg.n_embd as usize, self.cfg.hc_dim() as usize);
             let dim = self.cfg.ple_emb_dim() as usize;
@@ -3219,6 +4016,43 @@ impl Qwen4Gpu {
     }
 }
 
+/// Whether `lane_admit_with_first` should pass a `pause` callback into `first_token_inner`.
+/// Keeps `can_small_verify` (`uncached <= batch_m`) intact even if `chunk_cap < batch_m`, and
+/// only attaches `pause` when `first_token_inner` can enter `prefill_fast_ex_inner` (`uncached >= 16`).
+fn should_enable_admit_pause(uncached: usize, batch_m: usize) -> bool {
+    uncached > batch_m && uncached >= 16
+}
+
+/// Prefix length of `prompt[..cached]` already observed into the DFlash-2 shortlist in the
+/// current shortlist epoch (`cur_epoch`). Returns `0` whenever `bank_epoch != cur_epoch` (an
+/// intervening `restart_shortlist` wiped the dynamic ring) or the bank was saved before
+/// `observe_tokens` ran (e.g. a mid-prefill `save_prefix_ckpt` yield or `max_new <= 1`).
+fn shortlist_observed_prefix(
+    cached: usize,
+    bank_epoch: u64,
+    bank_observed_len: usize,
+    cur_epoch: u64,
+) -> usize {
+    if cur_epoch != 0 && bank_epoch == cur_epoch {
+        cached.min(bank_observed_len)
+    } else {
+        0
+    }
+}
+
+/// Slice of `prompt` to pass to `df2.observe_tokens` upon lane admission.
+/// When the shortlist was NOT restarted and `observed_prefix > 0`, skip rescanning
+/// `&prompt[..observed_prefix]` so warm multi-turn admissions in the same shortlist epoch don't
+/// thrash the 1,024-entry dynamic shortlist ring or stall active peer lanes. Whenever
+/// `shortlist_restarted` is true (`alone == true`), observe the full prompt.
+fn shortlist_observe_slice(prompt: &[u32], observed_prefix: usize, shortlist_restarted: bool) -> &[u32] {
+    if !shortlist_restarted && observed_prefix > 0 {
+        &prompt[observed_prefix.min(prompt.len())..]
+    } else {
+        prompt
+    }
+}
+
 /// Packs accepted tree node indices into 4-bit nibbles (up to 16 slots across `frame[12]` and `frame[15]`).
 fn pack_pending_path(nodes: &[usize], start_slot: usize) -> u64 {
     let total = start_slot.checked_add(nodes.len()).expect("Pending::path slot count overflow");
@@ -3532,5 +4366,35 @@ mod tests {
         // Greedy mid-tree <think> with child -> bucket 1; if truncated so <think> is leaf -> bucket 0.
         assert_eq!(lanes_pass_cost_idx(Some(relax), [(false, false, &[1u32, THINK_O, 2][..])]), 1);
         assert_eq!(lanes_pass_cost_idx(Some(relax), [(false, false, &[1u32, THINK_O][..])]), 0);
+    }
+
+    #[test]
+    fn shortlist_observe_slice_skips_cached_only_when_not_restarted() {
+        use super::{shortlist_observe_slice, shortlist_observed_prefix, should_enable_admit_pause};
+        let prompt = [10u32, 20, 30, 40, 50];
+        // Warm hit without shortlist reset: observe only the uncached tail.
+        assert_eq!(shortlist_observe_slice(&prompt, 3, false), &[40, 50]);
+        // Exact cache hit without shortlist reset: empty slice.
+        assert_eq!(shortlist_observe_slice(&prompt, 5, false), &[] as &[u32]);
+        // Out-of-bounds observed_prefix clamps cleanly.
+        assert_eq!(shortlist_observe_slice(&prompt, 99, false), &[] as &[u32]);
+        // Cold prompt (observed_prefix == 0): observe full prompt.
+        assert_eq!(shortlist_observe_slice(&prompt, 0, false), &prompt);
+        // After shortlist restart (`alone == true`): MUST observe full prompt even when cached > 0.
+        assert_eq!(shortlist_observe_slice(&prompt, 3, true), &prompt);
+        assert_eq!(shortlist_observe_slice(&prompt, 5, true), &prompt);
+
+        // Epoch / observed-len gating:
+        assert_eq!(shortlist_observed_prefix(128, 2, 128, 2), 128);
+        assert_eq!(shortlist_observed_prefix(128, 2, 64, 2), 64);
+        assert_eq!(shortlist_observed_prefix(128, 0, 0, 2), 0); // yielded checkpoint never observed
+        assert_eq!(shortlist_observed_prefix(128, 1, 128, 2), 0); // wiped by restart_shortlist
+
+        // `should_enable_admit_pause` preserves `can_small_verify` (`<= batch_m`) even if `chunk_cap < batch_m`:
+        assert!(!should_enable_admit_pause(8, 8));
+        assert!(!should_enable_admit_pause(12, 16));
+        assert!(!should_enable_admit_pause(15, 8));
+        assert!(should_enable_admit_pause(16, 8));
+        assert!(should_enable_admit_pause(17, 16));
     }
 }
