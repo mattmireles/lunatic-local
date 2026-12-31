@@ -11,9 +11,10 @@
 //! A reply that leaves its lane early, for whatever reason, goes on as a request with the reply so far in its prompt. What
 //! was sent to the client is what counts: `Running::take` is the only place that sends, and writes down what it sent.
 
+use crate::interleave::{InterleaveConfig, InterleaveState, WorkKind};
 use crate::slice::Segment;
 use crate::{Backend, Engine, ModelGraph, QueuedGenReq, SharedEngine};
-use model::qwen4_gpu::lanes::{Admission, LaneEnd, LaneRequest, LaneTotals, Why};
+use model::qwen4_gpu::lanes::{Admission, LaneEnd, LaneRequest, LaneTotals, Why, SHARED_CHUNK};
 use model::qwen4_gpu::Qwen4Gpu;
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
@@ -36,6 +37,9 @@ pub(crate) const MEM_ALONE_SLICE: usize = 64;
 const MEM_ALONE_ROUNDS: usize = 12;
 /// Maximum per-prompt and combined prompt tokens admitted together in one batched cold-lane burst.
 pub(crate) const BATCH_ADMIT_MAX_TOKENS: usize = 512;
+/// Minimum rows in an admission's final chunk before updating `InterleaveState::ms_per_row_ema`
+/// (smaller remainders still accrue `decode_debt_ms` via `rows = 0` without fixed-overhead skew).
+const MIN_EMA_FINAL_ROWS: usize = 64;
 
 /// What the queue's next request needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +113,136 @@ fn steps_aside(len: usize, ctx: usize, left: usize, next: Kind) -> bool {
 /// Whether a decision gets the engine now: lanes run for as long as the last one took before the next has its turn.
 fn decision_is_due(waiting: bool, since_last: Duration, last_took: Duration) -> bool {
     waiting && since_last >= last_took
+}
+
+/// Run the shared Splash-style `interleave.rs` decode catch-up after one prefill chunk of
+/// `chunk_rows` tokens that took `prefill_ms` milliseconds, returning the adaptive chunk row cap
+/// for the next prefill chunk (`<= max_chunk`).
+///
+/// `run_decode_round` executes one decode round and returns `Some((decode_ms, still_has_decoders))`,
+/// or `None` to stop catching up early (leaving any unpaid `decode_debt_ms` carried over in
+/// `interleave` unless zero decoders remain).
+pub(crate) fn interleave_after_prefill_chunk(
+    interleave: &mut InterleaveState,
+    chunk_rows: usize,
+    prefill_ms: f64,
+    mut has_decoders: bool,
+    max_chunk: usize,
+    mut run_decode_round: impl FnMut() -> Option<(f64, bool)>,
+) -> usize {
+    interleave.record_prefill(chunk_rows, prefill_ms, has_decoders);
+    loop {
+        interleave.clear_debt_if_no_decoders(has_decoders);
+        if !has_decoders || interleave.next_work(true, true) != Some(WorkKind::Decode) {
+            break;
+        }
+        let Some((dec_ms, still_running)) = run_decode_round() else {
+            break;
+        };
+        interleave.record_decode(dec_ms);
+        has_decoders = still_running;
+    }
+    interleave.clear_debt_if_no_decoders(has_decoders);
+    interleave.prefill_chunk_rows(max_chunk, has_decoders)
+}
+
+fn short_waiter_qualifies(
+    r: &QueuedGenReq,
+    item_batch: bool,
+    admitting_rem: usize,
+    running_lanes: usize,
+    max_lanes: usize,
+    reusable_prefix_len: &mut impl FnMut(&[u32]) -> usize,
+) -> bool {
+    // An interactive prefill does not give way to a batch request; the queue would only put the
+    // interactive one first again.
+    if !(item_batch || !r.batch) {
+        return false;
+    }
+    let waiter_uncached = r.ids.len().saturating_sub(reusable_prefix_len(&r.ids));
+    waiter_uncached < admitting_rem
+        && (running_lanes + 1 < max_lanes || waiter_uncached.saturating_mul(2) <= admitting_rem)
+}
+
+/// Whether a shorter-uncached `Kind::Lane` request waits ahead of any `Kind::Alone` barrier so the
+/// currently admitting prompt (with `admitting_rem` remaining uncached tokens) should checkpoint
+/// and yield once.
+pub(crate) fn has_short_waiter(
+    q: &VecDeque<QueuedGenReq>,
+    item_batch: bool,
+    admitting_rem: usize,
+    running_lanes: usize,
+    max_lanes: usize,
+    ctx: usize,
+    already_short_yielded: bool,
+    mut reusable_prefix_len: impl FnMut(&[u32]) -> usize,
+) -> bool {
+    if already_short_yielded || admitting_rem == 0 {
+        return false;
+    }
+    for r in q.iter() {
+        if left(r) {
+            continue;
+        }
+        // Never admit a request past a `Kind::Alone` / `Kind::LastRows` waiter.
+        if kind(r, ctx) != Kind::Lane {
+            break;
+        }
+        if short_waiter_qualifies(
+            r,
+            item_batch,
+            admitting_rem,
+            running_lanes,
+            max_lanes,
+            &mut reusable_prefix_len,
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Re-insert a prompt that yielded via `AdmitYield::ShortChat` behind every qualifying shorter
+/// `Kind::Lane` waiter before the first `Kind::Alone` / `Kind::LastRows` barrier, preserving
+/// relative order and never bypassing a barrier.
+pub(crate) fn reinsert_short_yield(
+    q: &mut VecDeque<QueuedGenReq>,
+    item: QueuedGenReq,
+    admitting_rem: usize,
+    running_lanes: usize,
+    max_lanes: usize,
+    ctx: usize,
+    mut reusable_prefix_len: impl FnMut(&[u32]) -> usize,
+) {
+    let barrier = q
+        .iter()
+        .position(|r| !left(r) && kind(r, ctx) != Kind::Lane)
+        .unwrap_or(q.len());
+    let mut ahead: Vec<QueuedGenReq> = Vec::with_capacity(barrier);
+    let mut behind: Vec<QueuedGenReq> = Vec::with_capacity(barrier);
+    for r in q.drain(..barrier) {
+        if !left(&r)
+            && short_waiter_qualifies(
+                &r,
+                item.batch,
+                admitting_rem,
+                running_lanes,
+                max_lanes,
+                &mut reusable_prefix_len,
+            )
+        {
+            ahead.push(r);
+        } else {
+            behind.push(r);
+        }
+    }
+    for r in behind.into_iter().rev() {
+        q.push_front(r);
+    }
+    q.push_front(item);
+    for r in ahead.into_iter().rev() {
+        q.push_front(r);
+    }
 }
 
 /// Whether a request carries mid-prompt anchor hints (`base_end`, `pre_gen_end`, or explicit
@@ -259,6 +393,8 @@ pub(crate) struct Lanes {
     decision: Option<(Instant, Duration)>,
     /// With `LUNATIC_LOG_SPEC`: the engine's counters when the first lane began.
     began: Option<(Instant, LaneTotals)>,
+    /// Shared Splash-style debt/gap prefill-decode interleaving state.
+    interleave: Option<InterleaveState>,
 }
 
 impl Drop for Lanes {
@@ -276,6 +412,11 @@ impl Drop for Lanes {
 }
 
 impl Lanes {
+    fn interleave_mut(&mut self, max_lanes: usize) -> &mut InterleaveState {
+        self.interleave
+            .get_or_insert_with(|| InterleaveState::new(InterleaveConfig::from_env(max_lanes)))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.running.is_empty()
     }
@@ -361,10 +502,11 @@ impl Lanes {
         self.find_dropped(q4);
     }
 
-    fn round(&mut self, q4: &mut Qwen4Gpu, gpu: &vk::Gpu, sc: Option<&sidecar::Sidecar>) {
+    /// Run one decode round across active lanes. Returns `true` if a GPU round executed.
+    fn round_inner(&mut self, q4: &mut Qwen4Gpu, gpu: &vk::Gpu, sc: Option<&sidecar::Sidecar>) -> bool {
         self.end_deserted(q4, gpu);
         if self.running.is_empty() {
-            return;
+            return false;
         }
         self.lone_rounds = if self.running.len() == 1 { self.lone_rounds + 1 } else { 0 };
         let running = &mut self.running;
@@ -392,6 +534,18 @@ impl Lanes {
                     self.go_on(r, true);
                 }
             }
+        }
+        true
+    }
+
+    fn round(&mut self, q4: &mut Qwen4Gpu, gpu: &vk::Gpu, sc: Option<&sidecar::Sidecar>) {
+        let t_dec = Instant::now();
+        let ran = self.round_inner(q4, gpu, sc);
+        if let Some(il) = &mut self.interleave {
+            if ran {
+                il.record_decode(t_dec.elapsed().as_secs_f64() * 1e3);
+            }
+            il.clear_debt_if_no_decoders(!self.running.is_empty());
         }
     }
 
@@ -445,10 +599,24 @@ impl Lanes {
         }
         let already_short_yielded = item.short_yielded;
         let mut yielded: Option<AdmitYield> = None;
-        // Lanes and the newcomer's prompt take turns of the same length.
+        let mut yield_rem: usize = item.ids.len();
+        let mut yield_running: usize = self.running.len();
+        // Size the initial chunk cap from shared Splash-style `interleave.rs` (uncontended: full
+        // `max_chunk` up to `SHARED_CHUNK`; contended: adaptive targeting `decode_gap_ms` with
+        // `512`-row floor, clamped to any smaller explicit override such as test caps).
+        let saved_chunk_override = q4.prefill_chunk_override();
+        let max_chunk = q4.prefill_chunk_cap().min(SHARED_CHUNK);
+        let contended0 = !self.running.is_empty();
+        let mut interleave = self.interleave_mut(max_lanes).clone();
+        interleave.clear_debt_if_no_decoders(contended0);
+        let init_chunk = interleave.prefill_chunk_rows(max_chunk, contended0);
+        q4.set_prefill_chunk_cap(Some(init_chunk));
+        let mut prev_pos: Option<usize> = None;
+        let mut first_done_at: Option<Instant> = None;
         let mut chunk = Instant::now();
         let mut on_first = |q4: &Qwen4Gpu, t: u32, cached: usize| -> bool {
             first_emitted = true;
+            first_done_at = Some(Instant::now());
             seg.cached = cached;
             if item.slice.is_none() {
                 // Before the first token: streams report it at their start.
@@ -473,10 +641,30 @@ impl Lanes {
             sc,
             &req,
             &mut |q4| {
-                let (took, t) = (chunk.elapsed(), Instant::now());
-                while !self.running.is_empty() && t.elapsed() < took {
-                    self.round(q4, gpu, sc);
-                }
+                let prefill_ms = chunk.elapsed().as_secs_f64() * 1e3;
+                let cur_pos = q4.live_prompt_len();
+                let chunk_start = prev_pos.unwrap_or_else(|| q4.live_restored_len());
+                let chunk_rows = cur_pos.saturating_sub(chunk_start);
+                prev_pos = Some(cur_pos);
+                let decision = self.decision;
+                let next_chunk = interleave_after_prefill_chunk(
+                    &mut interleave,
+                    chunk_rows,
+                    prefill_ms,
+                    !self.running.is_empty(),
+                    max_chunk,
+                    || {
+                        let (since, last_took) =
+                            decision.map_or((Duration::MAX, Duration::ZERO), |(t, took)| (t.elapsed(), took));
+                        if left(&item) || decision_is_due(crate::ASIDE.waiting(), since, last_took) {
+                            return None;
+                        }
+                        let t_dec = Instant::now();
+                        let ran = self.round_inner(q4, gpu, sc);
+                        ran.then(|| (t_dec.elapsed().as_secs_f64() * 1e3, !self.running.is_empty()))
+                    },
+                );
+                q4.set_prefill_chunk_cap(Some(next_chunk));
                 chunk = Instant::now();
                 if left(&item) {
                     return Ok(false);
@@ -485,32 +673,25 @@ impl Lanes {
                 let aside_due = decision_is_due(crate::ASIDE.waiting(), since, last_took);
                 let need_single = !self.mem_alone.is_empty()
                     || self.back.iter().any(|r| kind(r, max_len) == Kind::LastRows);
-                let short_waiter = !already_short_yielded && {
+                let admitting_rem = item.ids.len().saturating_sub(cur_pos);
+                let short_waiter = {
                     let q = queue.lock().unwrap();
-                    let mut found = false;
-                    for r in q.iter() {
-                        if left(r) {
-                            continue;
-                        }
-                        // Never admit a request past a `Kind::Alone` waiter.
-                        if kind(r, max_len) != Kind::Lane {
-                            break;
-                        }
-                        // An interactive prefill does not give way to a batch request; the queue would only
-                        // put the interactive one first again.
-                        if (item.batch || !r.batch)
-                            && r.ids.len() < item.ids.len()
-                            && (self.running.len() + 1 < max_lanes || r.ids.len().saturating_mul(2) <= item.ids.len())
-                        {
-                            found = true;
-                            break;
-                        }
-                    }
-                    found
+                    has_short_waiter(
+                        &q,
+                        item.batch,
+                        admitting_rem,
+                        self.running.len(),
+                        max_lanes,
+                        max_len,
+                        already_short_yielded,
+                        |ids| q4.reusable_prefix_len(ids),
+                    )
                 };
                 if aside_due || need_single || short_waiter {
                     // Persist chunks prefilled so far so the next admit resumes with zero wasted work.
                     let _ = q4.save_prefix_ckpt(gpu, false);
+                    yield_rem = item.ids.len().saturating_sub(q4.reusable_prefix_len(&item.ids));
+                    yield_running = self.running.len();
                     yielded = Some(if aside_due || need_single {
                         AdmitYield::AsideOrSingle
                     } else {
@@ -523,6 +704,33 @@ impl Lanes {
             &mut on_first,
         );
         drop(on_first);
+        q4.set_prefill_chunk_cap(saved_chunk_override);
+        if let Ok(a) = &admitted {
+            if !matches!(a.outcome, Admission::Alone(Why::AllLanesTaken)) {
+                let contended = !self.running.is_empty();
+                // Use `a.cached_tokens` (not `q4.live_restored_len()`) when `between` never ran:
+                // `finish_first_token_ckpt` / `save_prefix_ckpt_exact_inner` overwrites
+                // `live_restored_len = tok_hist.len()` before `lane_admit_with_first` returns.
+                let final_start = prev_pos.unwrap_or(a.cached_tokens);
+                let final_rows = item.ids.len().saturating_sub(final_start);
+                if let Some(t_first) = first_done_at {
+                    let prefill_ms = t_first.saturating_duration_since(chunk).as_secs_f64() * 1e3;
+                    let post_ms = t_first.elapsed().as_secs_f64() * 1e3;
+                    if final_rows > 0 {
+                        let ema_rows = if final_rows >= MIN_EMA_FINAL_ROWS { final_rows } else { 0 };
+                        interleave.record_prefill(ema_rows, prefill_ms, contended);
+                    }
+                    if post_ms > 0.0 {
+                        interleave.record_prefill(0, post_ms, contended);
+                    }
+                } else if final_rows > 0 {
+                    let final_ms = chunk.elapsed().as_secs_f64() * 1e3;
+                    interleave.record_prefill(0, final_ms, contended);
+                }
+            }
+        }
+        interleave.clear_debt_if_no_decoders(!self.running.is_empty());
+        self.interleave = Some(interleave);
         q4.set_cancel_flag(None);
         self.lone_rounds = 0;
         match admitted {
@@ -567,22 +775,15 @@ impl Lanes {
                     AdmitYield::ShortChat => {
                         item.short_yielded = true;
                         let mut q = queue.lock().unwrap();
-                        let mut pos = 0usize;
-                        while pos < q.len() {
-                            let r = &q[pos];
-                            if left(r) {
-                                pos += 1;
-                                continue;
-                            }
-                            if kind(r, max_len) != Kind::Lane
-                                || !(item.batch || !r.batch)
-                                || r.ids.len() >= item.ids.len()
-                            {
-                                break;
-                            }
-                            pos += 1;
-                        }
-                        q.insert(pos, item);
+                        reinsert_short_yield(
+                            &mut q,
+                            item,
+                            yield_rem,
+                            yield_running,
+                            max_lanes,
+                            max_len,
+                            |ids| q4.reusable_prefix_len(ids),
+                        );
                     }
                 }
             }
@@ -836,8 +1037,17 @@ pub(crate) fn run<'a>(
                     (Move::Round, None, Vec::new(), Vec::new())
                 }
             } else {
+                if let Some(il) = &mut set.interleave {
+                    il.clear_debt_if_no_decoders(!set.running.is_empty());
+                }
                 let lone = (set.lone_rounds, set.running.first().map_or(0, |r| r.item.max_new - r.seg.toks.len()));
-                let next = next_move(set.running.len(), eng.lanes(), first, at(1), lone);
+                let mut next = next_move(set.running.len(), eng.lanes(), first, at(1), lone);
+                if next == Move::Admit
+                    && !set.running.is_empty()
+                    && set.interleave.as_ref().is_some_and(|il| il.decode_debt_ms() > 0.0)
+                {
+                    next = Move::Round;
+                }
                 let (item, batch, prefetch_next) = if next == Move::Admit {
                     let free_lanes = eng.lanes().saturating_sub(set.running.len());
                     if let Some(batch) = collect_batch_admits(&mut q, ctx, free_lanes, sjf, |ids| eng.reusable_prefix_len(ids)) {

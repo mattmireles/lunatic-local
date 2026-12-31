@@ -6640,3 +6640,916 @@ fn glimmer_metal_kv_snapshot_round_trip() -> Result<()> {
     let _ = std::fs::remove_dir_all(&tmp);
     Ok(())
 }
+
+// ── Multi-slot full-context bank_cache, incremental ragged prefill & 128K batch_ctx (EGoHkn) ──
+
+/// 52-layer, `h = ff = 256`, `heads = 32, kv = 2` (GQA=16 for Apple10 NAX multi-slot), `vocab = 64`.
+fn toy_glimmer_multislot(path: &std::path::Path) -> Result<()> {
+    const L: usize = 52;
+    const H: usize = 256;
+    const FF: usize = 256;
+    const HEADS: usize = 32;
+    const KV: usize = 2;
+    const VOCAB: usize = 64;
+    let mut b = ToyGguf::new();
+    b.add_str("general.architecture", "muse-glimmer");
+    b.add_u32("muse-glimmer.embedding_length", H as u32);
+    b.add_u32("muse-glimmer.feed_forward_length", FF as u32);
+    b.add_u32("muse-glimmer.attention.head_count", HEADS as u32);
+    b.add_u32("muse-glimmer.attention.head_count_kv", KV as u32);
+    b.add_u32("muse-glimmer.attention.sliding_window", WINDOW);
+    b.add_u32("muse-glimmer.block_count", L as u32);
+    b.add_u32("muse-glimmer.vocab_size", VOCAB as u32);
+    b.add_u32("muse-glimmer.context_length", 8192);
+    b.add_u32("muse-glimmer.attention.key_length", 128);
+    b.add_u32("muse-glimmer.attention.value_length", 128);
+    b.add_u32("muse-glimmer.rope.dimension_count", 128);
+    let pattern: Vec<bool> = (0..L).map(|i| i % 4 != 3).collect();
+    b.add_bool_arr("muse-glimmer.attention.sliding_window_pattern", &pattern);
+    b.add_f32("muse-glimmer.attention.layer_norm_rms_epsilon", 1e-5);
+    b.add_f32("muse-glimmer.rope.freq_base_swa", 10_000.0);
+    b.add_f32("muse-glimmer.logit_scale", 1.0);
+    b.add_f32("muse-glimmer.final_logit_softcapping", 0.0);
+    let qd = (HEADS * 128) as u64;
+    let kd = (KV * 128) as u64;
+    let ones = |n: usize| vec![1.0f32; n];
+    let mut seed = 101u64;
+    let mut mat = |b: &mut ToyGguf, name: &str, k: u64, rows: u64| {
+        seed += 1;
+        b.add(name, &[k, rows], 1, &lcg_vals(seed, (k * rows) as usize, 0.02));
+    };
+    mat(&mut b, "token_embd.weight", H as u64, VOCAB as u64);
+    mat(&mut b, "output.weight", H as u64, VOCAB as u64);
+    b.add("output_norm.weight", &[H as u64], 0, &ones(H));
+    for i in 0..L {
+        let n = |k: &str| format!("blk.{i}.{k}.weight");
+        b.add(&n("attn_norm"), &[H as u64], 0, &ones(H));
+        mat(&mut b, &n("attn_q"), H as u64, qd);
+        mat(&mut b, &n("attn_k"), H as u64, kd);
+        mat(&mut b, &n("attn_v"), H as u64, kd);
+        mat(&mut b, &n("attn_gate"), H as u64, qd);
+        b.add(&n("attn_q_norm"), &[128], 0, &ones(128));
+        b.add(&n("attn_k_norm"), &[128], 0, &ones(128));
+        mat(&mut b, &n("attn_output"), qd, H as u64);
+        b.add(&n("post_attention_norm"), &[H as u64], 0, &ones(H));
+        b.add(&n("ffn_norm"), &[H as u64], 0, &ones(H));
+        mat(&mut b, &n("ffn_gate"), H as u64, FF as u64);
+        mat(&mut b, &n("ffn_up"), H as u64, FF as u64);
+        mat(&mut b, &n("ffn_down"), FF as u64, H as u64);
+        b.add(&n("post_ffw_norm"), &[H as u64], 0, &ones(H));
+    }
+    b.write(path)
+}
+
+#[test]
+fn choose_batch_ctx_reserves_bank_headroom_and_scales_to_128k() -> Result<()> {
+    let model_bytes = 15_500u64 << 20;
+    let draft_bytes = 1_000u64 << 20;
+    let ctx = 262_144u32;
+    let chunk = 1024u32;
+
+    // 48 GiB M5 Pro (~36 GiB Metal working set) with --kv-q8 --slots 4 reaches 128K (131,072).
+    let ctx_48g_q8 = batch::choose_batch_ctx_for_budget(
+        36u64 << 30,
+        model_bytes,
+        ctx,
+        chunk,
+        draft_bytes,
+        true,
+        true,
+        true,
+        4,
+    )?;
+    assert_eq!(ctx_48g_q8, 131_072, "48 GiB --kv-q8 --slots 4 should lift batch_ctx to 128K");
+
+    // Tighter budget (32 GiB Mac, ~24 GiB working set) with --kv-q8 --slots 4 must reserve
+    // bank_cache headroom and stay well below 64K (without bank reservation it would hit 64K+).
+    let ctx_32g_q8 = batch::choose_batch_ctx_for_budget(
+        24u64 << 30,
+        model_bytes,
+        ctx,
+        chunk,
+        draft_bytes,
+        true,
+        true,
+        true,
+        4,
+    )?;
+    assert!(
+        ctx_32g_q8 <= 65_536 && ctx_32g_q8 < 65_536,
+        "tighter 24 GiB working set must reserve bank_cache headroom and stay < 64K, got {ctx_32g_q8}"
+    );
+    assert!(ctx_32g_q8.is_multiple_of(256));
+
+    // FP16 KV stays <= 64K even on 48 GiB --slots 4 to avoid residency pressure.
+    let ctx_48g_f16 = batch::choose_batch_ctx_for_budget(
+        36u64 << 30,
+        model_bytes,
+        ctx,
+        chunk,
+        draft_bytes,
+        false,
+        true,
+        true,
+        4,
+    )?;
+    assert!(
+        ctx_48g_f16 <= 65_536,
+        "FP16 KV must stay <= 64K, got {ctx_48g_f16}"
+    );
+
+    // Single slot always keeps full ctx.
+    let ctx_c1 = batch::choose_batch_ctx_for_budget(
+        24u64 << 30,
+        model_bytes,
+        ctx,
+        chunk,
+        draft_bytes,
+        true,
+        true,
+        true,
+        1,
+    )?;
+    assert_eq!(ctx_c1, ctx);
+
+    // Unusable working set returns Err.
+    assert!(
+        batch::choose_batch_ctx_for_budget(
+            8u64 << 30,
+            model_bytes,
+            ctx,
+            chunk,
+            draft_bytes,
+            true,
+            true,
+            true,
+            4,
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn should_skip_draft_for_wave_predicate() {
+    let swa_ring = 3072usize;
+    assert!(!batch::should_skip_draft_for_wave(&[], swa_ring));
+    assert!(batch::should_skip_draft_for_wave(&[3072], swa_ring));
+    assert!(batch::should_skip_draft_for_wave(&[4096, 3072], swa_ring));
+    assert!(!batch::should_skip_draft_for_wave(&[4096, 3071], swa_ring));
+    assert!(!batch::should_skip_draft_for_wave(&[0], swa_ring));
+}
+
+#[test]
+fn multislot_full_context_bank_and_prompt_anchor_gpu_parity() -> Result<()> {
+    let Some(gpu) = hardware_gpu(Gpu::new())? else {
+        return Ok(());
+    };
+    if !attn_nax::attn_nax_enabled(&gpu) {
+        eprintln!("Skipping Glimmer multi-slot bank parity test: requires Apple10+ NAX");
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("toy-glimmer-ms.gguf");
+    toy_glimmer_multislot(&path)?;
+    let g = Gguf::open(&path)?;
+
+    // Verify BOTH paged FP16 KV (`kv_q8 = false`) and paged INT8 KV (`kv_q8 = true`) with
+    // non-32-aligned prefix hits (`h % 32 != 0`).
+    for kv_q8 in [false, true] {
+        let mut model = Glimmer::build_with_slots_kv(&g, &gpu, 4608, None, 3, Some(256), kv_q8)?;
+        assert!(model.kv_paged, "expected paged KV for kv_q8={kv_q8}");
+        model.bank_cache.max_banks = 4;
+        let swa_ring = model.swa_ring_len();
+        assert_eq!(swa_ring, (WINDOW + 256) as usize);
+
+        // Non-32-aligned prompt strictly > swa_ring (2304 + 137 = 2441, 2441 % 32 == 9).
+        let prompt_len = swa_ring + 137;
+        assert_ne!(prompt_len % 32, 0);
+        let prompt: Vec<u32> = (0..prompt_len).map(|i| ((i * 17 + 5) % 60) as u32).collect();
+
+        // 1. Prefill on slot 1 -> automatically saves bank + prompt_anchor at prompt_len.
+        let mut reqs = [(1usize, prompt.as_slice(), None)];
+        let (first, hits) = model.prefill_ragged_slots(&gpu, &mut reqs)?;
+        assert_eq!(hits, vec![0]);
+        assert_eq!(model.bank_cache.banks.len(), 1);
+        assert!(
+            model.bank_cache.banks[0].prompt_anchor.is_some(),
+            "prefill > swa_ring must capture prompt_anchor (kv_q8={kv_q8})"
+        );
+
+        // 2. Extend slot 1 by 400 tokens so tip oldest > prompt_len - (WINDOW - 1), evicting prompt_len from tip SWA!
+        let mut cur = first[0];
+        let mut pos = prompt_len;
+        let mut slot1_toks = prompt.clone();
+        for _ in 0..400 {
+            let mut samp = [None];
+            let next = model.step_batched_slots(&gpu, &[1], &[cur], &[pos], &mut samp)?;
+            slot1_toks.push(cur);
+            pos += 1;
+            cur = next[0];
+        }
+        let slot1_oldest = slot1_toks.len().saturating_sub(swa_ring);
+        assert!(
+            slot1_oldest > prompt_len - (WINDOW as usize - 1),
+            "tip oldest {slot1_oldest} must evict prompt_len {prompt_len} window"
+        );
+        model.sync_slot_to_bank(&gpu, 1, &slot1_toks, slot1_oldest, false)?;
+        assert_eq!(model.bank_cache.banks.len(), 1, "slot 1 completion sync must update bank 0 in place");
+        assert!(
+            model.bank_cache.banks[0].prompt_anchor.as_ref().is_some_and(|a| a.pos == prompt_len),
+            "completion sync must preserve prompt_anchor at prompt_len"
+        );
+
+        // Helper: decode 4 greedy tokens from a slot after prefill.
+        let decode4 = |m: &mut Glimmer, slot: usize, start_pos: usize, first_tok: u32| -> Result<Vec<u32>> {
+            let mut out = vec![first_tok];
+            let mut p = start_pos;
+            let mut c = first_tok;
+            for _ in 1..4 {
+                let mut samp = [None];
+                let next = m.step_batched_slots(&gpu, &[slot], &[c], &[p], &mut samp)?;
+                p += 1;
+                c = next[0];
+                out.push(c);
+            }
+            Ok(out)
+        };
+
+        // 3a. Tip restore into a DIFFERENT slot (slot 2): slot1_toks + 3 new tokens!
+        let mut tip_followup = slot1_toks.clone();
+        tip_followup.extend_from_slice(&[51, 52, 53]);
+        let mut tip_req = [(2usize, tip_followup.as_slice(), None)];
+        let (tip_first, tip_hits) = model.prefill_ragged_slots(&gpu, &mut tip_req)?;
+        assert_eq!(tip_hits, vec![slot1_toks.len()], "tip restore must hit full slot1_toks len");
+        let tip_warm = decode4(&mut model, 2, tip_followup.len(), tip_first[0])?;
+
+        // 3b. prompt_anchor restore into a DIFFERENT slot (slot 2) after tip SWA drifted past prompt_len!
+        let mut anc_followup = prompt.clone();
+        anc_followup.extend_from_slice(&[54, 55, 56]);
+        let mut anc_req = [(2usize, anc_followup.as_slice(), None)];
+        let (anc_first, anc_hits) = model.prefill_ragged_slots(&gpu, &mut anc_req)?;
+        assert_eq!(anc_hits, vec![prompt_len], "followup after SWA drift must hit prompt_anchor");
+        let anc_warm = decode4(&mut model, 2, anc_followup.len(), anc_first[0])?;
+
+        // 3c. Branching non-32-aligned hit 19 tokens before prompt_anchor on slot 0!
+        let branch_len = prompt_len - 19;
+        assert_ne!(branch_len % 32, 0);
+        let mut br_followup = prompt[..branch_len].to_vec();
+        br_followup.extend_from_slice(&[57, 58, 59]);
+        let mut br_req = [(0usize, br_followup.as_slice(), None)];
+        let (br_first, br_hits) = model.prefill_ragged_slots(&gpu, &mut br_req)?;
+        assert_eq!(br_hits, vec![branch_len], "branching prompt must hit prompt_anchor at non-32-aligned len");
+        let br_warm = decode4(&mut model, 0, br_followup.len(), br_first[0])?;
+
+        // 4. Cold references (after reset() clears all banks).
+        let cold_decode4 = |m: &mut Glimmer, ids: &[u32]| -> Result<Vec<u32>> {
+            m.reset();
+            let mut r = [(0usize, ids, None)];
+            let (f, h) = m.prefill_ragged_slots(&gpu, &mut r)?;
+            assert_eq!(h, vec![0]);
+            decode4(m, 0, ids.len(), f[0])
+        };
+        let tip_cold = cold_decode4(&mut model, &tip_followup)?;
+        let anc_cold = cold_decode4(&mut model, &anc_followup)?;
+        let br_cold = cold_decode4(&mut model, &br_followup)?;
+
+        assert_eq!(tip_warm, tip_cold, "batched tip restore diverged from cold (kv_q8={kv_q8})");
+        assert_eq!(anc_warm, anc_cold, "batched prompt_anchor restore diverged from cold (kv_q8={kv_q8})");
+        assert_eq!(br_warm, br_cold, "batched branching prompt_anchor restore diverged from cold (kv_q8={kv_q8})");
+    }
+    Ok(())
+}
+
+#[test]
+fn c1_slot0_and_multislot_share_bank_cache_both_directions_gpu_parity() -> Result<()> {
+    let Some(gpu) = hardware_gpu(Gpu::new())? else {
+        return Ok(());
+    };
+    if !attn_nax::attn_nax_enabled(&gpu) {
+        eprintln!("Skipping Glimmer c=1 <-> multi-slot bank sharing test: requires Apple10+ NAX");
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("toy-glimmer-share.gguf");
+    toy_glimmer_multislot(&path)?;
+    let g = Gguf::open(&path)?;
+    let mut model = Glimmer::build_with_slots(&g, &gpu, 4608, None, 3, Some(256))?;
+    model.bank_cache.max_banks = 4;
+    let swa_ring = model.swa_ring_len();
+    let prompt_len = swa_ring + 99; // non-32-aligned > swa_ring
+
+    // Direction 1: c=1 slot 0 generates -> multi-slot slot 2 restores tip & slot 1 restores prompt_anchor.
+    let prompt_a: Vec<u32> = (0..prompt_len).map(|i| ((i * 7 + 1) % 60) as u32).collect();
+    let mut c1_gen = Vec::new();
+    model.generate(&gpu, &prompt_a, 8, None, &mut |t| {
+        c1_gen.push(t);
+        true
+    })?;
+    assert_eq!(c1_gen.len(), 8);
+
+    // c=1 synced prompt_a + c1_gen[..7] into bank[0] (and prompt_anchor at prompt_len).
+    let mut ms_tip = prompt_a.clone();
+    ms_tip.extend_from_slice(&c1_gen[..7]);
+    ms_tip.extend_from_slice(&[41, 42]);
+    let mut req_tip = [(2usize, ms_tip.as_slice(), None)];
+    let (tok_tip, hit_tip) = model.prefill_ragged_slots(&gpu, &mut req_tip)?;
+    assert_eq!(hit_tip, vec![prompt_len + 7], "multi-slot slot 2 must hit c=1 bank tip");
+
+    let mut ms_anc = prompt_a.clone();
+    ms_anc.extend_from_slice(&[43, 44]);
+    let mut req_anc = [(1usize, ms_anc.as_slice(), None)];
+    let (tok_anc, hit_anc) = model.prefill_ragged_slots(&gpu, &mut req_anc)?;
+    assert_eq!(hit_anc, vec![prompt_len], "multi-slot slot 1 must hit c=1 prompt_anchor");
+
+    // Cold c=1 logits parity check for Direction 1.
+    model.reset();
+    let (cold_tip_logits, _) = model.eval_logits(&gpu, &ms_tip)?;
+    model.reset();
+    let (cold_anc_logits, _) = model.eval_logits(&gpu, &ms_anc)?;
+    assert_eq!(tok_tip[0], sample::argmax(&cold_tip_logits), "c=1 -> multi-slot tip parity mismatch");
+    assert_eq!(tok_anc[0], sample::argmax(&cold_anc_logits), "c=1 -> multi-slot anchor parity mismatch");
+
+    // Direction 2: multi-slot slot 1 prefills & decodes -> c=1 slot 0 restores both tip and prompt_anchor.
+    model.reset();
+    let prompt_b: Vec<u32> = (0..prompt_len).map(|i| ((i * 11 + 2) % 60) as u32).collect();
+    let mut req_b = [(1usize, prompt_b.as_slice(), None)];
+    let (fb, hb) = model.prefill_ragged_slots(&gpu, &mut req_b)?;
+    assert_eq!(hb, vec![0]);
+    let mut s1_toks = prompt_b.clone();
+    let mut cur = fb[0];
+    let mut pos = prompt_len;
+    for _ in 0..6 {
+        let mut samp = [None];
+        let next = model.step_batched_slots(&gpu, &[1], &[cur], &[pos], &mut samp)?;
+        s1_toks.push(cur);
+        pos += 1;
+        cur = next[0];
+    }
+    let s1_oldest = s1_toks.len().saturating_sub(swa_ring);
+    model.sync_slot_to_bank(&gpu, 1, &s1_toks, s1_oldest, false)?;
+
+    let mut c1_tip = s1_toks.clone();
+    c1_tip.extend_from_slice(&[45, 46]);
+    let (warm_c1_tip, c1_tip_hit) = model.eval_logits(&gpu, &c1_tip)?;
+    assert_eq!(c1_tip_hit, s1_toks.len(), "c=1 slot 0 must hit multi-slot bank tip");
+
+    let mut c1_anc = prompt_b.clone();
+    c1_anc.extend_from_slice(&[47, 48]);
+    let (warm_c1_anc, c1_anc_hit) = model.eval_logits(&gpu, &c1_anc)?;
+    assert_eq!(c1_anc_hit, prompt_len, "c=1 slot 0 must hit multi-slot prompt_anchor");
+
+    model.reset();
+    let (cold_c1_tip, _) = model.eval_logits(&gpu, &c1_tip)?;
+    model.reset();
+    let (cold_c1_anc, _) = model.eval_logits(&gpu, &c1_anc)?;
+    let tip_diff = warm_c1_tip.iter().zip(&cold_c1_tip).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    let anc_diff = warm_c1_anc.iter().zip(&cold_c1_anc).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(tip_diff < 1e-3, "multi-slot -> c=1 tip logits diverged: {tip_diff}");
+    assert!(anc_diff < 1e-3, "multi-slot -> c=1 anchor logits diverged: {anc_diff}");
+    Ok(())
+}
+
+#[test]
+fn multislot_bank_affinity_updates_in_place_without_sibling_eviction() -> Result<()> {
+    let Some(gpu) = hardware_gpu(Gpu::new())? else {
+        return Ok(());
+    };
+    if !attn_nax::attn_nax_enabled(&gpu) {
+        eprintln!("Skipping Glimmer bank affinity test: requires Apple10+ NAX");
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("toy-glimmer-aff.gguf");
+    toy_glimmer_multislot(&path)?;
+    let g = Gguf::open(&path)?;
+    let mut model = Glimmer::build_with_slots(&g, &gpu, 4608, None, 3, Some(256))?;
+    // Exact boundary: slots == max_banks == 3!
+    model.bank_cache.max_banks = 3;
+    let swa_ring = model.swa_ring_len();
+    let base_len = swa_ring + 64;
+
+    let conv_a1: Vec<u32> = (0..base_len).map(|i| (1 + (i % 19)) as u32).collect();
+    let conv_b1: Vec<u32> = (0..base_len).map(|i| (20 + (i % 19)) as u32).collect();
+    let conv_c1: Vec<u32> = (0..base_len).map(|i| (40 + (i % 19)) as u32).collect();
+
+    // Turn 1: A->slot 0, B->slot 1, C->slot 2.
+    let mut r1 = [
+        (0usize, conv_a1.as_slice(), None),
+        (1, conv_b1.as_slice(), None),
+        (2, conv_c1.as_slice(), None),
+    ];
+    let (f1, h1) = model.prefill_ragged_slots(&gpu, &mut r1)?;
+    assert_eq!(h1, vec![0, 0, 0]);
+    assert_eq!(model.bank_cache.banks.len(), 3);
+
+    // Decode 2 tokens on each and sync completion (so banks have tip > prompt_anchor).
+    let mut pos = [base_len; 3];
+    let mut cur = f1;
+    let mut toks = [conv_a1.clone(), conv_b1.clone(), conv_c1.clone()];
+    for _ in 0..2 {
+        let mut s = [None, None, None];
+        let next = model.step_batched_slots(&gpu, &[0, 1, 2], &cur, &pos, &mut s)?;
+        for i in 0..3 {
+            toks[i].push(cur[i]);
+            pos[i] += 1;
+            cur[i] = next[i];
+        }
+    }
+    for i in 0..3 {
+        let oldest = toks[i].len().saturating_sub(swa_ring);
+        model.sync_slot_to_bank(&gpu, i, &toks[i], oldest, false)?;
+        model.reset_seq_slot(i)?;
+    }
+    assert_eq!(model.bank_cache.banks.len(), 3);
+
+    // Turn 2 (shuffled slots!):
+    // - A (append-only) -> slot 2
+    // - B (thinking-stripped at prompt_anchor!) -> slot 0
+    // - C (append-only) -> slot 1
+    let mut conv_a2 = toks[0].clone();
+    conv_a2.extend_from_slice(&[5, 6, 7]);
+    let mut conv_b2 = conv_b1.clone();
+    conv_b2.extend_from_slice(&[25, 26, 27]);
+    let mut conv_c2 = toks[2].clone();
+    conv_c2.extend_from_slice(&[45, 46, 47]);
+
+    let mut r2 = [
+        (2usize, conv_a2.as_slice(), None),
+        (0, conv_b2.as_slice(), None),
+        (1, conv_c2.as_slice(), None),
+    ];
+    let (_, h2) = model.prefill_ragged_slots(&gpu, &mut r2)?;
+    assert_eq!(h2[0], toks[0].len(), "A Turn 2 should hit A tip");
+    assert_eq!(h2[1], conv_b1.len(), "B Turn 2 (thinking-stripped) should hit B prompt_anchor");
+    assert_eq!(h2[2], toks[2].len(), "C Turn 2 should hit C tip");
+    assert_eq!(model.bank_cache.banks.len(), 3, "in-place affinity updates must not allocate extra banks");
+    for i in 0..3 {
+        model.reset_seq_slot(i)?;
+    }
+
+    // Turn 3: verify ALL 3 sibling conversations are STILL cached (none evicted!).
+    let mut conv_a3 = conv_a2.clone();
+    conv_a3.push(8);
+    let mut conv_b3 = conv_b2.clone();
+    conv_b3.push(28);
+    let mut conv_c3 = conv_c2.clone();
+    conv_c3.push(48);
+    let mut r3 = [
+        (1usize, conv_a3.as_slice(), None),
+        (2, conv_b3.as_slice(), None),
+        (0, conv_c3.as_slice(), None),
+    ];
+    let (_, h3) = model.prefill_ragged_slots(&gpu, &mut r3)?;
+    assert_eq!(h3, vec![conv_a2.len(), conv_b2.len(), conv_c2.len()], "no sibling bank may be evicted");
+    Ok(())
+}
+
+#[test]
+fn incremental_ragged_prefill_interleaved_with_decode_gpu_parity() -> Result<()> {
+    let Some(gpu) = hardware_gpu(Gpu::new())? else {
+        return Ok(());
+    };
+    if !attn_nax::attn_nax_enabled(&gpu) {
+        eprintln!("Skipping Glimmer incremental prefill test: requires Apple10+ NAX");
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("toy-glimmer-inc.gguf");
+    toy_glimmer_multislot(&path)?;
+    let g = Gguf::open(&path)?;
+    let mut model = Glimmer::build_with_slots(&g, &gpu, 4608, None, 3, Some(256))?;
+    let swa_ring = model.swa_ring_len();
+
+    let short_p: Vec<u32> = (0..48).map(|i| ((i * 5 + 3) % 60) as u32).collect();
+    // Long prompt > swa_ring + 300 so early waves have remaining_after >= swa_ring (draft skip!).
+    let long_p: Vec<u32> = (0..(swa_ring + 320)).map(|i| ((i * 9 + 7) % 60) as u32).collect();
+
+    // 1. Uninterrupted reference: prefill both cold, then decode 8 tokens on short_p and 4 on long_p.
+    let mut ref_reqs = [(0usize, short_p.as_slice(), None), (1, long_p.as_slice(), None)];
+    let (ref_first, _) = model.prefill_ragged_slots(&gpu, &mut ref_reqs)?;
+    let mut ref_short = vec![ref_first[0]];
+    let mut ref_long = vec![ref_first[1]];
+    let mut rpos = [short_p.len(), long_p.len()];
+    let mut rcur = ref_first;
+    for step in 0..8 {
+        if step < 4 {
+            let mut s = [None, None];
+            let next = model.step_batched_slots(&gpu, &[0, 1], &rcur, &rpos, &mut s)?;
+            for i in 0..2 {
+                rpos[i] += 1;
+                rcur[i] = next[i];
+            }
+            ref_short.push(next[0]);
+            ref_long.push(next[1]);
+        } else {
+            let mut s = [None];
+            let next = model.step_batched_slots(&gpu, &[0], &[rcur[0]], &[rpos[0]], &mut s)?;
+            rpos[0] += 1;
+            rcur[0] = next[0];
+            ref_short.push(next[0]);
+        }
+    }
+
+    // 2. Interleaved run: slot 0 decodes while slot 1 incrementally prefills long_p in 128-row waves!
+    model.reset();
+    let mut s0_pf = model.begin_prefill_slot(&gpu, 0, &short_p)?;
+    let w0 = {
+        let mut pend = [(&mut s0_pf, short_p.as_slice(), None)];
+        model.advance_prefill_wave(&gpu, &mut pend, 256)?
+    };
+    assert_eq!(w0.finished.len(), 1);
+    assert!(!w0.draft_skipped, "finishing wave must not skip draft");
+    let mut got_short = vec![w0.finished[0].1];
+    let mut s0_pos = short_p.len();
+    let mut s0_cur = got_short[0];
+
+    let mut s1_pf = model.begin_prefill_slot(&gpu, 1, &long_p)?;
+    let mut saw_skip = false;
+    let mut saw_noskip = false;
+    let mut s1_first: Option<u32> = None;
+    while s1_first.is_none() {
+        let w = {
+            let mut pend = [(&mut s1_pf, long_p.as_slice(), None)];
+            model.advance_prefill_wave(&gpu, &mut pend, 128)?
+        };
+        if w.draft_skipped {
+            saw_skip = true;
+        } else {
+            saw_noskip = true;
+        }
+        if let Some(&(_, tok)) = w.finished.first() {
+            s1_first = Some(tok);
+        }
+        // Interleave a decode step on slot 0 between prefill waves!
+        if got_short.len() < ref_short.len() {
+            let mut s = [None];
+            let next = model.step_batched_slots(&gpu, &[0], &[s0_cur], &[s0_pos], &mut s)?;
+            s0_pos += 1;
+            s0_cur = next[0];
+            got_short.push(s0_cur);
+        }
+    }
+    assert!(saw_skip, "expected early waves with remaining_after >= swa_ring to skip draft");
+    assert!(saw_noskip, "expected tail waves with remaining_after < swa_ring to enable draft");
+    // Finish remaining decode tokens for both slots.
+    while got_short.len() < ref_short.len() {
+        let mut s = [None];
+        let next = model.step_batched_slots(&gpu, &[0], &[s0_cur], &[s0_pos], &mut s)?;
+        s0_pos += 1;
+        s0_cur = next[0];
+        got_short.push(s0_cur);
+    }
+    let mut got_long = vec![s1_first.unwrap()];
+    let mut s1_pos = long_p.len();
+    let mut s1_cur = got_long[0];
+    while got_long.len() < ref_long.len() {
+        let mut s = [None];
+        let next = model.step_batched_slots(&gpu, &[1], &[s1_cur], &[s1_pos], &mut s)?;
+        s1_pos += 1;
+        s1_cur = next[0];
+        got_long.push(s1_cur);
+    }
+
+    assert_eq!(got_short, ref_short, "interleaved slot 0 decode diverged from uninterrupted ref");
+    assert_eq!(got_long, ref_long, "interleaved slot 1 prefill+decode diverged from uninterrupted ref");
+    Ok(())
+}
+
+#[test]
+#[ignore = "set GLIMMER_GGUF and GLIMMER_DRAFT to verify 30B incremental prefill interleaved with batched DFlash-2"]
+fn glimmer_multislot_30b_incremental_prefill_interleaved_with_dflash_parity() -> Result<()> {
+    let model_path = std::env::var("GLIMMER_GGUF")?;
+    let draft_path = std::env::var("GLIMMER_DRAFT")?;
+    let g = Gguf::open(std::path::Path::new(&model_path))?;
+    let (gpu, mut model) = Glimmer::open_opts_slots(
+        &g,
+        8192,
+        Some(std::path::Path::new(&draft_path)),
+        usize::MAX,
+        false,
+        3,
+        None,
+    )?;
+    model.enable_auto_history_banks(&gpu);
+    let swa_ring = model.swa_ring_len();
+    let short_p: Vec<u32> = (0..64).map(|i| (10 + (i % 400)) as u32).collect();
+    let long_p: Vec<u32> = (0..(swa_ring + 600)).map(|i| (20 + (i % 500)) as u32).collect();
+
+    // Uninterrupted reference on slot 0 and slot 1.
+    let mut ref_reqs = [(0usize, short_p.as_slice(), None), (1, long_p.as_slice(), None)];
+    let (rf, _) = model.prefill_ragged_slots(&gpu, &mut ref_reqs)?;
+    let mut ref_s0 = vec![rf[0]];
+    let mut p0 = short_p.len();
+    let mut c0 = rf[0];
+    while ref_s0.len() < 12 {
+        let mut s = [None];
+        let prod = model.step_batched_spec_slots_with_samples(&gpu, &[0], &[c0], &[p0], &mut s)?;
+        for &t in &prod[0] {
+            p0 += 1;
+            ref_s0.push(t);
+        }
+        c0 = *prod[0].last().unwrap();
+    }
+    let mut ref_s1 = vec![rf[1]];
+    let mut p1 = long_p.len();
+    let mut c1 = rf[1];
+    while ref_s1.len() < 8 {
+        let mut s = [None];
+        let prod = model.step_batched_spec_slots_with_samples(&gpu, &[1], &[c1], &[p1], &mut s)?;
+        for &t in &prod[0] {
+            p1 += 1;
+            ref_s1.push(t);
+        }
+        c1 = *prod[0].last().unwrap();
+    }
+
+    // Interleaved run: slot 0 decodes with step_batched_spec_slots_with_samples between slot 1 prefill waves.
+    model.reset();
+    let mut pf0 = model.begin_prefill_slot(&gpu, 0, &short_p)?;
+    let w0 = {
+        let mut pend = [(&mut pf0, short_p.as_slice(), None)];
+        model.advance_prefill_wave(&gpu, &mut pend, 512)?
+    };
+    let mut got_s0 = vec![w0.finished[0].1];
+    let mut pos0 = short_p.len();
+    let mut cur0 = got_s0[0];
+
+    let mut pf1 = model.begin_prefill_slot(&gpu, 1, &long_p)?;
+    let mut skipped_waves = 0usize;
+    let mut encoded_waves = 0usize;
+    let mut first1: Option<u32> = None;
+    while first1.is_none() {
+        let w = {
+            let mut pend = [(&mut pf1, long_p.as_slice(), None)];
+            model.advance_prefill_wave(&gpu, &mut pend, 512)?
+        };
+        if !w.draft_encoded {
+            assert!(w.draft_skipped);
+            skipped_waves += 1;
+        } else {
+            assert!(!w.draft_skipped);
+            encoded_waves += 1;
+        }
+        if let Some(&(_, tok)) = w.finished.first() {
+            first1 = Some(tok);
+        }
+        if got_s0.len() < 12 {
+            let mut s = [None];
+            let prod = model.step_batched_spec_slots_with_samples(&gpu, &[0], &[cur0], &[pos0], &mut s)?;
+            for &t in &prod[0] {
+                pos0 += 1;
+                got_s0.push(t);
+            }
+            cur0 = *prod[0].last().unwrap();
+        }
+    }
+    assert!(skipped_waves >= 1, "expected at least one draft-skipped wave before tail");
+    assert!(encoded_waves >= 1, "expected tail waves to run draft encode");
+    let mut got_s1 = vec![first1.unwrap()];
+    let mut pos1 = long_p.len();
+    let mut cur1 = got_s1[0];
+    while got_s1.len() < 8 {
+        let mut s = [None];
+        let prod = model.step_batched_spec_slots_with_samples(&gpu, &[1], &[cur1], &[pos1], &mut s)?;
+        for &t in &prod[0] {
+            pos1 += 1;
+            got_s1.push(t);
+        }
+        cur1 = *prod[0].last().unwrap();
+    }
+    assert_eq!(&got_s0[..12], &ref_s0[..12]);
+    assert_eq!(&got_s1[..8], &ref_s1[..8]);
+    Ok(())
+}
+
+// ── Independent review probes (Z93cU1) ──
+
+#[test]
+fn review_probe_choose_batch_ctx_monotonic_on_tight_budget() -> Result<()> {
+    let model_bytes = 15_500u64 << 20;
+    let draft_bytes = 1_000u64 << 20;
+    let ctx = 262_144u32;
+    let chunk = 1024u32;
+
+    // Below 24 GiB working set (`reserve_banks = 4`, `fixed + margin ~ 20,903 MiB`,
+    // `bank_swa_fixed ~ 955 MiB`, cliff at ~21,858 MiB):
+    // 22,000 MiB fits bank reservation (small batch_ctx), while 21,800 MiB (200 MiB LESS RAM!)
+    // drops below `bank_swa_fixed` and falls into `(avail / per_extra_tok).min(65_536)`,
+    // jumping batch_ctx UP by >10x and starving bank_cache!
+    let ctx_larger = batch::choose_batch_ctx_for_budget(
+        22_000u64 << 20,
+        model_bytes,
+        ctx,
+        chunk,
+        draft_bytes,
+        true,
+        true,
+        true,
+        4,
+    )?;
+    let ctx_smaller = batch::choose_batch_ctx_for_budget(
+        21_800u64 << 20,
+        model_bytes,
+        ctx,
+        chunk,
+        draft_bytes,
+        true,
+        true,
+        true,
+        4,
+    )?;
+    assert!(
+        ctx_smaller <= ctx_larger,
+        "choose_batch_ctx must be monotonic in working-set budget: smaller budget gave {ctx_smaller} > larger budget {ctx_larger}"
+    );
+    Ok(())
+}
+
+#[test]
+fn review_probe_fallback_eviction_clears_stale_slot_bank_affinity() -> Result<()> {
+    let Some(gpu) = hardware_gpu(Gpu::new())? else {
+        return Ok(());
+    };
+    if !attn_nax::attn_nax_enabled(&gpu) {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("toy-glimmer-evict.gguf");
+    toy_glimmer_multislot(&path)?;
+    let g = Gguf::open(&path)?;
+    let mut model = Glimmer::build_with_slots(&g, &gpu, 4608, None, 3, Some(256))?;
+    // Force slots (3) > max_banks (2) so the 3rd slot triggers fallback eviction of a pinned bank.
+    model.bank_cache.max_banks = 2;
+
+    let conv_a: Vec<u32> = (0..64).map(|i| (1 + (i % 15)) as u32).collect();
+    let conv_b: Vec<u32> = (0..64).map(|i| (20 + (i % 15)) as u32).collect();
+    let conv_c: Vec<u32> = (0..64).map(|i| (40 + (i % 15)) as u32).collect();
+
+    // Slot 0 owns Bank 0 (conv_a), Slot 1 owns Bank 1 (conv_b).
+    let mut r0 = [(0usize, conv_a.as_slice(), None)];
+    let (f0, _) = model.prefill_ragged_slots(&gpu, &mut r0)?;
+    let mut r1 = [(1usize, conv_b.as_slice(), None)];
+    let _ = model.prefill_ragged_slots(&gpu, &mut r1)?;
+    assert_eq!(model.slot_banks[0], Some(0));
+    assert_eq!(model.slot_banks[1], Some(1));
+
+    // Slot 2 prefills conv_c: all 2 banks are pinned, so fallback evicts oldest (Bank 0).
+    let mut r2 = [(2usize, conv_c.as_slice(), None)];
+    let _ = model.prefill_ragged_slots(&gpu, &mut r2)?;
+    assert_eq!(model.slot_banks[2], Some(0), "slot 2 should own evicted bank 0");
+    assert_ne!(
+        model.slot_banks[0],
+        model.slot_banks[2],
+        "evicting bank 0 for slot 2 must clear slot 0's stale affinity to bank 0"
+    );
+
+    // If slot 0 now decodes & syncs, it must NOT overwrite conv_c in bank 0!
+    let mut s = [None];
+    let _ = model.step_batched_slots(&gpu, &[0], &[f0[0]], &[conv_a.len()], &mut s)?;
+    let mut conv_a_ext = conv_a.clone();
+    conv_a_ext.push(f0[0]);
+    model.sync_slot_to_bank(&gpu, 0, &conv_a_ext, 0, false)?;
+    assert_eq!(
+        model.bank_cache.banks[0].tokens, conv_c,
+        "slot 0 syncing after losing bank 0 must not clobber slot 2's bank 0"
+    );
+    Ok(())
+}
+
+#[test]
+fn review_probe_sync_wrapped_bank_overwritten_by_unwrapped_prefix_parity() -> Result<()> {
+    let Some(gpu) = hardware_gpu(Gpu::new())? else {
+        return Ok(());
+    };
+    if !attn_nax::attn_nax_enabled(&gpu) {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("toy-glimmer-wrap-overwrite.gguf");
+    toy_glimmer_multislot(&path)?;
+    let g = Gguf::open(&path)?;
+    let mut model = Glimmer::build_with_slots_kv(&g, &gpu, 4608, None, 3, Some(256), true)?;
+    model.bank_cache.max_banks = 2;
+    let swa_ring = model.swa_ring_len();
+
+    // 1. Populate Bank 0 with a wrapped sequence (> swa_ring) so Bank 0's SWA slots 0..137 hold
+    //    wrapped tokens [swa_ring .. swa_ring + 137), NOT tokens [0..137)!
+    let long_p: Vec<u32> = (0..(swa_ring + 137)).map(|i| ((i * 13 + 3) % 60) as u32).collect();
+    let mut r_long = [(0usize, long_p.as_slice(), None)];
+    let _ = model.prefill_ragged_slots(&gpu, &mut r_long)?;
+    assert_eq!(model.bank_cache.banks.len(), 1);
+    assert!(model.bank_cache.banks[0].oldest > 0);
+
+    // 2. Prefill an unwrapped sequence sharing the first 200 tokens of long_p + 40 new tokens
+    //    (`len = 240 <= swa_ring, oldest = 0`) on slot 1, and sync it into Bank 0 via affinity Some(0).
+    let mut short_p = long_p[..200].to_vec();
+    for i in 0..40u32 {
+        short_p.push((50 + (i % 10)) as u32);
+    }
+    let mut r_short = [(1usize, short_p.as_slice(), None)];
+    let _ = model.prefill_ragged_slots(&gpu, &mut r_short)?;
+    model.sync_kv_region_to_bank(&gpu, 1, &short_p, 0, Some(0), false, false)?;
+    assert_eq!(model.bank_cache.banks[0].tokens, short_p);
+    assert_eq!(model.bank_cache.banks[0].oldest, 0);
+
+    // Remove any second bank so Slot 2 MUST restore from Bank 0!
+    model.bank_cache.banks.truncate(1);
+
+    // 3. Follow-up on Slot 2 restores Bank 0 (`h = 240`, `oldest = 0`).
+    let mut followup = short_p.clone();
+    followup.extend_from_slice(&[58, 59]);
+    let mut r_warm = [(2usize, followup.as_slice(), None)];
+    let (warm_first, warm_hits) = model.prefill_ragged_slots(&gpu, &mut r_warm)?;
+    assert_eq!(warm_hits, vec![short_p.len()]);
+
+    // Compare against cold eval_logits.
+    model.reset();
+    let (cold_logits, _) = model.eval_logits(&gpu, &followup)?;
+    let cold_tok = sample::argmax(&cold_logits);
+    assert_eq!(
+        warm_first[0], cold_tok,
+        "restoring Bank 0 after wrapped->unwrapped sync diverged from cold prefill (stale wrapped SWA rows in 0..137)"
+    );
+    Ok(())
+}
+
+#[test]
+fn review_probe_wrapped_swa_len_le_ring_with_nonzero_oldest_and_draft_invalid_tracking() -> Result<()> {
+    let Some(gpu) = hardware_gpu(Gpu::new())? else {
+        return Ok(());
+    };
+    if !attn_nax::attn_nax_enabled(&gpu) {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("toy-glimmer-oldest-le-ring.gguf");
+    toy_glimmer_multislot(&path)?;
+    let g = Gguf::open(&path)?;
+
+    // 1. Verify len <= swa_ring && oldest > 0 (e.g. after spec tree verify writes past swa_ring)
+    //    restores cleanly into both another batched slot and c=1 slot 0 for both FP16 and Q8 paged KV,
+    //    and rejects hits whose window overlaps overwritten rows [0..oldest).
+    for kv_q8 in [false, true] {
+        let mut model = Glimmer::build_with_slots_kv(&g, &gpu, 4608, None, 3, Some(256), kv_q8)?;
+        model.bank_cache.max_banks = 4;
+        let swa_ring = model.swa_ring_len();
+        let len = swa_ring - 4;
+        let prompt: Vec<u32> = (0..len).map(|i| ((i * 19 + 1) % 60) as u32).collect();
+
+        let mut req = [(1usize, prompt.as_slice(), None)];
+        let _ = model.prefill_ragged_slots(&gpu, &mut req)?;
+        // Simulate spec tree verify at start = len with tree_size = 16 -> oldest = 12 while len <= swa_ring.
+        model.sync_slot_to_bank(&gpu, 1, &prompt, 12, false)?;
+        assert_eq!(model.bank_cache.banks[0].oldest, 12);
+        assert_eq!(model.bank_cache.banks[0].cap_swa_rows, swa_ring);
+
+        // Short prefix (< WINDOW - 1 + 12 = 2059) must NOT hit bank 0 (rows 0..12 were overwritten).
+        let short_branch = prompt[..WINDOW as usize].to_vec();
+        let mut r_short = [(2usize, short_branch.as_slice(), None)];
+        let (_, short_hits) = model.prefill_ragged_slots(&gpu, &mut r_short)?;
+        assert_eq!(short_hits, vec![0], "hit overlapping oldest=12 must be rejected (kv_q8={kv_q8})");
+
+        // Long follow-up at len (window starts at len - 2047 >= 12) MUST hit bank 0 with exact parity!
+        let mut followup_c1 = prompt.clone();
+        followup_c1.extend_from_slice(&[57, 58]);
+        let (warm_c1_logits, c1_hit) = model.eval_logits(&gpu, &followup_c1)?;
+        assert_eq!(c1_hit, len, "c=1 slot 0 must restore len<=swa_ring bank with oldest>0 (kv_q8={kv_q8})");
+
+        let mut followup_ms = prompt.clone();
+        followup_ms.extend_from_slice(&[55, 56]);
+        let mut r_warm = [(2usize, followup_ms.as_slice(), None)];
+        let (warm_ms, warm_hits) = model.prefill_ragged_slots(&gpu, &mut r_warm)?;
+        assert_eq!(warm_hits, vec![len], "valid hit >= WINDOW - 1 + oldest must restore (kv_q8={kv_q8})");
+
+        model.reset();
+        let (cold_c1_logits, _) = model.eval_logits(&gpu, &followup_c1)?;
+        let diff = warm_c1_logits.iter().zip(&cold_c1_logits).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(diff < 1e-3, "c=1 parity mismatch (kv_q8={kv_q8}): max diff {diff}");
+
+        model.reset();
+        let (cold_ms_logits, _) = model.eval_logits(&gpu, &followup_ms)?;
+        assert_eq!(warm_ms[0], sample::argmax(&cold_ms_logits), "batched parity mismatch (kv_q8={kv_q8})");
+    }
+
+    // 2. Verify advance_prefill_wave records draft_invalid_end when draft_skipped == true and
+    //    draft_kv_valid(swa_ring) flips from false to true once swa_ring encoded tokens follow.
+    let mut model = Glimmer::build_with_slots_kv(&g, &gpu, 4608, None, 3, Some(256), true)?;
+    let swa_ring = model.swa_ring_len();
+    let long_p: Vec<u32> = (0..(swa_ring + 256)).map(|i| ((i * 7 + 2) % 60) as u32).collect();
+    let mut st = model.begin_prefill_slot(&gpu, 1, &long_p)?;
+    assert!(st.draft_kv_valid(swa_ring));
+    let w1 = {
+        let mut pend = [(&mut st, long_p.as_slice(), None)];
+        model.advance_prefill_wave(&gpu, &mut pend, 256)?
+    };
+    assert!(w1.draft_skipped);
+    assert_eq!(st.draft_invalid_end, 256);
+    assert!(!st.draft_kv_valid(swa_ring), "draft KV must be marked invalid immediately after skipped wave");
+    while st.offset < long_p.len() {
+        let mut pend = [(&mut st, long_p.as_slice(), None)];
+        let _ = model.advance_prefill_wave(&gpu, &mut pend, 256)?;
+    }
+    assert!(st.draft_kv_valid(swa_ring), "draft KV must become valid once final swa_ring tokens are encoded");
+    Ok(())
+}

@@ -127,6 +127,15 @@ coercion patterns from Splash 1.9.3 (Apache-2.0). Source files:
   server/tool_schema.py
   server/chat_messages.py
 
+crates/serve/src/interleave.rs adapts Splash 1.9.3 (Apache-2.0) prefill/decode
+interleaving policy — decode-debt accounting (`--decode-share`), adaptive
+gap-targeted contended prefill chunk sizing (`--decode-gap`, 512-row floor),
+and shortest-remaining-prefill-first ordering with anti-starvation overtake
+credit — for shared use across Metal Muse Glimmer multi-slot and Qwen4 lanes.
+Source files:
+  runtime/engine/Scheduler.hpp
+  runtime/engine/Scheduler.cpp
+
 --------------------------------------------------------------------------------
 llama.cpp / ggml (https://github.com/ggml-org/llama.cpp)
 

@@ -437,7 +437,9 @@ fn lanes_write_on_while_a_newcomer_is_read() {
     let was = (a.poll(), b.poll());
     long.read(1);
     let wrote = (a.poll() - was.0, b.poll() - was.1);
-    assert!(wrote.0 > 40 && wrote.1 > 40, "they wrote {wrote:?} tokens meanwhile");
+    // With Splash `decode_share = 0.5` (~1 round per 64-token chunk across 38 pauses on the random toy),
+    // both active lanes still make steady progress instead of freezing behind the newcomer's prefill.
+    assert!(wrote.0 >= 25 && wrote.1 >= 25, "they wrote {wrote:?} tokens meanwhile");
     s.check(&mut [&mut a, &mut b, &mut long]);
 }
 
@@ -451,7 +453,9 @@ fn a_newcomer_that_leaves_while_it_is_read_harms_nobody() {
     b.read(5);
     let mut gone = s.send(&r.tokens(3500), 40);
     let seen = a.poll();
-    a.read(seen + 60);
+    // With `decode_share = 0.5`, ~1 round runs per 64-token chunk (54 pauses), so 25 tokens catches
+    // `gone` squarely mid-prefill (`gone.poll() == 0`).
+    a.read(seen + 25);
     assert_eq!(gone.poll(), 0, "still reads its prompt");
     gone.cancel.store(true, Ordering::Release);
     let mut c = s.send(&r.tokens(50), 40);
@@ -1053,5 +1057,506 @@ fn admit_batch_why_memory_before_lane_interleaves_in_mem_alone() {
         let _ = q4.lane_end(gpu, run.lane);
     }
     lanes.mem_alone.clear();
+    lanes.back.clear();
+}
+
+/// Long cold prefill when `running.is_empty()` (`alone == true`) must invoke `between` so a
+/// waiting short prompt preempts it between chunks, emits token 0 first, and the long prompt
+/// resumes from its saved partial checkpoint with exact parity.
+#[test]
+fn alone_cold_prefill_yields_to_short_waiter_and_resumes_from_checkpoint() {
+    let Some(s) = Server::start(4096, 3) else { return };
+    s.aside(|q4, _| q4.set_prefill_chunk_cap(Some(64)));
+    let r = &mut Rng(69);
+    let long_prompt = r.tokens(2400);
+    let short_prompt = r.tokens(50);
+
+    // Enqueue `[long, short]` atomically while `running == 0`: `long` enters `admit` with
+    // `alone == true` (`collect_batch_admits` skips because 2400 > 512), and `short` waits.
+    let (mut long, mut short);
+    {
+        let mut q = s.queue.lock().unwrap();
+        let make = |prompt: &[u32], max_new: usize| {
+            let (tx, rx) = unbounded_channel();
+            let tx = crate::status::JobSender::untracked(tx);
+            let c = Client {
+                prompt: prompt.to_vec(),
+                max_new,
+                rx: Some(rx),
+                got: Vec::new(),
+                cached: Arc::new(AtomicUsize::new(usize::MAX)),
+                report: Arc::default(),
+                error: Arc::default(),
+                cancel: Arc::default(),
+                scored: false,
+            };
+            let req = QueuedGenReq {
+                ids: c.prompt.clone(),
+                mm: None,
+                mm_protocol_tokens: false,
+                prediction_tokens: None,
+                shadow_views: Vec::new(),
+                prompt_hints: Default::default(),
+                cached_out: Some(c.cached.clone()),
+                prompt_tokens_out: None,
+                prefix_report_out: Some(c.report.clone()),
+                error_out: Some(c.error.clone()),
+                cancel: c.cancel.clone(),
+                enqueued_at: Instant::now(),
+                max_new,
+                sample: None,
+                stops: Vec::new(),
+                scores: None,
+                tx,
+                agent: "test".into(),
+                batch: false,
+                slice: None,
+                alone: false,
+                short_yielded: false,
+                park: None,
+                num_loops: None,
+            };
+            (c, req)
+        };
+        let (cl, rl) = make(&long_prompt, 40);
+        let (cs, rs) = make(&short_prompt, 200);
+        q.push_back(rl);
+        q.push_back(rs);
+        long = cl;
+        short = cs;
+    }
+
+    short.read(1);
+    assert_eq!(
+        long.poll(),
+        0,
+        "short waiter starved until alone==true long prefill finished"
+    );
+    long.read(1);
+    let long_cached = long.cached.load(Ordering::Acquire);
+    assert!(
+        long_cached >= 64,
+        "resumed long prompt should reuse saved partial checkpoint (>=64 tokens), got {long_cached}"
+    );
+    s.check(&mut [&mut long, &mut short]);
+}
+
+/// Regression for Leaf 1 P0: a warm follow-up turn with a longer total prompt (`2580` tokens,
+/// only `180` uncached) must NOT be preempted by a cold waiter whose total prompt is shorter
+/// (`2200` tokens, all `2200` uncached).
+#[test]
+fn warm_long_turn_is_not_preempted_by_shorter_total_cold_turn() {
+    let Some(s) = Server::start(4096, 3) else { return };
+    s.aside(|q4, _| q4.set_prefill_chunk_cap(Some(64)));
+    let r = &mut Rng(70);
+    let base = r.tokens(2400);
+    let cold_prompt = r.tokens(2200);
+
+    // Prime `base` (2400 tokens) into the prefix cache.
+    let mut prime = s.send(&base, 2);
+    prime.read(usize::MAX);
+    assert_eq!(prime.got.len(), 2);
+
+    // Start a peer lane so we have 1 running lane (`running = 1 < max_lanes = 3`).
+    let mut peer = s.send(&r.tokens(60), 1500);
+    let mut peer2 = s.send(&r.tokens(70), 20);
+    peer.read(5);
+    peer2.read(usize::MAX);
+
+    // Enqueue `[warm_followup (2581 total, 2401 cached, 180 uncached), cold_shorter_total (2200 total, 2200 uncached)]`.
+    // Extending `prime`'s Turn-1 reply (`base + prime.got[..1]`) preserves `prime`'s GenEnd prefix in the bank.
+    let warm_prompt = [&base[..], &prime.got[..1], &r.tokens(180)].concat();
+    assert!(cold_prompt.len() < warm_prompt.len());
+    let (mut warm, mut cold);
+    {
+        let mut q = s.queue.lock().unwrap();
+        let make = |prompt: &[u32], max_new: usize| {
+            let (tx, rx) = unbounded_channel();
+            let tx = crate::status::JobSender::untracked(tx);
+            let c = Client {
+                prompt: prompt.to_vec(),
+                max_new,
+                rx: Some(rx),
+                got: Vec::new(),
+                cached: Arc::new(AtomicUsize::new(usize::MAX)),
+                report: Arc::default(),
+                error: Arc::default(),
+                cancel: Arc::default(),
+                scored: false,
+            };
+            let req = QueuedGenReq {
+                ids: c.prompt.clone(),
+                mm: None,
+                mm_protocol_tokens: false,
+                prediction_tokens: None,
+                shadow_views: Vec::new(),
+                prompt_hints: Default::default(),
+                cached_out: Some(c.cached.clone()),
+                prompt_tokens_out: None,
+                prefix_report_out: Some(c.report.clone()),
+                error_out: Some(c.error.clone()),
+                cancel: c.cancel.clone(),
+                enqueued_at: Instant::now(),
+                max_new,
+                sample: None,
+                stops: Vec::new(),
+                scores: None,
+                tx,
+                agent: "test".into(),
+                batch: false,
+                slice: None,
+                alone: false,
+                short_yielded: false,
+                park: None,
+                num_loops: None,
+            };
+            (c, req)
+        };
+        let (cw, rw) = make(&warm_prompt, 40);
+        let (cc, rc) = make(&cold_prompt, 40);
+        q.push_back(rw);
+        q.push_back(rc);
+        warm = cw;
+        cold = cc;
+    }
+
+    warm.read(1);
+    assert_eq!(
+        cold.poll(),
+        0,
+        "warm turn (2580 total, 180 uncached) was wrongly preempted by cold turn (2200 total, 2200 uncached)"
+    );
+    assert_eq!(warm.cached.load(Ordering::Acquire), 2401);
+    s.check(&mut [&mut prime, &mut peer, &mut peer2, &mut warm, &mut cold]);
+}
+
+/// Long cold prefill when `running.is_empty()` (`alone == true`) checks `left(&item)` between
+/// chunks so a client dropping its stream aborts mid-prefill instead of burning the whole prompt.
+#[test]
+fn alone_cold_prefill_cancels_mid_prefill_when_client_drops() {
+    let Some(s) = Server::start(4096, 3) else { return };
+    s.aside(|q4, _| q4.set_prefill_chunk_cap(Some(64)));
+    let r = &mut Rng(71);
+    let p_gone = r.tokens(3000);
+    let p_peer = r.tokens(3000);
+
+    // Enqueue two equal-length cold prompts so `p_gone` does not short-yield to `p_peer`, then
+    // drop `gone.rx` (testing `tx.is_closed()` inside `between`, not just `cancel_flag`).
+    let (mut gone, mut peer);
+    {
+        let mut q = s.queue.lock().unwrap();
+        let make = |prompt: &[u32], max_new: usize| {
+            let (tx, rx) = unbounded_channel();
+            let tx = crate::status::JobSender::untracked(tx);
+            let c = Client {
+                prompt: prompt.to_vec(),
+                max_new,
+                rx: Some(rx),
+                got: Vec::new(),
+                cached: Arc::new(AtomicUsize::new(usize::MAX)),
+                report: Arc::default(),
+                error: Arc::default(),
+                cancel: Arc::default(),
+                scored: false,
+            };
+            let req = QueuedGenReq {
+                ids: c.prompt.clone(),
+                mm: None,
+                mm_protocol_tokens: false,
+                prediction_tokens: None,
+                shadow_views: Vec::new(),
+                prompt_hints: Default::default(),
+                cached_out: Some(c.cached.clone()),
+                prompt_tokens_out: None,
+                prefix_report_out: Some(c.report.clone()),
+                error_out: Some(c.error.clone()),
+                cancel: c.cancel.clone(),
+                enqueued_at: Instant::now(),
+                max_new,
+                sample: None,
+                stops: Vec::new(),
+                scores: None,
+                tx,
+                agent: "test".into(),
+                batch: false,
+                slice: None,
+                alone: false,
+                short_yielded: false,
+                park: None,
+                num_loops: None,
+            };
+            (c, req)
+        };
+        let (cg, rg) = make(&p_gone, 40);
+        let (cp, rp) = make(&p_peer, 30);
+        q.push_back(rg);
+        q.push_back(rp);
+        gone = cg;
+        peer = cp;
+    }
+    // Give the worker a moment to pop `gone` into `admit` (`alone == true`), then close its stream.
+    std::thread::sleep(Duration::from_millis(20));
+    gone.rx = None;
+    assert_eq!(peer.read(30), 30);
+    assert!(gone.error.lock().unwrap().is_none());
+    assert_eq!(
+        gone.cached.load(Ordering::Acquire),
+        usize::MAX,
+        "gone must abort mid-prefill before on_first publishes cached_out"
+    );
+    assert!(
+        gone.report.lock().unwrap().is_none(),
+        "gone must abort mid-prefill before on_first publishes prefix_report"
+    );
+    s.check(&mut [&mut peer]);
+}
+
+#[test]
+fn lanes_interleave_uses_decode_share_carry_over_and_adaptive_chunk_sizing() {
+    use crate::interleave::{InterleaveConfig, InterleaveState, DEFAULT_DECODE_GAP_MS, DEFAULT_DECODE_SHARE, DEFAULT_FLOOR_ROWS};
+
+    let cfg = InterleaveConfig::from_env(3);
+    assert!((cfg.decode_share - DEFAULT_DECODE_SHARE).abs() < 1e-9);
+    assert!((cfg.decode_gap_ms - DEFAULT_DECODE_GAP_MS).abs() < 1e-9);
+    assert_eq!(cfg.floor_rows, DEFAULT_FLOOR_ROWS);
+
+    let mut il = InterleaveState::new(InterleaveConfig {
+        decode_share: 0.5,
+        decode_gap_ms: 500.0,
+        floor_rows: 512,
+        max_lanes: 3,
+        ..Default::default()
+    });
+
+    // 1. Default 0.5 decode share: 400 ms contended prefill accrues 200 ms of decode debt.
+    //    At 60 ms/round, runs 4 rounds (240 ms >= 200 ms), vs old 1:1 which would run 7 rounds.
+    let mut rounds = 0usize;
+    let next1 = interleave_after_prefill_chunk(&mut il, 512, 400.0, true, SHARED_CHUNK, || {
+        rounds += 1;
+        Some((60.0, true))
+    });
+    assert_eq!(rounds, 4, "0.5 decode share on 400 ms prefill should run 4x60ms rounds, not 7");
+    assert_eq!(il.decode_debt_ms(), 0.0);
+    // 400 ms / 512 rows = 0.78125 ms/row -> 500 / 0.78125 = 640 rows (64-aligned, in [512, 1024]).
+    assert_eq!(next1, 640, "expected adaptive chunk ~640 rows targeting 500 ms gap");
+
+    // 2. Cross-chunk debt carry-over: if catch-up stops after 1 round (60 ms of 200 ms debt),
+    //    140 ms carries over to the next 200 ms prefill chunk (+100 ms -> 240 ms total -> 4 rounds).
+    let mut interrupted = 0usize;
+    let _ = interleave_after_prefill_chunk(&mut il, 640, 400.0, true, SHARED_CHUNK, || {
+        if interrupted == 1 {
+            return None;
+        }
+        interrupted += 1;
+        Some((60.0, true))
+    });
+    assert!((il.decode_debt_ms() - 140.0).abs() < 1e-6, "unpaid debt must carry over");
+
+    let mut resumed_rounds = 0usize;
+    let _ = interleave_after_prefill_chunk(&mut il, 512, 200.0, true, SHARED_CHUNK, || {
+        resumed_rounds += 1;
+        Some((60.0, true))
+    });
+    assert_eq!(resumed_rounds, 4, "carried 140 ms + new 100 ms = 240 ms -> 4x60ms rounds");
+    assert_eq!(il.decode_debt_ms(), 0.0);
+
+    // 3. Clearing debt when active decoders finish mid-catchup restores full SHARED_CHUNK.
+    let mut finishing_rounds = 0usize;
+    let next_uncontended = interleave_after_prefill_chunk(&mut il, 512, 600.0, true, SHARED_CHUNK, || {
+        finishing_rounds += 1;
+        Some((50.0, false)) // last decoder ended after round 1 with 250 ms debt left
+    });
+    assert_eq!(finishing_rounds, 1);
+    assert_eq!(il.decode_debt_ms(), 0.0, "debt must clear when zero decoders remain");
+    assert_eq!(next_uncontended, SHARED_CHUNK, "uncontended prefill must use full SHARED_CHUNK");
+
+    // 4. Slow long-context prefill (2.0 ms/row -> 500/2.0 = 250) floors at 512 rows.
+    for _ in 0..8 {
+        let _ = interleave_after_prefill_chunk(&mut il, 512, 1024.0, true, SHARED_CHUNK, || Some((2000.0, true)));
+    }
+    assert_eq!(il.prefill_chunk_rows(SHARED_CHUNK, true), 512);
+    assert_eq!(il.prefill_chunk_rows(SHARED_CHUNK, false), SHARED_CHUNK);
+
+    // 5. Fast prefill (0.2 ms/row -> 500/0.2 = 2500) caps at SHARED_CHUNK (1024).
+    for _ in 0..12 {
+        let _ = interleave_after_prefill_chunk(&mut il, 1024, 204.8, true, SHARED_CHUNK, || Some((500.0, true)));
+    }
+    assert_eq!(il.prefill_chunk_rows(SHARED_CHUNK, true), SHARED_CHUNK);
+}
+
+#[test]
+fn short_waiter_compares_uncached_tokens_and_preserves_invariants() {
+    let ctx = 65_536usize;
+
+    // 1. Leaf 1 P0: warm 32K turn (3,347 uncached) must NOT be preempted by cold 28K turn (27,224 uncached).
+    let (cold_28k, _rx0) = dummy_req(28_248);
+    let q_cold = VecDeque::from([cold_28k]);
+    assert!(
+        !has_short_waiter(&q_cold, false, 3_347, 1, 3, ctx, false, |ids| if ids.len() == 28_248 { 1_024 } else { 0 }),
+        "warm 32K turn (3.3K uncached) must not yield to cold 28K turn (27.2K uncached)"
+    );
+
+    // 2. Converse: cold 28K turn (27,224 remaining uncached) MUST yield to warm 32K turn (3,347 uncached),
+    //    even if a longer cold waiter sits ahead of the warm turn in the queue!
+    let (cold_other, _rx1) = dummy_req(29_000);
+    let (warm_32k, _rx2) = dummy_req(32_053);
+    let mut q_mixed = VecDeque::from([cold_other, warm_32k]);
+    let prefix_of = |ids: &[u32]| match ids.len() {
+        32_053 => 28_706, // 3,347 uncached
+        29_000 => 0,      // 29,000 uncached
+        _ => 0,
+    };
+    assert!(has_short_waiter(&q_mixed, false, 27_224, 1, 3, ctx, false, prefix_of));
+    let (admitting_cold, _rx_ad) = dummy_req(28_248);
+    reinsert_short_yield(&mut q_mixed, admitting_cold, 27_224, 1, 3, ctx, prefix_of);
+    let order: Vec<usize> = q_mixed.iter().map(|r| r.ids.len()).collect();
+    assert_eq!(
+        order,
+        vec![32_053, 28_248, 29_000],
+        "warm 32K turn (3.3K uncached) must jump ahead of yielded 28K turn, leaving 29K cold behind"
+    );
+
+    // 3. Never bypass a `Kind::Alone` barrier.
+    let (mut alone_req, _rx3) = dummy_req(100);
+    alone_req.alone = true;
+    let (tiny, _rx4) = dummy_req(20);
+    let mut q_barrier = VecDeque::from([alone_req, tiny]);
+    assert!(!has_short_waiter(&q_barrier, false, 5_000, 0, 3, ctx, false, |_| 0));
+    let (admitting, _rx_ad2) = dummy_req(5_000);
+    reinsert_short_yield(&mut q_barrier, admitting, 5_000, 0, 3, ctx, |_| 0);
+    assert_eq!(q_barrier.iter().map(|r| r.ids.len()).collect::<Vec<_>>(), vec![5_000, 100, 20]);
+
+    // 4. Interactive never yields to batch; batch yields to interactive and shorter batch.
+    let (mut batch_tiny, _rx5) = dummy_req(50);
+    batch_tiny.batch = true;
+    let q_batch = VecDeque::from([batch_tiny]);
+    assert!(!has_short_waiter(&q_batch, false, 5_000, 0, 3, ctx, false, |_| 0));
+    assert!(has_short_waiter(&q_batch, true, 5_000, 0, 3, ctx, false, |_| 0));
+
+    // 5. `!already_short_yielded` prevents a second yield.
+    let (short_chat, _rx6) = dummy_req(50);
+    let q_short = VecDeque::from([short_chat]);
+    assert!(!has_short_waiter(&q_short, false, 5_000, 0, 3, ctx, true, |_| 0));
+
+    // 6. Last-lane 2x guard (`running + 1 < max_lanes || waiter_uncached * 2 <= admitting_rem`).
+    let (med, _rx7) = dummy_req(1_600);
+    let q_med = VecDeque::from([med]);
+    // 1600 total, 1000 cached -> 600 uncached vs admitting_rem = 1000:
+    // - with a spare lane (running=1, max=3 -> 2 < 3): 600 < 1000 -> yields!
+    assert!(has_short_waiter(&q_med, false, 1_000, 1, 3, ctx, false, |_| 1_000));
+    // - on the last lane (running=2, max=3 -> 3 == 3): 600 * 2 = 1200 > 1000 -> does NOT yield!
+    assert!(!has_short_waiter(&q_med, false, 1_000, 2, 3, ctx, false, |_| 1_000));
+    // - on the last lane with 500 uncached (1600 - 1100): 500 * 2 = 1000 <= 1000 -> yields!
+    assert!(has_short_waiter(&q_med, false, 1_000, 2, 3, ctx, false, |_| 1_100));
+}
+
+/// Regression probe: a contended single-chunk `Lanes::admit` (where `between` never runs and
+/// `lane_admit_with_first` saves the prompt-end bank checkpoint, updating `live_restored_len`)
+/// must still record its prefilled rows into `InterleaveState` so `decode_debt_ms` accrues
+/// instead of silently computing `final_rows = 0`.
+#[test]
+fn contended_single_chunk_admit_accrues_decode_debt() {
+    let Some(s) = Server::start(4096, 3) else { return };
+    let r = &mut Rng(72);
+    let mut lanes = Lanes::default();
+    let (mut peer, _rx0) = dummy_req(80);
+    peer.ids = r.tokens(80);
+    peer.max_new = 64;
+    let (mut single_chunk, _rx1) = dummy_req(256);
+    single_chunk.ids = r.tokens(256);
+    single_chunk.max_new = 64;
+    let dummy_q = Mutex::new(VecDeque::new());
+
+    let mut eng = s.engine.lock().unwrap();
+    lanes.interleave = Some(InterleaveState::new(InterleaveConfig {
+        decode_share: 0.5,
+        decode_gap_ms: 500.0,
+        floor_rows: 512,
+        max_lanes: 3,
+        ..Default::default()
+    }));
+    // Admit peer uncontended (`running` 0 -> 1); debt stays 0.
+    lanes.admit(&mut eng, peer, &dummy_q, &[]);
+    assert_eq!(lanes.running.len(), 1);
+    assert_eq!(lanes.interleave.as_ref().unwrap().decode_debt_ms(), 0.0);
+
+    // Admit a 256-token prompt while peer is running (fits in a single 512-row chunk, so `between`
+    // never fires). Must accrue positive `decode_debt_ms`.
+    lanes.admit(&mut eng, single_chunk, &dummy_q, &[]);
+    assert_eq!(lanes.running.len(), 2);
+    let debt = lanes.interleave.as_ref().unwrap().decode_debt_ms();
+    assert!(
+        debt > 0.0,
+        "contended single-chunk admit recorded 0 decode debt (live_restored_len overwritten by bank save?)"
+    );
+
+    let Backend::Vulkan { graph: ModelGraph::Qwen4(q4, _), gpu, .. } = &mut eng.backend else {
+        unreachable!()
+    };
+    for run in lanes.running.drain(..) {
+        let _ = q4.lane_end(gpu, run.lane);
+    }
+    lanes.back.clear();
+}
+
+/// Regression probe: a tiny final chunk (e.g. 1 token left after a 1024-row chunk) whose post-`on_first`
+/// bank checkpoint + lane copy + shortlist work dominates `chunk.elapsed()` must still accrue
+/// `decode_debt_ms` without poisoning `ms_per_row_ema` and collapsing `prefill_chunk_rows` to 512.
+#[test]
+fn tiny_final_chunk_does_not_poison_interleave_ema() {
+    let Some(s) = Server::start(4096, 3) else { return };
+    let r = &mut Rng(73);
+    let mut lanes = Lanes::default();
+    let (mut peer, _rx0) = dummy_req(80);
+    peer.ids = r.tokens(80);
+    peer.max_new = 64;
+    // 1025 tokens = 1 full 1024-row chunk + 1-row final chunk (triggers post-`on_first` bank copy on 1 row).
+    let (mut tail1, _rx1) = dummy_req(1025);
+    tail1.ids = r.tokens(1025);
+    tail1.max_new = 64;
+    let dummy_q = Mutex::new(VecDeque::new());
+
+    let mut eng = s.engine.lock().unwrap();
+    let mut il = InterleaveState::new(InterleaveConfig {
+        decode_share: 0.5,
+        decode_gap_ms: 500.0,
+        floor_rows: 512,
+        max_lanes: 3,
+        ..Default::default()
+    });
+    // Seed a fast prefill rate (0.1 ms/row -> 500 / 0.1 = 5000 -> capped at 1024 rows).
+    for _ in 0..8 {
+        il.record_prefill(1024, 102.4, false);
+    }
+    assert_eq!(il.prefill_chunk_rows(SHARED_CHUNK, true), SHARED_CHUNK);
+    lanes.interleave = Some(il);
+
+    lanes.admit(&mut eng, peer, &dummy_q, &[]);
+    assert_eq!(lanes.running.len(), 1);
+    // Reset EMA to fast 0.1 ms/row right before the 1025-token contended admit.
+    {
+        let il = lanes.interleave.as_mut().unwrap();
+        for _ in 0..12 {
+            il.record_prefill(1024, 102.4, false);
+        }
+        assert_eq!(il.prefill_chunk_rows(SHARED_CHUNK, true), SHARED_CHUNK);
+    }
+
+    lanes.admit(&mut eng, tail1, &dummy_q, &[]);
+    assert_eq!(lanes.running.len(), 2);
+    let il = lanes.interleave.as_ref().unwrap();
+    assert!(il.decode_debt_ms() > 0.0, "1-row final chunk + post-on_first work must still accrue decode debt");
+    let next_chunk = il.prefill_chunk_rows(SHARED_CHUNK, true);
+    assert!(
+        next_chunk >= 768,
+        "1-row final chunk with post-on_first bank copy poisoned ms_per_row_ema (next_chunk collapsed to {next_chunk})"
+    );
+
+    let Backend::Vulkan { graph: ModelGraph::Qwen4(q4, _), gpu, .. } = &mut eng.backend else {
+        unreachable!()
+    };
+    for run in lanes.running.drain(..) {
+        let _ = q4.lane_end(gpu, run.lane);
+    }
     lanes.back.clear();
 }

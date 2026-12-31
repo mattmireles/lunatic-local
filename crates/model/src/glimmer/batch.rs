@@ -47,31 +47,33 @@ pub(super) enum BatchAttnKind {
     Prefill,
 }
 
-/// Choose per-extra-slot Global KV capacity (`batch_ctx`) for slots `1..slots` while slot `0`
-/// retains full `ctx`. Caps extra slots at 64K (aligned to 256) and fits within Metal budget.
-pub(super) fn choose_batch_ctx(
-    g: &gguf::Gguf,
-    gpu: &Gpu,
+/// Pure budget-based sizing for extra-slot Global KV capacity (`batch_ctx`) for slots `1..slots`
+/// while slot `0` retains full `ctx`.
+///
+/// Reserves explicit headroom for `bank_cache` (Global + SWA + `prompt_anchor` rings) before
+/// lifting the ceiling from 64K (`65_536`) up to 128K (`131_072`) for Q8 KV. FP16 KV and tighter
+/// working-set budgets gracefully stay `<= 64K`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn choose_batch_ctx_for_budget(
+    budget: u64,
+    model_bytes: u64,
     ctx: u32,
     chunk: u32,
     draft_bytes: u64,
     kv_q8: bool,
+    paged: bool,
     q4ku: bool,
     slots: usize,
 ) -> Result<u32> {
     if slots <= 1 {
         return Ok(ctx);
     }
-    let budget = gpu.device_local_heap_bytes();
     let weights = if q4ku {
-        (g.primary_mapping().0.len() as u64 * 132) / 144 + (draft_bytes * 132) / 144
+        (model_bytes * 132) / 144 + (draft_bytes * 132) / 144
     } else {
-        g.primary_mapping().0.len() as u64 + draft_bytes
+        model_bytes + draft_bytes
     };
     let swa_ring_u32 = ctx.min(WINDOW + chunk);
-    let paged = (!kv_q8 || super::attn_nax::attn_nax_enabled(gpu))
-        && ctx.is_multiple_of(32)
-        && swa_ring_u32.is_multiple_of(32);
     let row_b = super::kv_row_bytes(kv_q8, paged);
     let swa_ring = u64::from(swa_ring_u32);
     let slot0_glob = 13u64 * u64::from(ctx) * row_b;
@@ -86,7 +88,30 @@ pub(super) fn choose_batch_ctx(
     let margin = 2048u64 << 20;
     let avail = budget.saturating_sub(fixed + margin);
     let per_extra_tok = (slots as u64 - 1) * 13u64 * row_b;
-    let fit = (avail / per_extra_tok.max(1)).min(u64::from(ctx)).min(65_536) as u32;
+
+    // Reserve explicit headroom for `bank_cache` (`max_banks = 6` on >=24 GiB heaps, `4` otherwise):
+    // tip SWA + `prompt_anchor` SWA (when `ctx > swa_ring`) + Global KV per bank.
+    let reserve_banks: u64 = if budget >= (24u64 << 30) { 6 } else { 4 };
+    let swa_copies_per_bank: u64 = if ctx > swa_ring_u32 { 2 } else { 1 };
+    let bank_swa_per_copy =
+        39u64 * swa_ring * row_b + if draft_bytes > 0 { 5u64 * swa_ring * 1024 * 4 } else { 0 };
+    let bank_swa_fixed = reserve_banks * swa_copies_per_bank * bank_swa_per_copy;
+    let bank_glob_per_tok = reserve_banks * 13u64 * row_b;
+    let max_cap: u64 = if kv_q8 { 131_072 } else { 65_536 };
+
+    let min_fit = u64::from(ctx.min(256));
+    let bank_swa_reserve = bank_swa_fixed.min(avail / 2);
+    let fit_with_banks =
+        avail.saturating_sub(bank_swa_reserve) / (per_extra_tok + bank_glob_per_tok).max(1);
+    let fit_raw = if fit_with_banks >= min_fit {
+        fit_with_banks
+    } else {
+        // On extremely tight hosts where even half-avail bank reservation wouldn't leave 256 tokens,
+        // cap the fallback at `min_fit` so `batch_ctx` stays monotonic and never jumps upward to
+        // starve `bank_cache` when available memory drops.
+        (avail / per_extra_tok.max(1)).min(min_fit)
+    };
+    let fit = fit_raw.min(u64::from(ctx)).min(max_cap) as u32;
     let aligned = if ctx < 256 { fit } else { (fit / 256) * 256 };
     ensure!(
         aligned >= ctx.min(256),
@@ -94,6 +119,86 @@ pub(super) fn choose_batch_ctx(
         avail as f64 / (1u64 << 30) as f64
     );
     Ok(aligned)
+}
+
+/// Choose per-extra-slot Global KV capacity (`batch_ctx`) for slots `1..slots` while slot `0`
+/// retains full `ctx`. Reserves `bank_cache` headroom and lifts ceiling to 128K (Q8 KV) when
+/// Metal working set allows.
+pub(super) fn choose_batch_ctx(
+    g: &gguf::Gguf,
+    gpu: &Gpu,
+    ctx: u32,
+    chunk: u32,
+    draft_bytes: u64,
+    kv_q8: bool,
+    q4ku: bool,
+    slots: usize,
+) -> Result<u32> {
+    if slots <= 1 {
+        return Ok(ctx);
+    }
+    let swa_ring_u32 = ctx.min(WINDOW + chunk);
+    let paged = (!kv_q8 || super::attn_nax::attn_nax_enabled(gpu))
+        && ctx.is_multiple_of(32)
+        && swa_ring_u32.is_multiple_of(32);
+    choose_batch_ctx_for_budget(
+        gpu.device_local_heap_bytes(),
+        g.primary_mapping().0.len() as u64,
+        ctx,
+        chunk,
+        draft_bytes,
+        kv_q8,
+        paged,
+        q4ku,
+        slots,
+    )
+}
+
+/// Incremental prefill state for one Metal Glimmer multi-slot sequence.
+#[derive(Clone, Debug)]
+pub struct GlimmerPrefillSlot {
+    pub slot: usize,
+    pub prompt_len: usize,
+    pub cached_hit: usize,
+    pub offset: usize,
+    pub oldest: usize,
+    /// Exclusive end position of the latest wave whose `d.encode_slice()` was skipped.
+    /// Draft SWA KV across `[offset.saturating_sub(swa_ring)..offset)` is complete only once
+    /// `draft_invalid_end <= offset.saturating_sub(swa_ring)`.
+    pub draft_invalid_end: usize,
+    pub bank_hint: Option<usize>,
+}
+
+impl GlimmerPrefillSlot {
+    /// True when the slot's live Draft SWA window has no unencoded rows left behind by an earlier
+    /// draft-skipped prefill wave (safe to snapshot into `bank_cache` on mid-prefill cancel).
+    #[inline]
+    pub fn draft_kv_valid(&self, swa_ring: usize) -> bool {
+        self.draft_invalid_end <= self.offset.saturating_sub(swa_ring)
+    }
+}
+
+/// Outcome of advancing one bounded ragged prefill wave across pending slots.
+#[derive(Debug)]
+pub struct GlimmerPrefillWaveResult {
+    /// Total prompt tokens processed in this GPU wave.
+    pub rows_processed: usize,
+    /// True when every participating slot in this wave still had `remaining_after >= swa_ring`,
+    /// allowing `d.encode_slice()` to be skipped safely.
+    pub draft_skipped: bool,
+    /// True when `d.encode_slice()` was actually dispatched on GPU for this wave.
+    pub draft_encoded: bool,
+    /// Slots that reached `prompt_len` in this wave: `(index_in_pending_slice, first_token)`.
+    pub finished: Vec<(usize, u32)>,
+}
+
+/// Whether `d.encode_slice()` can be skipped for a prefill wave: the draft model only has 5 SWA
+/// layers (`ring = swa_ring`) and zero global state, so if every participating slot still has at
+/// least `swa_ring` prompt tokens left after this wave, all draft rows written here would be
+/// completely overwritten before prefill finishes.
+#[inline]
+pub(super) fn should_skip_draft_for_wave(remaining_after: &[usize], swa_ring: usize) -> bool {
+    !remaining_after.is_empty() && remaining_after.iter().all(|&rem| rem >= swa_ring)
 }
 
 fn apply_softcap_inplace(logits: &mut [f32], scale: f32, cap: f32) {
@@ -166,6 +271,21 @@ impl Glimmer {
         }
     }
 
+    pub fn swa_ring_len(&self) -> usize {
+        self.swa_ring as usize
+    }
+
+    pub fn max_prefill_wave_rows(&self) -> usize {
+        (self.chunk as usize).min(1024)
+    }
+
+    /// Maximum SWA ring rows written per slot in a batched speculative step (`draft_w.max(tree_size)`),
+    /// used to advance `kv_oldest` across both Draft propose (`draft_w`) and Target verify (`tree_size`).
+    pub fn batch_spec_tree_size(&self, batch_len: usize) -> usize {
+        let (draft_w, tree_size) = select_batch_spec_shape(batch_len);
+        draft_w.max(tree_size)
+    }
+
     #[inline]
     pub(super) fn slot_swa_base(&self, slot: usize) -> u32 {
         (slot as u32) * self.swa_ring
@@ -199,69 +319,181 @@ impl Glimmer {
     pub fn reset_seq_slot(&mut self, slot: usize) -> Result<()> {
         ensure!(slot < self.n_slots, "invalid Glimmer slot {slot} >= {}", self.n_slots);
         self.batch_ahead_invalidated = true;
+        self.slot_banks[slot] = None;
         if slot == 0 {
             self.invalidate_live_c1();
         }
         Ok(())
     }
 
-    /// Best linear (`0..h`) prefix hit in `bank_cache` whose SWA ring has not wrapped (`oldest == 0`
-    /// and `tokens.len() <= swa_ring`), safe to copy verbatim into any batched slot's KV region.
-    fn find_linear_bank_prefix(&self, ids: &[u32]) -> Option<(usize, usize)> {
-        let max_h = ids.len().saturating_sub(1).min(self.swa_ring as usize);
+    /// Delta-sync a multi-slot sequence's committed KV (`tokens[0..len]` and SWA `oldest`
+    /// watermark) into `bank_cache` using per-slot bank affinity.
+    pub fn sync_slot_to_bank(
+        &mut self,
+        gpu: &Gpu,
+        slot: usize,
+        tokens: &[u32],
+        oldest: usize,
+        save_prompt_anchor: bool,
+    ) -> Result<Option<usize>> {
+        self.drop_batch_decode_ahead(gpu)?;
+        ensure!(slot < self.n_slots, "invalid Glimmer slot {slot} >= {}", self.n_slots);
+        let affinity = self.slot_banks[slot];
+        let bi = self.sync_kv_region_to_bank(
+            gpu,
+            slot,
+            tokens,
+            oldest,
+            affinity,
+            save_prompt_anchor,
+            false,
+        )?;
+        if bi.is_some() {
+            self.slot_banks[slot] = bi;
+        }
+        Ok(bi)
+    }
+
+    /// Best full-context prefix hit in `bank_cache` across both bank tips and `prompt_anchor`s
+    /// (up to `ids.len() - 1 < slot_ctx_cap`), returning `(bank_idx, hit_len, use_anchor, snap_pos, snap_oldest)`.
+    fn find_best_bank_for_slot(&self, ids: &[u32]) -> Option<(usize, usize, bool, usize, usize)> {
+        let max_h = ids.len().saturating_sub(1);
         if max_h == 0 {
             return None;
         }
+        let swa_cap_max = self.swa_ring as usize;
         let draft_len = self.draft.as_ref().map_or(0, |d| d.kv_specs().len());
-        let mut best: Option<(usize, usize)> = None;
+        let n_local = self.target_kv_specs.iter().filter(|&&(_, loc, _)| loc).count();
+        // (bi, hit_len, use_anchor, snap_pos, snap_oldest, tick)
+        let mut best: Option<(usize, usize, bool, usize, usize, u64)> = None;
+        let mut consider = |bi: usize, h: usize, use_anchor: bool, snap_pos: usize, snap_oldest: usize, tick: u64| {
+            // Skip tiny trivial overlaps (e.g. shared BOS) unless it's a complete prefix match
+            // leaving only 1 token (e.g. short-prompt continuation after step-aside).
+            if h == 0 || (h < 16 && h < max_h) {
+                return;
+            }
+            let better = best.is_none_or(|(_, bh, ba, _, _, bt)| {
+                h > bh || (h == bh && ((!use_anchor && ba) || (use_anchor == ba && tick > bt)))
+            });
+            if better {
+                best = Some((bi, h, use_anchor, snap_pos, snap_oldest, tick));
+            }
+        };
+
         for (bi, b) in self.bank_cache.banks.iter().enumerate() {
-            if b.oldest != 0
-                || b.tokens.len() > self.swa_ring as usize
+            if b.tokens.is_empty()
                 || b.target_bufs.len() != self.target_kv_specs.len()
                 || b.draft_bufs.len() != draft_len
             {
                 continue;
             }
-            let cap = b.cap_swa_rows.min(b.cap_global_rows).min(max_h);
-            let h = b.tokens.iter().zip(&ids[..cap]).take_while(|(a, c)| a == c).count();
-            if h >= 16 && best.is_none_or(|(_, bh)| h > bh) {
-                best = Some((bi, h));
+            let tip_pos = b.tokens.len();
+            let tip_full_swa = tip_pos > swa_cap_max || b.oldest > 0;
+            let h_tip = super::snapshot_reusable(&b.tokens, tip_pos, b.oldest, swa_cap_max, ids, true);
+            if h_tip > 0
+                && h_tip <= b.cap_global_rows
+                && (if tip_full_swa {
+                    swa_cap_max <= b.cap_swa_rows
+                } else {
+                    h_tip <= b.cap_swa_rows
+                })
+            {
+                consider(bi, h_tip, false, tip_pos, b.oldest, b.last_used_tick);
+            }
+            if let Some(a) = &b.prompt_anchor {
+                if a.swa_bufs.len() == n_local && a.draft_bufs.len() == draft_len {
+                    let h_anc = super::snapshot_reusable(&b.tokens, a.pos, a.oldest, swa_cap_max, ids, true);
+                    if h_anc > 0 && h_anc <= b.cap_global_rows {
+                        consider(bi, h_anc, true, a.pos, a.oldest, b.last_used_tick);
+                    }
+                }
             }
         }
-        best
+        best.map(|(bi, h, use_anchor, snap_pos, snap_oldest, _)| (bi, h, use_anchor, snap_pos, snap_oldest))
     }
 
-    /// Copy `0..h` rows from `bank_cache.banks[bi]` into `slot`'s Target SWA, Target Global, and Draft SWA KV.
-    fn seed_slot_from_bank(&self, gpu: &Gpu, slot: usize, bi: usize, h: usize) -> Result<()> {
+    /// Copy Global KV (`0..h`, 32-aligned when paged) plus Target SWA and Draft SWA rings from
+    /// `bank_cache.banks[bi]` (either tip or `prompt_anchor`) into `slot`'s KV region.
+    fn seed_slot_from_bank(
+        &self,
+        gpu: &Gpu,
+        slot: usize,
+        bi: usize,
+        h: usize,
+        use_anchor: bool,
+    ) -> Result<()> {
         let b = &self.bank_cache.banks[bi];
+        let swa_cap_max = self.swa_ring as usize;
         let swa_base = self.slot_swa_base(slot) as u64;
         let glob_base = self.slot_glob_base(slot) as u64;
         let draft_specs = self.draft.as_ref().map_or(&[][..], |d| d.kv_specs());
+        let full_swa = use_anchor || b.tokens.len() > swa_cap_max || b.oldest > 0;
         let mut items = Vec::with_capacity(self.target_kv_specs.len() + draft_specs.len());
+        let mut li = 0usize;
         for (&(buf_idx, is_local, row_b), src) in self.target_kv_specs.iter().zip(&b.target_bufs) {
-            let dst_base = if is_local { swa_base } else { glob_base };
-            let cap = if is_local { b.cap_swa_rows } else { b.cap_global_rows };
-            let rows = if self.kv_paged {
-                h.next_multiple_of(32).min(cap)
+            if !is_local {
+                let rows = if self.kv_paged {
+                    h.next_multiple_of(32).min(b.cap_global_rows)
+                } else {
+                    h
+                };
+                items.push(Item::Copy(
+                    src,
+                    0,
+                    &self.buffers[buf_idx],
+                    glob_base * row_b as u64,
+                    (rows * row_b) as u64,
+                ));
+            } else if use_anchor {
+                let a_src = &b.prompt_anchor.as_ref().unwrap().swa_bufs[li];
+                items.push(Item::Copy(
+                    a_src,
+                    0,
+                    &self.buffers[buf_idx],
+                    swa_base * row_b as u64,
+                    (swa_cap_max * row_b) as u64,
+                ));
+                li += 1;
             } else {
-                h
-            };
-            items.push(Item::Copy(
-                src,
-                0,
-                &self.buffers[buf_idx],
-                dst_base * row_b as u64,
-                (rows * row_b) as u64,
-            ));
+                let rows = if full_swa {
+                    swa_cap_max
+                } else if self.kv_paged {
+                    h.next_multiple_of(32).min(b.cap_swa_rows)
+                } else {
+                    h
+                };
+                items.push(Item::Copy(
+                    src,
+                    0,
+                    &self.buffers[buf_idx],
+                    swa_base * row_b as u64,
+                    (rows * row_b) as u64,
+                ));
+                li += 1;
+            }
         }
-        for (&(buf_idx, row_b), src) in draft_specs.iter().zip(&b.draft_bufs) {
-            items.push(Item::Copy(
-                src,
-                0,
-                &self.buffers[buf_idx],
-                swa_base * row_b as u64,
-                (h * row_b) as u64,
-            ));
+        if use_anchor {
+            let a = b.prompt_anchor.as_ref().unwrap();
+            for (&(buf_idx, row_b), src) in draft_specs.iter().zip(&a.draft_bufs) {
+                items.push(Item::Copy(
+                    src,
+                    0,
+                    &self.buffers[buf_idx],
+                    swa_base * row_b as u64,
+                    (swa_cap_max * row_b) as u64,
+                ));
+            }
+        } else {
+            let rows = if full_swa { swa_cap_max } else { h };
+            for (&(buf_idx, row_b), src) in draft_specs.iter().zip(&b.draft_bufs) {
+                items.push(Item::Copy(
+                    src,
+                    0,
+                    &self.buffers[buf_idx],
+                    swa_base * row_b as u64,
+                    (rows * row_b) as u64,
+                ));
+            }
         }
         gpu.run_items(&items, 1)?;
         Ok(())
@@ -371,9 +603,289 @@ impl Glimmer {
         Ok(out)
     }
 
+    /// Validate a multi-slot prompt, restore any full-context `bank_cache` prefix hit (tip or
+    /// `prompt_anchor`) into `slot`, bind per-slot bank affinity, and return incremental prefill
+    /// state ready for `advance_prefill_wave`.
+    pub fn begin_prefill_slot(
+        &mut self,
+        gpu: &Gpu,
+        slot: usize,
+        ids: &[u32],
+    ) -> Result<GlimmerPrefillSlot> {
+        self.drop_batch_decode_ahead(gpu)?;
+        ensure!(self.n_slots > 1, "begin_prefill_slot requires --slots > 1");
+        ensure!(slot < self.n_slots, "invalid Glimmer slot {slot} >= {}", self.n_slots);
+        let cap = self.slot_ctx_cap();
+        let vocab = self.logits.len();
+        ensure!(
+            !ids.is_empty() && ids.len() < cap,
+            "prompt len {} exceeds slot_ctx_cap {cap}",
+            ids.len()
+        );
+        ensure!(
+            ids.iter().all(|&t| (t as usize) < vocab),
+            "invalid Glimmer token in prompt"
+        );
+
+        let seed = self.find_best_bank_for_slot(ids);
+        self.invalidate_live_c1();
+        self.slot_banks[slot] = None;
+
+        if let Some((bi, h, use_anchor, snap_pos, snap_oldest)) = seed {
+            self.seed_slot_from_bank(gpu, slot, bi, h, use_anchor)?;
+            self.bank_cache.tick += 1;
+            self.bank_cache.banks[bi].last_used_tick = self.bank_cache.tick;
+
+            let claimed_by_other = self
+                .slot_banks
+                .iter()
+                .enumerate()
+                .any(|(s, &b)| s != slot && b == Some(bi));
+            if !claimed_by_other {
+                let b = &self.bank_cache.banks[bi];
+                let exact_tip = !use_anchor && h == b.tokens.len();
+                let followup_anchor = use_anchor
+                    && b.prompt_anchor.as_ref().is_some_and(|a| {
+                        b.tokens.len() > a.pos && h >= a.pos.saturating_sub(32)
+                    });
+                if exact_tip || followup_anchor {
+                    self.slot_banks[slot] = Some(bi);
+                }
+            }
+            let oldest = snap_oldest.max(snap_pos.saturating_sub(self.swa_ring as usize));
+            Ok(GlimmerPrefillSlot {
+                slot,
+                prompt_len: ids.len(),
+                cached_hit: h,
+                offset: h,
+                oldest,
+                draft_invalid_end: 0,
+                bank_hint: self.slot_banks[slot],
+            })
+        } else {
+            Ok(GlimmerPrefillSlot {
+                slot,
+                prompt_len: ids.len(),
+                cached_hit: 0,
+                offset: 0,
+                oldest: 0,
+                draft_invalid_end: 0,
+                bank_hint: None,
+            })
+        }
+    }
+
+    /// Advance one bounded ragged prefill wave (`<= max_rows`, clamped to `max_prefill_wave_rows`)
+    /// across `pending` slots in caller-provided priority order.
+    ///
+    /// - Skips `d.encode_slice()` when every participating slot still has `remaining_after >= swa_ring`.
+    /// - Runs `batch_lm_head` only for slots that complete their prompt in this wave.
+    /// - Syncs each completing slot into `bank_cache` (capturing `prompt_anchor` when `prompt_len > swa_ring`).
+    pub fn advance_prefill_wave(
+        &mut self,
+        gpu: &Gpu,
+        pending: &mut [(&mut GlimmerPrefillSlot, &[u32], Option<(&SampleCfg, &mut Rng)>)],
+        max_rows: usize,
+    ) -> Result<GlimmerPrefillWaveResult> {
+        self.drop_batch_decode_ahead(gpu)?;
+        ensure!(self.n_slots > 1, "advance_prefill_wave requires --slots > 1");
+        ensure!(max_rows > 0, "advance_prefill_wave requires max_rows > 0");
+        let meta_buf = self.batch_meta_buf.context("batch_meta_buf missing")?;
+        let mut seen = [false; MAX_METAL_SLOTS];
+        for (st, ids, _) in pending.iter() {
+            ensure!(
+                st.slot < self.n_slots && !seen[st.slot],
+                "invalid or duplicate slot {}",
+                st.slot
+            );
+            seen[st.slot] = true;
+            ensure!(
+                st.prompt_len == ids.len() && st.offset <= st.prompt_len,
+                "inconsistent GlimmerPrefillSlot state for slot {}",
+                st.slot
+            );
+        }
+
+        let mut budget = max_rows.min(self.max_prefill_wave_rows());
+        let mut packed_ids: Vec<u32> = Vec::new();
+        let mut rows: Vec<BatchRow> = Vec::new();
+        let mut tiles: Vec<BatchTile> = Vec::new();
+        let mut participants: Vec<(usize, usize)> = Vec::new(); // (pending_idx, take)
+        let mut wave_rem_after: Vec<usize> = Vec::new();
+        let mut finished_in_wave: Vec<(usize, usize)> = Vec::new(); // (pending_idx, packed_row)
+
+        for (ri, (st, ids, _)) in pending.iter().enumerate() {
+            if st.offset >= ids.len() || budget == 0 {
+                continue;
+            }
+            let take = (ids.len() - st.offset).min(budget);
+            let slot_row0 = packed_ids.len() as u32;
+            let slot_pos = st.offset as u32;
+            let swa_base = self.slot_swa_base(st.slot);
+            let glob_base = self.slot_glob_base(st.slot);
+            for k in 0..take {
+                packed_ids.push(ids[st.offset + k]);
+                let p = slot_pos + k as u32;
+                rows.push(BatchRow {
+                    pos: p,
+                    phys_rel: p,
+                    swa_base,
+                    glob_base,
+                });
+            }
+            // Prefill uses M=32 (2 tokens/TG).
+            let mut local = 0usize;
+            while local < take {
+                let tn = (take - local).min(2) as u32;
+                tiles.push(BatchTile {
+                    row0: slot_row0 + local as u32,
+                    tile_n: tn,
+                    slot_pos,
+                    slot_row0,
+                    slot_n: take as u32,
+                    swa_base,
+                    glob_base,
+                    flags: 0,
+                });
+                local += tn as usize;
+            }
+            let new_off = st.offset + take;
+            let rem_after = ids.len() - new_off;
+            participants.push((ri, take));
+            wave_rem_after.push(rem_after);
+            budget -= take;
+            if rem_after == 0 {
+                finished_in_wave.push((ri, packed_ids.len() - 1));
+            }
+        }
+
+        if packed_ids.is_empty() {
+            return Ok(GlimmerPrefillWaveResult {
+                rows_processed: 0,
+                draft_skipped: false,
+                draft_encoded: false,
+                finished: Vec::new(),
+            });
+        }
+
+        self.invalidate_live_c1();
+
+        let swa_ring = self.swa_ring as usize;
+        let draft_skipped = should_skip_draft_for_wave(&wave_rem_after, swa_ring);
+        let draft_encoded = self.draft.is_some() && !draft_skipped;
+
+        let total_rows = packed_ids.len() as u32;
+        let num_tiles = tiles.len() as u32;
+        let inputs = self.embed_tokens(&packed_ids)?;
+        let meta_words = pack_batch_meta(&rows, &[], &tiles);
+        gpu.write_buf(&self.buffers[meta_buf], bytemuck::cast_slice(&meta_words))?;
+        gpu.write_buf(&self.buffers[0], bytemuck::cast_slice(&[0u32, total_rows, 0, 0]))?;
+        gpu.write_buf(&self.buffers[1], bytemuck::cast_slice(&inputs))?;
+
+        let trunk_end = self.steps.len() - self.head_steps;
+        let h_bytes = (self.hidden * 4) as u64;
+        let proj = Projection::for_rows(total_rows);
+        let mut items = Vec::with_capacity(trunk_end + 64);
+        push_batch_steps(
+            &self.steps[..trunk_end],
+            total_rows,
+            num_tiles,
+            BatchAttnKind::Prefill,
+            proj,
+            &mut items,
+        );
+        // Save finished rows from `norm_buf` into `x` (`buffers[1]`) BEFORE `d.encode` overwrites `norm_buf`.
+        for (fi, &(_, packed_row)) in finished_in_wave.iter().enumerate() {
+            items.push(Item::Copy(
+                &self.buffers[self.norm_buf],
+                packed_row as u64 * h_bytes,
+                &self.buffers[1],
+                fi as u64 * h_bytes,
+                h_bytes,
+            ));
+        }
+        if draft_encoded {
+            if let Some(d) = self.draft.as_ref() {
+                push_batch_steps(
+                    d.encode_slice(),
+                    total_rows,
+                    num_tiles,
+                    BatchAttnKind::Prefill,
+                    proj,
+                    &mut items,
+                );
+            }
+        }
+        // Pack saved finishing rows straight back into `norm_buf[0..finished_in_wave.len()]` for `batch_lm_head`.
+        if !finished_in_wave.is_empty() {
+            items.push(Item::Copy(
+                &self.buffers[1],
+                0,
+                &self.buffers[self.norm_buf],
+                0,
+                finished_in_wave.len() as u64 * h_bytes,
+            ));
+        }
+        gpu.run_items(&items, 1)?;
+
+        for &(ri, take) in &participants {
+            let st = &mut pending[ri].0;
+            st.offset += take;
+            st.oldest = st.oldest.max(st.offset.saturating_sub(swa_ring));
+            if draft_skipped {
+                st.draft_invalid_end = st.draft_invalid_end.max(st.offset);
+            }
+        }
+
+        if self.draft.is_some() {
+            self.observe_draft_tokens(gpu, &packed_ids)?;
+        }
+
+        let mut finished = Vec::with_capacity(finished_in_wave.len());
+        if !finished_in_wave.is_empty() {
+            let mut fin_samples: Vec<Option<(&SampleCfg, &mut Rng)>> =
+                Vec::with_capacity(finished_in_wave.len());
+            // Split borrows safely by iterating `pending` in order and mapping finished slots.
+            let mut fin_pos_map = vec![usize::MAX; pending.len()];
+            for (fi, &(ri, _)) in finished_in_wave.iter().enumerate() {
+                fin_pos_map[ri] = fi;
+            }
+            let mut slot_samples: Vec<Option<Option<(&SampleCfg, &mut Rng)>>> =
+                (0..finished_in_wave.len()).map(|_| None).collect();
+            for (ri, (_, _, samp)) in pending.iter_mut().enumerate() {
+                let fi = fin_pos_map[ri];
+                if fi != usize::MAX {
+                    slot_samples[fi] = Some(samp.as_mut().map(|(c, rng)| (*c, &mut **rng)));
+                }
+            }
+            for s in slot_samples {
+                fin_samples.push(s.unwrap());
+            }
+            let toks = self.eval_and_sample_batch_head(gpu, finished_in_wave.len(), &mut fin_samples)?;
+            for (&(ri, _), tok) in finished_in_wave.iter().zip(toks) {
+                let slot = pending[ri].0.slot;
+                let oldest = pending[ri].0.oldest;
+                let ids = pending[ri].1;
+                if let Ok(bi) = self.sync_slot_to_bank(gpu, slot, ids, oldest, true) {
+                    if bi.is_some() {
+                        pending[ri].0.bank_hint = bi;
+                    }
+                }
+                finished.push((ri, tok));
+            }
+        }
+
+        Ok(GlimmerPrefillWaveResult {
+            rows_processed: packed_ids.len(),
+            draft_skipped,
+            draft_encoded,
+            finished,
+        })
+    }
+
     /// Ragged multi-slot prefill across `1..=n_slots` concurrent requests.
-    /// Seeds each slot from any matching non-wrapped `bank_cache` entry when available, packs the
-    /// remaining tokens across slots in `chunk`-sized waves (target + draft encode), and returns
+    /// Seeds each slot from any matching full-context `bank_cache` entry (tip or `prompt_anchor`),
+    /// packs remaining tokens in bounded waves via `advance_prefill_wave`, and returns
     /// `(first_tokens, cached_prefix_lens)` while advancing each slot's `&mut Rng`.
     pub fn prefill_ragged_slots(
         &mut self,
@@ -385,164 +897,56 @@ impl Glimmer {
             return Ok((Vec::new(), Vec::new()));
         }
         ensure!(self.n_slots > 1, "prefill_ragged_slots requires --slots > 1");
-        let meta_buf = self.batch_meta_buf.context("batch_meta_buf missing")?;
         let cap = self.slot_ctx_cap();
         let vocab = self.logits.len();
         let mut seen = [false; MAX_METAL_SLOTS];
-        let mut seeds: Vec<Option<(usize, usize)>> = Vec::with_capacity(reqs.len());
 
-        // Pass 1 (read-only): validate every request & resolve linear bank_cache prefix hits
-        // BEFORE mutating any GPU KV buffer or live slot-0 state.
+        // Pass 1 (read-only): validate every request BEFORE mutating any GPU KV buffer or live slot-0 state.
         for &(slot, ids, _) in reqs.iter() {
             ensure!(slot < self.n_slots && !seen[slot], "invalid or duplicate slot {slot}");
             seen[slot] = true;
-            ensure!(!ids.is_empty() && ids.len() < cap, "prompt len {} exceeds slot_ctx_cap {cap}", ids.len());
-            ensure!(ids.iter().all(|&t| (t as usize) < vocab), "invalid Glimmer token in prompt");
-            seeds.push(self.find_linear_bank_prefix(ids));
-        }
-        // Invalidate live c=1 slot-0 metadata BEFORE copying any bank rows into GPU KV
-        // (`bank_cache` itself is untouched).
-        self.invalidate_live_c1();
-
-        let mut offsets = vec![0usize; reqs.len()];
-        for (idx, seed) in seeds.into_iter().enumerate() {
-            if let Some((bi, h)) = seed {
-                let slot = reqs[idx].0;
-                self.seed_slot_from_bank(gpu, slot, bi, h)?;
-                offsets[idx] = h;
-            }
-        }
-        let cached_hits = offsets.clone();
-
-        // `BATCH_META` holds at most 1024 rows and 1024 tiles per wave.
-        let chunk = (self.chunk as usize).min(1024);
-        let trunk_end = self.steps.len() - self.head_steps;
-        let h_bytes = (self.hidden * 4) as u64;
-        // Stash each finished slot's final normalized hidden state in a tiny host vec (4 x 16 KiB)
-        // so slots can finish on different chunks cleanly without extra GPU buffers.
-        let mut final_norms: Vec<Option<Vec<f32>>> = vec![None; reqs.len()];
-        let mut row_tmp = vec![0f32; self.hidden];
-
-        loop {
-            let mut packed_ids: Vec<u32> = Vec::new();
-            let mut rows: Vec<BatchRow> = Vec::new();
-            let mut tiles: Vec<BatchTile> = Vec::new();
-            let mut finished_in_wave: Vec<(usize, usize)> = Vec::new(); // (req_idx, packed_row)
-
-            let mut budget = chunk;
-            for (ri, &(slot, ids, _)) in reqs.iter().enumerate() {
-                if offsets[ri] >= ids.len() || budget == 0 {
-                    continue;
-                }
-                let take = (ids.len() - offsets[ri]).min(budget);
-                let slot_row0 = packed_ids.len() as u32;
-                let slot_pos = offsets[ri] as u32;
-                let swa_base = self.slot_swa_base(slot);
-                let glob_base = self.slot_glob_base(slot);
-                for k in 0..take {
-                    packed_ids.push(ids[offsets[ri] + k]);
-                    let p = slot_pos + k as u32;
-                    rows.push(BatchRow {
-                        pos: p,
-                        phys_rel: p,
-                        swa_base,
-                        glob_base,
-                    });
-                }
-                // Prefill uses M=32 (2 tokens/TG).
-                let mut local = 0usize;
-                while local < take {
-                    let tn = (take - local).min(2) as u32;
-                    tiles.push(BatchTile {
-                        row0: slot_row0 + local as u32,
-                        tile_n: tn,
-                        slot_pos,
-                        slot_row0,
-                        slot_n: take as u32,
-                        swa_base,
-                        glob_base,
-                        flags: 0,
-                    });
-                    local += tn as usize;
-                }
-                offsets[ri] += take;
-                budget -= take;
-                if offsets[ri] == ids.len() {
-                    finished_in_wave.push((ri, packed_ids.len() - 1));
-                }
-            }
-
-            if packed_ids.is_empty() {
-                break;
-            }
-
-            let total_rows = packed_ids.len() as u32;
-            let num_tiles = tiles.len() as u32;
-            let inputs = self.embed_tokens(&packed_ids)?;
-            let meta_words = pack_batch_meta(&rows, &[], &tiles);
-            gpu.write_buf(&self.buffers[meta_buf], bytemuck::cast_slice(&meta_words))?;
-            gpu.write_buf(&self.buffers[0], bytemuck::cast_slice(&[0u32, total_rows, 0, 0]))?;
-            gpu.write_buf(&self.buffers[1], bytemuck::cast_slice(&inputs))?;
-
-            let proj = Projection::for_rows(total_rows);
-            let mut items = Vec::with_capacity(trunk_end + 64);
-            push_batch_steps(
-                &self.steps[..trunk_end],
-                total_rows,
-                num_tiles,
-                BatchAttnKind::Prefill,
-                proj,
-                &mut items,
+            ensure!(
+                !ids.is_empty() && ids.len() < cap,
+                "prompt len {} exceeds slot_ctx_cap {cap}",
+                ids.len()
             );
-            // Save finished rows from `norm_buf` into `x` (`buffers[1]`) BEFORE `d.encode` overwrites `norm_buf`.
-            for (fi, &(_, packed_row)) in finished_in_wave.iter().enumerate() {
-                items.push(Item::Copy(
-                    &self.buffers[self.norm_buf],
-                    packed_row as u64 * h_bytes,
-                    &self.buffers[1],
-                    fi as u64 * h_bytes,
-                    h_bytes,
-                ));
-            }
-            if let Some(d) = self.draft.as_ref() {
-                push_batch_steps(
-                    d.encode_slice(),
-                    total_rows,
-                    num_tiles,
-                    BatchAttnKind::Prefill,
-                    proj,
-                    &mut items,
-                );
-            }
-            gpu.run_items(&items, 1)?;
+            ensure!(
+                ids.iter().all(|&t| (t as usize) < vocab),
+                "invalid Glimmer token in prompt"
+            );
+        }
 
-            if !finished_in_wave.is_empty() {
-                let mut stash = vec![0f32; finished_in_wave.len() * self.hidden];
-                gpu.read_buf(&self.buffers[1], bytemuck::cast_slice_mut(&mut stash))?;
-                for (fi, &(ri, _)) in finished_in_wave.iter().enumerate() {
-                    row_tmp.copy_from_slice(&stash[fi * self.hidden..(fi + 1) * self.hidden]);
-                    final_norms[ri] = Some(row_tmp.clone());
-                }
-            }
+        let mut states = Vec::with_capacity(reqs.len());
+        let mut cached_hits = Vec::with_capacity(reqs.len());
+        for &(slot, ids, _) in reqs.iter() {
+            let st = self.begin_prefill_slot(gpu, slot, ids)?;
+            cached_hits.push(st.cached_hit);
+            states.push(st);
+        }
 
-            if self.draft.is_some() {
-                self.observe_draft_tokens(gpu, &packed_ids)?;
+        let wave_max = self.max_prefill_wave_rows();
+        let mut first_toks: Vec<Option<u32>> = vec![None; reqs.len()];
+        while first_toks.iter().any(Option::is_none) {
+            let mut pending: Vec<(&mut GlimmerPrefillSlot, &[u32], Option<(&SampleCfg, &mut Rng)>)> =
+                states
+                    .iter_mut()
+                    .zip(reqs.iter_mut())
+                    .map(|(st, (_, ids, samp))| {
+                        (st, *ids, samp.as_mut().map(|(c, rng)| (*c, &mut **rng)))
+                    })
+                    .collect();
+            let wave = self.advance_prefill_wave(gpu, &mut pending, wave_max)?;
+            ensure!(wave.rows_processed > 0, "incremental prefill wave made no progress");
+            for (ri, tok) in wave.finished {
+                first_toks[ri] = Some(tok);
             }
         }
 
-        // Pack all `reqs.len()` final normalized hidden states into `norm_buf` and evaluate the LM head once.
-        let mut packed_norms = Vec::with_capacity(reqs.len() * self.hidden);
-        for (ri, opt) in final_norms.into_iter().enumerate() {
-            let v = opt.with_context(|| format!("missing final norm for req {ri}"))?;
-            packed_norms.extend_from_slice(&v);
-        }
-        gpu.write_buf(&self.buffers[self.norm_buf], bytemuck::cast_slice(&packed_norms))?;
-        let n_reqs = reqs.len();
-        let mut samples: Vec<Option<(&SampleCfg, &mut Rng)>> = reqs
-            .iter_mut()
-            .map(|r| r.2.as_mut().map(|(c, rng)| (*c, &mut **rng)))
-            .collect();
-        let toks = self.eval_and_sample_batch_head(gpu, n_reqs, &mut samples)?;
+        let toks = first_toks
+            .into_iter()
+            .enumerate()
+            .map(|(ri, opt)| opt.with_context(|| format!("missing first token for req {ri}")))
+            .collect::<Result<Vec<u32>>>()?;
         Ok((toks, cached_hits))
     }
 
