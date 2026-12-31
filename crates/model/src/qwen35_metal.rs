@@ -539,6 +539,21 @@ impl Qwen35MetalEngine {
         draft_path: Option<&Path>,
         enable_spec: bool,
     ) -> Result<Self> {
+        Self::open_with_verify(g, sc, gpu, ctx, draft_path, enable_spec, true)
+    }
+
+    /// Open the Metal Qwen3.5 engine. `with_verify` builds the B=3/B=8 verify and MTP
+    /// graphs used by GpuDecode's generic paths and multimodal evaluation; text-only
+    /// serving skips them because GpuPrefill owns prefill and verification.
+    pub fn open_with_verify(
+        g: &Gguf,
+        sc: &Sidecar,
+        gpu: &Gpu,
+        ctx: u32,
+        draft_path: Option<&Path>,
+        enable_spec: bool,
+        with_verify: bool,
+    ) -> Result<Self> {
         let cfg = if g.meta.get_str("general.architecture") == Some("hunyuan-dense") {
             ensure!(cfg!(target_os = "macos") && draft_path.is_none(), "Hy-MT3 requires Metal without a drafter");
             let cfg = Config::hy_mt3(g)?;
@@ -547,7 +562,11 @@ impl Qwen35MetalEngine {
         } else {
             Config::from_gguf(g)?
         };
-        let dec = GpuDecode::new(g, &cfg, sc, gpu, ctx)?;
+        let dec = if with_verify {
+            GpuDecode::new(g, &cfg, sc, gpu, ctx)?
+        } else {
+            GpuDecode::new_light(g, &cfg, sc, gpu, ctx)?
+        };
         let mut pf = GpuPrefill::new(&dec, g, sc, gpu, PF_CHUNK)?;
 
         let dflash = if let Some(dp) = draft_path.filter(|_| enable_spec) {
@@ -2618,4 +2637,22 @@ mod history_cache_tests {
             assert_eq!(cache.total_bytes, 2);
         }
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+#[ignore = "requires Metal and QWEN35_GGUF pointing to Qwen3.5-0.8B Q4_K_M"]
+fn text_only_engine_skips_verify_graphs() -> Result<()> {
+    let path = std::env::var("QWEN35_GGUF")?;
+    let g = Gguf::open(Path::new(&path))?;
+    let gpu = Gpu::new()?;
+    let sc = crate::weight_image::open(&g, &gpu, 16384, 0)?;
+    let light = Qwen35MetalEngine::open_with_verify(&g, &sc, &gpu, 2048, None, false, false)?;
+    ensure!(!light.dec.verify_graph_built(), "text-only engine built verify graphs");
+    ensure!(light.dec.v8.is_none(), "text-only engine built v8");
+    ensure!(light.dec.mtp.keep.is_empty(), "text-only engine built MTP draft");
+    let full = Qwen35MetalEngine::open(&g, &sc, &gpu, 2048, None, false)?;
+    ensure!(full.dec.verify_graph_built(), "default engine must keep verify graphs");
+    ensure!(full.dec.v8.is_some(), "default engine must keep v8");
+    Ok(())
 }

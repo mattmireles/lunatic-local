@@ -3538,7 +3538,7 @@ impl Engine {
                     .iter().filter_map(|s| tok.special_id(s)).collect();
                 #[cfg(target_os = "macos")]
                 {
-                    let mut qm = model::qwen35_metal::Qwen35MetalEngine::open(&g, &sc, &gpu, ctx, None, false)?;
+                    let mut qm = model::qwen35_metal::Qwen35MetalEngine::open_with_verify(&g, &sc, &gpu, ctx, None, false, false)?;
                     if let Err(e) = qm.restore_kv_snapshot(&gpu) {
                         eprintln!("Hy-MT3: kv snapshot restore failed: {e:#}");
                     }
@@ -3562,7 +3562,12 @@ impl Engine {
                     None
                 };
                 let eff_df = draft_path.or(auto_df.as_deref());
-                let mut qm = model::qwen35_metal::Qwen35MetalEngine::open(&g, &sc, &gpu, ctx, eff_df, enable_spec)?;
+                // Text-only serving never touches GpuDecode's verify graphs; build them only
+                // when a vision projector can route multimodal turns through eval_logits_mm.
+                let needs_vision = !no_mmproj && (mmproj_path.is_some() || discover_mmproj(model).is_some());
+                let mut qm = model::qwen35_metal::Qwen35MetalEngine::open_with_verify(
+                    &g, &sc, &gpu, ctx, eff_df, enable_spec, needs_vision,
+                )?;
                 if let Err(e) = qm.restore_kv_snapshot(&gpu) {
                     eprintln!("Qwen35Metal: kv snapshot restore failed: {e:#}");
                 }
