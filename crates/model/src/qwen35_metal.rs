@@ -12,9 +12,31 @@
 use anyhow::{ensure, Result};
 use gguf::Gguf;
 use sidecar::Sidecar;
-use std::path::Path;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 use vk::{Buf, Gpu, Item};
+
+const Q35M_KV_SNAPSHOT_MAGIC: u32 = 0x534D_3351; // "Q3MS"
+const Q35M_KV_SNAPSHOT_VERSION: u32 = 1;
+const Q35M_KV_SNAPSHOT_MAX_ANCHORS: usize = 4;
+
+fn q35m_kv_ident(path: &Path) -> [u64; 3] {
+    let mut name_hash = 0xcbf2_9ce4_8422_2325u64;
+    if let Some(n) = path.file_name().and_then(|s| s.to_str()) {
+        for &b in n.as_bytes() {
+            name_hash ^= b as u64;
+            name_hash = name_hash.wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    let meta = std::fs::metadata(path).ok();
+    let size = meta.as_ref().map_or(0, |m| m.len());
+    let mtime = meta
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as u64);
+    [name_hash, size, mtime]
+}
 
 use crate::burst_draft::{BurstProposal, ShadowBurstDrafter, SpecGovernor};
 use crate::dflash_gpu::DFlashGpu;
@@ -32,6 +54,42 @@ const MAX_TOTAL_ANCHORS: usize = 16;
 
 fn common_prefix_len(a: &[u32], b: &[u32]) -> usize {
     a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count()
+}
+
+/// A presence penalty disables draft injection during decode. Only the saved
+/// prompt is reusable when the next request includes the 17 emitted tokens.
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+#[ignore = "requires Metal, QWEN35_GGUF, QWEN35_DRAFT"]
+fn dflash_penalty_keeps_only_the_injected_prefix() -> Result<()> {
+    let target = std::env::var("QWEN35_GGUF")?;
+    let draft = std::env::var("QWEN35_DRAFT")?;
+    let g = Gguf::open(Path::new(&target))?;
+    let gpu = Gpu::new()?;
+    let sc = crate::weight_image::open(&g, &gpu, 16384, 0)?;
+    let mut e = Qwen35MetalEngine::open(&g, &sc, &gpu, 2048, Some(Path::new(&draft)), true)?;
+    ensure!(e.has_dflash() && e.cache.max_banks >= 2, "need DFlash and multiple banks");
+    let tok = tokenizer::Tokenizer::from_gguf(&g)?;
+    let text = tok.tokenize_protocol_segment(include_str!("../../../LICENSE"))?;
+    let a = &text[..128];
+    let b = &text[256..416];
+    const N: usize = 17;
+    let penalty = SampleCfg { temp: 0.6, presence_penalty: 0.75, ..Default::default() };
+    let mut turn = a.to_vec();
+    let result = e.generate_stream(&gpu, &g, a, N, Some((&penalty, 947)), None, &[], &mut |t| {
+        turn.push(t);
+        true
+    })?;
+    assert_eq!(result, (N, 0));
+    assert_eq!(turn.len(), a.len() + N);
+    assert_eq!(e.reusable_prefix_len(&turn), a.len(), "draft KV ends at the prompt");
+    assert_eq!(e.eval_logits(&gpu, &g, b)?.1, 0);
+    assert_eq!(e.reusable_prefix_len(&turn), a.len());
+    let (_, hit) = e.eval_logits(&gpu, &g, &turn)?;
+    assert_eq!(hit, a.len());
+    assert_eq!(e.last_prefix_report().restored_tokens, hit);
+    assert_eq!(e.reusable_prefix_len(&turn), turn.len());
+    Ok(())
 }
 
 struct GpuRecAnchor {
@@ -130,7 +188,8 @@ impl GpuHistoryCache {
     }
 
     /// Evict cold interior anchors / LRU banks until `total_bytes + needed <= max_bytes` and `total_anchors < max_anchors`.
-    fn make_room(&mut self, needed_bytes: usize, need_anchor_slot: bool, pin_bank: Option<usize>) {
+    /// Return the pinned bank's index after eviction.
+    fn make_room(&mut self, needed_bytes: usize, need_anchor_slot: bool, mut pin_bank: usize) -> usize {
         // 1. Evict oldest non-sole anchors first (preserving every bank's latest anchor when possible).
         while (need_anchor_slot && self.total_anchors() >= self.max_anchors)
             || (self.total_bytes + needed_bytes > self.max_bytes && self.total_anchors() > self.banks.len())
@@ -155,21 +214,23 @@ impl GpuHistoryCache {
         }
 
         // 2. If still over byte budget, evict cold unpinned banks.
-        while self.total_bytes + needed_bytes > self.max_bytes && self.banks.len() > usize::from(pin_bank.is_some()) {
+        while self.total_bytes + needed_bytes > self.max_bytes && self.banks.len() > 1 {
             let victim = self
                 .banks
                 .iter()
                 .enumerate()
-                .filter(|(bi, _)| Some(*bi) != pin_bank)
+                .filter(|(bi, _)| *bi != pin_bank)
                 .min_by_key(|(_, b)| b.last_used_tick)
                 .map(|(bi, _)| bi);
             if let Some(v) = victim {
                 self.banks.remove(v);
+                pin_bank -= usize::from(v < pin_bank);
                 self.recompute_bytes();
             } else {
                 break;
             }
         }
+        pin_bank
     }
 }
 
@@ -186,15 +247,116 @@ pub struct Qwen35MetalEngine {
     dflash: Option<LoadedDFlash>,
     cache: GpuHistoryCache,
     active_bank: Option<usize>,
+    // Only these rows have been restored from or copied to the active bank.
+    // Recomputing identical IDs with different prefill cuts can change KV.
+    synced_rows: usize,
     live_tokens: Vec<u32>,
     live_logits: Option<Vec<f32>>,
     // Dense causal attention can reuse any prefix still resident in the live KV buffers.
     live_prompt: Option<(Vec<u32>, Vec<f32>)>,
+    kv_snapshot: Option<(PathBuf, [u64; 3])>,
     prompt_hints: prefix_cache::PromptHints,
     last_prefix_report: prefix_cache::PrefixReport,
     governor: SpecGovernor,
     think_tok_id: Option<u32>,
     pub p_min: f32,
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+#[ignore = "requires Metal and QWEN35_GGUF pointing to Qwen3.5-0.8B Q4_K_M"]
+fn replayed_prime_restores_the_recomputed_kv() -> Result<()> {
+    let path = std::env::var("QWEN35_GGUF")?;
+    let g = Gguf::open(Path::new(&path))?;
+    let gpu = Gpu::new()?;
+    let sc = crate::weight_image::open(&g, &gpu, 16384, 0)?;
+    let open = || Qwen35MetalEngine::open(&g, &sc, &gpu, 2048, None, false);
+    let tok = tokenizer::Tokenizer::from_gguf(&g)?;
+    let fact = "The steam train departs each morning at sunrise and passes through the valley. ";
+    let ids = tok.encode(&format!(
+        "<|im_start|>user\n{}Summarize the trip in one sentence.<|im_end|>\n<|im_start|>assistant\n\
+         The trip begins in the morning.<|im_end|>\n<|im_start|>user\n\
+         List five landmarks that might be seen along the way.<|im_end|>\n<|im_start|>assistant\n\
+         <think>\n\n</think>\n\n",
+        fact.repeat(12)
+    ))?;
+    assert_eq!(ids.len(), 229);
+    let (prompt, tail) = ids.split_at(225);
+    let continue_from_prompt = |e: &Qwen35MetalEngine| -> Result<Vec<f32>> {
+        e.pf.run(&e.dec, &gpu, &g, tail, prompt.len() as u32)?;
+        e.dec.read_role(&gpu, "logits")
+    };
+
+    // Control with identical prefill cuts (225 + 4), bypassing the cache.
+    let (score, expected) = {
+        let control = open()?;
+        control.dec.reset_state(&gpu)?;
+        control.pf.run(&control.dec, &gpu, &g, prompt, 0)?;
+        (control.dec.read_role(&gpu, "logits")?, continue_from_prompt(&control)?)
+    };
+
+    // Prime in two pieces. A second conversation evicts the 197-row anchor,
+    // leaving only the exact prime, which has no logits and must be replayed.
+    let mut e = open()?;
+    e.cache = GpuHistoryCache::new(2, 2, e.cache.max_bytes);
+    assert_eq!(e.prime_prefix(&gpu, &g, &prompt[..197])?, 0);
+    assert_eq!(e.prime_prefix(&gpu, &g, prompt)?, 197);
+    let peer: Vec<u32> = (0..128).map(|i| 15 + i % 10).collect();
+    assert_eq!(e.eval_logits(&gpu, &g, &peer)?.1, 0);
+    assert_eq!(e.cache.find_best(prompt, true).map(|(_, _, n)| n), Some(225));
+    assert!(e.cache.find_best(prompt, false).is_none());
+
+    e.invalidate_live();
+    let (replayed, hit) = e.eval_logits(&gpu, &g, prompt)?;
+    assert_eq!(hit, 0);
+    assert_eq!(replayed, score);
+    let reported = e.last_prefix_report().restored_tokens;
+    e.invalidate_live();
+    let (restored, hit) = e.eval_logits(&gpu, &g, prompt)?;
+    assert_eq!(hit, 225);
+    assert_eq!(restored, score);
+    // The cached score itself can be correct while the next row reads stale KV.
+    let got = continue_from_prompt(&e)?;
+    assert_eq!(got.len(), e.dec.vocab as usize);
+    assert_eq!(got.len(), expected.len());
+    for (i, (&a, &b)) in got.iter().zip(&expected).enumerate() {
+        assert!(a.is_finite() && a.to_bits() == b.to_bits(), "logit {i}: {a} vs {b}");
+    }
+    assert_eq!(reported, 0, "replaying the entire prompt skipped no rows");
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+#[ignore = "requires Metal and QWEN35_GGUF pointing to Qwen3.5-0.8B Q4_K_M"]
+fn scoring_an_interior_prime_keeps_both_endpoints() -> Result<()> {
+    let path = std::env::var("QWEN35_GGUF")?;
+    let g = Gguf::open(Path::new(&path))?;
+    let gpu = Gpu::new()?;
+    let sc = crate::weight_image::open(&g, &gpu, 16384, 0)?;
+    let mut e = Qwen35MetalEngine::open(&g, &sc, &gpu, 2048, None, false)?;
+    e.cache = GpuHistoryCache::new(4, 16, 1 << 30);
+    let ids = vec![15; 1554];
+    let shorter = &ids[..1553];
+
+    // Starting at 17 keeps all three 512-row chunks off stride boundaries.
+    assert_eq!(e.prime_prefix(&gpu, &g, &ids[..17])?, 0);
+    assert_eq!(e.prime_prefix(&gpu, &g, shorter)?, 17);
+    let (long, hit) = e.eval_logits(&gpu, &g, &ids)?;
+    assert_eq!(hit, 1553);
+    let (short, hit) = e.eval_logits(&gpu, &g, shorter)?;
+    assert_eq!(hit, 17);
+    assert_eq!(e.last_prefix_report().restored_tokens, hit);
+    assert_eq!(e.last_prefix_report().prompt_tokens, shorter.len());
+    assert_eq!(e.eval_logits(&gpu, &g, &[16; 128])?.1, 0);
+    for (n, expected) in [(1553, short), (1554, long)] {
+        e.invalidate_live();
+        let (out, hit) = e.eval_logits(&gpu, &g, &ids[..n])?;
+        assert_eq!(hit, n);
+        assert_eq!(out.len(), expected.len());
+        assert!(out.iter().zip(&expected).all(|(a, b)| a.is_finite() && a.to_bits() == b.to_bits()));
+    }
+    Ok(())
 }
 
 impl Qwen35MetalEngine {
@@ -280,9 +442,14 @@ impl Qwen35MetalEngine {
             dflash,
             cache: GpuHistoryCache::new(max_banks, max_anchors, max_budget),
             active_bank: None,
+            synced_rows: 0,
             live_tokens: Vec::new(),
             live_logits: None,
             live_prompt: None,
+            kv_snapshot: std::env::var("LUNATIC_KV_SNAPSHOT")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(|s| (PathBuf::from(s), q35m_kv_ident(&g.path))),
             prompt_hints: prefix_cache::PromptHints::default(),
             last_prefix_report: prefix_cache::PrefixReport::default(),
             governor: SpecGovernor::new(),
@@ -308,6 +475,390 @@ impl Qwen35MetalEngine {
         }
 
         Ok(this)
+    }
+
+    pub fn set_kv_snapshot(&mut self, path: Option<PathBuf>, gguf_path: &Path) {
+        self.kv_snapshot = path.map(|p| (p, q35m_kv_ident(gguf_path)));
+    }
+
+    fn kv_snapshot_header(&self, ident: [u64; 3]) -> Vec<u8> {
+        let (n_df, df_row_b) = match &self.dflash {
+            Some(df) => (df.runner.cfg.n_layer, df.runner.kv_row_bytes()),
+            None => (0, 0),
+        };
+        let mut w = Vec::with_capacity(8 * 12);
+        for v in [
+            Q35M_KV_SNAPSHOT_MAGIC as u64 | ((Q35M_KV_SNAPSHOT_VERSION as u64) << 32),
+            ident[0],
+            ident[1],
+            ident[2],
+            self.dec.ctx as u64,
+            self.cfg.hunyuan as u64,
+            self.dec.kv_idx.len() as u64,
+            self.kv_row_bytes() as u64,
+            n_df as u64,
+            df_row_b as u64,
+            self.ssm_byte_len() as u64,
+            self.conv_byte_len() as u64,
+        ] {
+            w.extend_from_slice(&v.to_le_bytes());
+        }
+        w
+    }
+
+    /// Dump the active conversation KV (and recurrent anchors for dense Qwen3.5) to `<path>.tmp`,
+    /// then atomically rename onto `<path>` so the next `serve` / proxy start skips cold re-prefill.
+    pub fn save_kv_snapshot(&self, gpu: &Gpu) -> Result<bool> {
+        let Some((path, ident)) = self.kv_snapshot.clone() else {
+            return Ok(false);
+        };
+        let t0 = Instant::now();
+        let row_b = self.kv_row_bytes();
+        let n_attn = self.dec.kv_idx.len();
+
+        if self.cfg.hunyuan {
+            let src_tokens = self
+                .live_prompt
+                .as_ref()
+                .map(|(t, _)| t.as_slice())
+                .filter(|t| !t.is_empty())
+                .unwrap_or(&self.live_tokens);
+            let len = src_tokens.len().min(self.dec.ctx as usize);
+            if len == 0 {
+                return Ok(false);
+            }
+            let layer_bytes = (len * row_b) as u64;
+            let stage = gpu.alloc_readback(layer_bytes.max(16))?;
+            let mut buf = vec![0u8; stage.size as usize];
+            let tmp = path.with_extension("tmp");
+            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                std::fs::create_dir_all(dir)?;
+            }
+            let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+            out.write_all(&self.kv_snapshot_header(ident))?;
+            out.write_all(&(len as u64).to_le_bytes())?;
+            out.write_all(bytemuck::cast_slice(&src_tokens[..len]))?;
+            for &(ik, iv) in &self.dec.kv_idx {
+                for idx in [ik, iv] {
+                    gpu.run_items(&[Item::Copy(&self.dec.keep[idx], 0, &stage, 0, layer_bytes)], 1)?;
+                    gpu.read_buf_at(&stage, 0, &mut buf[..layer_bytes as usize])?;
+                    out.write_all(&buf[..layer_bytes as usize])?;
+                }
+            }
+            out.flush()?;
+            let written = out.into_inner()?.metadata().map(|m| m.len()).unwrap_or(0);
+            std::fs::rename(&tmp, &path)?;
+            eprintln!(
+                "Qwen35Metal(Hy-MT3): wrote kv snapshot {} ({len} tokens, {:.1} MiB) in {:.1} ms",
+                path.display(),
+                written as f64 / (1u64 << 20) as f64,
+                t0.elapsed().as_secs_f64() * 1e3
+            );
+            return Ok(true);
+        }
+
+        let Some(bi) = self
+            .cache
+            .banks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| {
+                b.tokens.len() >= prefix_cache::MIN_ANCHOR_LEN
+                    && b.kv_bufs.len() == n_attn
+                    && !b.anchors.is_empty()
+            })
+            .max_by_key(|(_, b)| (b.last_used_tick, b.tokens.len()))
+            .map(|(bi, _)| bi)
+        else {
+            eprintln!("Qwen35Metal: kv snapshot skipped: no conversation bank is populated");
+            return Ok(false);
+        };
+        let bank = &self.cache.banks[bi];
+        let len = bank.tokens.len().min(bank.cap_rows);
+        let (n_df, df_row_b) = match &self.dflash {
+            Some(df) => (df.runner.cfg.n_layer, df.runner.kv_row_bytes()),
+            None => (0, 0),
+        };
+        if bank.df_kv_bufs.len() != n_df {
+            return Ok(false);
+        }
+        let mut by_len: Vec<usize> = bank
+            .anchors
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.len > 0 && a.len <= len)
+            .map(|(i, _)| i)
+            .collect();
+        by_len.sort_by(|&a, &b| {
+            bank.anchors[b]
+                .len
+                .cmp(&bank.anchors[a].len)
+                .then(bank.anchors[b].last_used_tick.cmp(&bank.anchors[a].last_used_tick))
+        });
+        let mut picked: Vec<usize> = Vec::with_capacity(Q35M_KV_SNAPSHOT_MAX_ANCHORS);
+        for &ai in by_len.iter().take(Q35M_KV_SNAPSHOT_MAX_ANCHORS - 1) {
+            if !picked.iter().any(|&p| bank.anchors[p].len == bank.anchors[ai].len) {
+                picked.push(ai);
+            }
+        }
+        if let Some(&base_ai) = by_len.last() {
+            if picked.len() < Q35M_KV_SNAPSHOT_MAX_ANCHORS
+                && !picked.iter().any(|&p| bank.anchors[p].len == bank.anchors[base_ai].len)
+            {
+                picked.push(base_ai);
+            }
+        }
+        if picked.is_empty() {
+            return Ok(false);
+        }
+
+        let ssm_b = self.ssm_byte_len();
+        let conv_b = self.conv_byte_len();
+        let kv_layer_b = len * row_b;
+        let df_layer_b = len * df_row_b;
+        let stage_b = kv_layer_b.max(df_layer_b).max(ssm_b).max(conv_b).max(16) as u64;
+        let stage = gpu.alloc_readback(stage_b)?;
+        let mut buf = vec![0u8; stage.size as usize];
+
+        let tmp = path.with_extension("tmp");
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+        out.write_all(&self.kv_snapshot_header(ident))?;
+        out.write_all(&(len as u64).to_le_bytes())?;
+        out.write_all(&(picked.len() as u64).to_le_bytes())?;
+        out.write_all(bytemuck::cast_slice(&bank.tokens[..len]))?;
+        for (bk, bv) in &bank.kv_bufs {
+            for b in [bk, bv] {
+                gpu.run_items(&[Item::Copy(b, 0, &stage, 0, kv_layer_b as u64)], 1)?;
+                gpu.read_buf_at(&stage, 0, &mut buf[..kv_layer_b])?;
+                out.write_all(&buf[..kv_layer_b])?;
+            }
+        }
+        for (bk, bv) in &bank.df_kv_bufs {
+            for b in [bk, bv] {
+                gpu.run_items(&[Item::Copy(b, 0, &stage, 0, df_layer_b as u64)], 1)?;
+                gpu.read_buf_at(&stage, 0, &mut buf[..df_layer_b])?;
+                out.write_all(&buf[..df_layer_b])?;
+            }
+        }
+        for &ai in &picked {
+            let a = &bank.anchors[ai];
+            out.write_all(&(a.len as u64).to_le_bytes())?;
+            gpu.run_items(&[Item::Copy(&a.ssm, 0, &stage, 0, ssm_b as u64)], 1)?;
+            gpu.read_buf_at(&stage, 0, &mut buf[..ssm_b])?;
+            out.write_all(&buf[..ssm_b])?;
+            gpu.run_items(&[Item::Copy(&a.conv, 0, &stage, 0, conv_b as u64)], 1)?;
+            gpu.read_buf_at(&stage, 0, &mut buf[..conv_b])?;
+            out.write_all(&buf[..conv_b])?;
+        }
+        out.flush()?;
+        let written = out.into_inner()?.metadata().map(|m| m.len()).unwrap_or(0);
+        std::fs::rename(&tmp, &path)?;
+        eprintln!(
+            "Qwen35Metal: wrote kv snapshot {} ({len} tokens, {} anchors, {:.1} MiB) in {:.1} ms",
+            path.display(),
+            picked.len(),
+            written as f64 / (1u64 << 20) as f64,
+            t0.elapsed().as_secs_f64() * 1e3
+        );
+        Ok(true)
+    }
+
+    /// Reload a `--kv-snapshot` written by the previous process. Missing, mismatched, or corrupt
+    /// files log a warning and start cold.
+    pub fn restore_kv_snapshot(&mut self, gpu: &Gpu) -> Result<bool> {
+        let Some((path, ident)) = self.kv_snapshot.clone() else {
+            return Ok(false);
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => {
+                eprintln!("Qwen35Metal: kv snapshot {} unreadable ({e}); starting cold", path.display());
+                return Ok(false);
+            }
+        };
+        let t0 = Instant::now();
+        let header = self.kv_snapshot_header(ident);
+        if bytes.len() < header.len() + 8 || bytes[..header.len()] != header[..] {
+            eprintln!(
+                "Qwen35Metal: kv snapshot {} ignored: written for a different model, context, or KV geometry",
+                path.display()
+            );
+            return Ok(false);
+        }
+        let mut off = header.len();
+        let read_u64 = |b: &[u8], o: &mut usize| -> Option<u64> {
+            let sl = b.get(*o..*o + 8)?;
+            *o += 8;
+            Some(u64::from_le_bytes(sl.try_into().ok()?))
+        };
+        let row_b = self.kv_row_bytes();
+        let n_attn = self.dec.kv_idx.len();
+
+        if self.cfg.hunyuan {
+            let Some(len_u64) = read_u64(&bytes, &mut off) else { return Ok(false); };
+            let len = len_u64 as usize;
+            if len == 0 || len > self.dec.ctx as usize {
+                return Ok(false);
+            }
+            let tok_b = len * 4;
+            let layer_b = len * row_b;
+            let expected = off + tok_b + n_attn * 2 * layer_b;
+            if bytes.len() != expected {
+                eprintln!("Qwen35Metal(Hy-MT3): kv snapshot {} size mismatch; starting cold", path.display());
+                return Ok(false);
+            }
+            let mut tokens = vec![0u32; len];
+            bytemuck::cast_slice_mut(&mut tokens).copy_from_slice(&bytes[off..off + tok_b]);
+            off += tok_b;
+            let stage = gpu.alloc_readback((layer_b as u64).max(16))?;
+            for &(ik, iv) in &self.dec.kv_idx {
+                for idx in [ik, iv] {
+                    gpu.write_buf_at(&stage, 0, &bytes[off..off + layer_b])?;
+                    gpu.run_items(&[Item::Copy(&stage, 0, &self.dec.keep[idx], 0, layer_b as u64)], 1)?;
+                    off += layer_b;
+                }
+            }
+            self.live_tokens = tokens.clone();
+            self.live_logits = None;
+            self.live_prompt = Some((tokens, Vec::new()));
+            eprintln!(
+                "Qwen35Metal(Hy-MT3): restored kv snapshot {} ({len} tokens, {:.1} MiB) in {:.1} ms",
+                path.display(),
+                bytes.len() as f64 / (1u64 << 20) as f64,
+                t0.elapsed().as_secs_f64() * 1e3
+            );
+            return Ok(true);
+        }
+
+        let Some(len_u64) = read_u64(&bytes, &mut off) else { return Ok(false); };
+        let Some(n_anc_u64) = read_u64(&bytes, &mut off) else { return Ok(false); };
+        let len = len_u64 as usize;
+        let n_anc = n_anc_u64 as usize;
+        if len < prefix_cache::MIN_ANCHOR_LEN
+            || len > self.dec.ctx as usize
+            || n_anc == 0
+            || n_anc > Q35M_KV_SNAPSHOT_MAX_ANCHORS
+        {
+            eprintln!("Qwen35Metal: kv snapshot {} invalid bounds; starting cold", path.display());
+            return Ok(false);
+        }
+        let (n_df, df_row_b) = match &self.dflash {
+            Some(df) => (df.runner.cfg.n_layer, df.runner.kv_row_bytes()),
+            None => (0, 0),
+        };
+        let ssm_b = self.ssm_byte_len();
+        let conv_b = self.conv_byte_len();
+        let tok_b = len * 4;
+        let kv_layer_b = len * row_b;
+        let df_layer_b = len * df_row_b;
+        let expected = off + tok_b + n_attn * 2 * kv_layer_b + n_df * 2 * df_layer_b + n_anc * (8 + ssm_b + conv_b);
+        if bytes.len() != expected {
+            eprintln!("Qwen35Metal: kv snapshot {} size mismatch; starting cold", path.display());
+            return Ok(false);
+        }
+        let mut tokens = vec![0u32; len];
+        bytemuck::cast_slice_mut(&mut tokens).copy_from_slice(&bytes[off..off + tok_b]);
+        off += tok_b;
+
+        let cap_rows = len
+            .max(BANK_GROW_STRIDE)
+            .div_ceil(BANK_GROW_STRIDE)
+            .saturating_mul(BANK_GROW_STRIDE)
+            .min(self.dec.ctx as usize);
+        let stage_b = kv_layer_b.max(df_layer_b).max(ssm_b).max(conv_b).max(16) as u64;
+        let stage = gpu.alloc_readback(stage_b)?;
+
+        let mut kv_bufs = Vec::with_capacity(n_attn);
+        for _ in 0..n_attn {
+            let bk = gpu.alloc((cap_rows * row_b) as u64)?;
+            let bv = gpu.alloc((cap_rows * row_b) as u64)?;
+            for b in [&bk, &bv] {
+                gpu.write_buf_at(&stage, 0, &bytes[off..off + kv_layer_b])?;
+                gpu.run_items(&[Item::Copy(&stage, 0, b, 0, kv_layer_b as u64)], 1)?;
+                off += kv_layer_b;
+            }
+            kv_bufs.push((bk, bv));
+        }
+        let mut df_kv_bufs = Vec::with_capacity(n_df);
+        for _ in 0..n_df {
+            let bk = gpu.alloc((cap_rows * df_row_b) as u64)?;
+            let bv = gpu.alloc((cap_rows * df_row_b) as u64)?;
+            for b in [&bk, &bv] {
+                gpu.write_buf_at(&stage, 0, &bytes[off..off + df_layer_b])?;
+                gpu.run_items(&[Item::Copy(&stage, 0, b, 0, df_layer_b as u64)], 1)?;
+                off += df_layer_b;
+            }
+            df_kv_bufs.push((bk, bv));
+        }
+        self.cache.tick += 1;
+        let tick = self.cache.tick;
+        let mut anchors = Vec::with_capacity(n_anc);
+        for _ in 0..n_anc {
+            let alen = read_u64(&bytes, &mut off).unwrap_or(0) as usize;
+            if alen == 0 || alen > len {
+                eprintln!("Qwen35Metal: kv snapshot {} invalid anchor len {alen}; starting cold", path.display());
+                return Ok(false);
+            }
+            let ssm = gpu.alloc(ssm_b as u64)?;
+            gpu.write_buf_at(&stage, 0, &bytes[off..off + ssm_b])?;
+            gpu.run_items(&[Item::Copy(&stage, 0, &ssm, 0, ssm_b as u64)], 1)?;
+            off += ssm_b;
+            let conv = gpu.alloc(conv_b as u64)?;
+            gpu.write_buf_at(&stage, 0, &bytes[off..off + conv_b])?;
+            gpu.run_items(&[Item::Copy(&stage, 0, &conv, 0, conv_b as u64)], 1)?;
+            off += conv_b;
+            anchors.push(GpuRecAnchor {
+                len: alen,
+                ssm,
+                conv,
+                last_logits: None,
+                approx_bytes: ssm_b + conv_b,
+                last_used_tick: tick,
+            });
+        }
+        if let Some(df) = &mut self.dflash {
+            let sl_copies = df.runner.stage_shortlist_tokens(&tokens);
+            if !sl_copies.is_empty() {
+                let mut pcmds = Vec::with_capacity(sl_copies.len() * 2);
+                df.runner.append_shortlist_copies(&self.dec, &sl_copies, &mut pcmds);
+                let items: Vec<Item> = pcmds
+                    .iter()
+                    .filter_map(|c| match *c {
+                        PfCmd::Copy(src, so, dst, doff, len) => Some(Item::Copy(src, so, dst, doff, len)),
+                        PfCmd::Dispatch(..) => None,
+                    })
+                    .collect();
+                if !items.is_empty() {
+                    let _ = gpu.run_items(&items, 1)?;
+                }
+            }
+        }
+        let kv_bytes = cap_rows * (n_attn * 2 * row_b + n_df * 2 * df_row_b);
+        self.cache.banks = vec![GpuHistoryBank {
+            tokens,
+            cap_rows,
+            kv_bufs,
+            df_kv_bufs,
+            anchors,
+            kv_bytes,
+            last_used_tick: tick,
+        }];
+        self.cache.recompute_bytes();
+        self.active_bank = None;
+        self.live_tokens.clear();
+        self.live_logits = None;
+        self.live_prompt = None;
+        eprintln!(
+            "Qwen35Metal: restored kv snapshot {} ({len} tokens, {n_anc} anchors, {:.1} MiB) in {:.1} ms",
+            path.display(),
+            bytes.len() as f64 / (1u64 << 20) as f64,
+            t0.elapsed().as_secs_f64() * 1e3
+        );
+        Ok(true)
     }
 
     pub fn has_dflash(&self) -> bool {
@@ -351,6 +902,7 @@ impl Qwen35MetalEngine {
         self.live_logits = None;
         self.live_prompt = None;
         self.active_bank = None;
+        self.synced_rows = 0;
     }
 
     pub fn eval_logits_mm(&mut self, gpu: &Gpu, g: &Gguf, segs: &[InputSegment<'_>]) -> Result<(Vec<f32>, usize)> {
@@ -387,6 +939,7 @@ impl Qwen35MetalEngine {
 
     /// Ensure an active `GpuHistoryBank` is selected for a fresh cold sequence starting from position 0.
     fn select_or_create_cold_bank(&mut self) -> usize {
+        self.synced_rows = 0;
         self.cache.tick += 1;
         let t = self.cache.tick;
         if self.cache.banks.len() < self.cache.max_banks {
@@ -434,11 +987,6 @@ impl Qwen35MetalEngine {
         if tokens.len() > ctx_cap {
             return Ok(());
         }
-        let mut bi = match self.active_bank {
-            Some(idx) if idx < self.cache.banks.len() => idx,
-            _ => self.select_or_create_cold_bank(),
-        };
-
         let ssm_b = self.ssm_byte_len();
         let conv_b = self.conv_byte_len();
         let row_b = self.kv_row_bytes();
@@ -449,17 +997,31 @@ impl Qwen35MetalEngine {
         };
         let per_row_total = n_attn * 2 * row_b + n_df * 2 * df_row_b;
 
-        let cur_cap = self.cache.banks[bi].cap_rows;
-        let need_cap = if tokens.len() > cur_cap {
-            tokens
-                .len()
-                .max(BANK_GROW_STRIDE)
-                .div_ceil(BANK_GROW_STRIDE)
-                .saturating_mul(BANK_GROW_STRIDE)
-                .min(ctx_cap)
-        } else {
-            cur_cap
+        let rows = tokens.len().div_ceil(BANK_GROW_STRIDE).saturating_mul(BANK_GROW_STRIDE).min(ctx_cap);
+        // Replayed rows can differ from the interior of a longer bank. Skip
+        // intermediate saves there. Fork the endpoint when it fits without
+        // evicting anything, otherwise use the usual branch replacement.
+        if self.synced_rows < tokens.len() && self.active_bank.is_some_and(|bi| {
+            let bank = &self.cache.banks[bi];
+            bank.tokens.len() > tokens.len() && bank.tokens.starts_with(tokens)
+        }) {
+            if self.live_tokens.is_empty() {
+                return Ok(());
+            }
+            let bytes = rows * per_row_total + ssm_b + conv_b + last_logits.as_ref().map_or(0, |v| v.len() * 4);
+            if self.cache.banks.len() < self.cache.max_banks
+                && self.cache.total_anchors() < self.cache.max_anchors
+                && self.cache.total_bytes.saturating_add(bytes) <= self.cache.max_bytes
+            {
+                self.active_bank = None;
+            }
+        }
+        let mut bi = match self.active_bank {
+            Some(idx) if idx < self.cache.banks.len() => idx,
+            _ => self.select_or_create_cold_bank(),
         };
+        let cur_cap = self.cache.banks[bi].cap_rows;
+        let need_cap = cur_cap.max(rows);
         let grow_bytes = need_cap.saturating_sub(cur_cap) * per_row_total;
         let existing_ai = self.cache.banks[bi]
             .anchors
@@ -474,19 +1036,15 @@ impl Qwen35MetalEngine {
         if grow_bytes + anchor_bytes > self.cache.max_bytes {
             return Ok(());
         }
-        let banks_before = self.cache.banks.len();
-        self.cache
-            .make_room(grow_bytes + anchor_bytes, existing_ai.is_none(), Some(bi));
-        if self.cache.banks.len() != banks_before {
-            // Re-locate `bi` in case an earlier bank index was removed.
-            bi = bi.min(self.cache.banks.len() - 1);
-            self.active_bank = Some(bi);
-        }
+        bi = self.cache.make_room(grow_bytes + anchor_bytes, existing_ai.is_none(), bi);
+        self.active_bank = Some(bi);
 
-        let common = common_prefix_len(&self.cache.banks[bi].tokens, tokens);
+        let common = self.synced_rows.min(common_prefix_len(&self.cache.banks[bi].tokens, tokens));
+        self.synced_rows = common;
         if common < self.cache.banks[bi].tokens.len() {
             self.cache.banks[bi].tokens.truncate(common);
-            self.cache.banks[bi].anchors.retain(|a| a.len <= common);
+            self.cache.banks[bi].anchors.retain(|a| a.len <= common || a.len == tokens.len());
+            self.cache.recompute_bytes();
         }
 
         // Grow bank KV buffers on demand in `BANK_GROW_STRIDE` (`512`-row) increments via GPU-to-GPU blit.
@@ -524,6 +1082,7 @@ impl Qwen35MetalEngine {
             self.cache.banks[bi].df_kv_bufs = new_df_kv;
             self.cache.banks[bi].cap_rows = need_cap;
             self.cache.banks[bi].kv_bytes = need_cap * per_row_total;
+            self.cache.recompute_bytes();
         }
 
         self.cache.tick += 1;
@@ -582,7 +1141,13 @@ impl Qwen35MetalEngine {
                 }
             }
         }
-        let _ = gpu.run_items(&items, 1)?;
+        if let Err(err) = gpu.run_items(&items, 1) {
+            // Neither a partial anchor nor a partially overwritten KV tail can be restored.
+            self.cache.banks[bi].anchors.remove(ai);
+            self.cache.recompute_bytes();
+            return Err(err);
+        }
+        self.synced_rows = tokens.len();
 
         {
             let bank = &mut self.cache.banks[bi];
@@ -592,7 +1157,7 @@ impl Qwen35MetalEngine {
             }
             let a = &mut bank.anchors[ai];
             a.last_used_tick = tick;
-            if last_logits.is_some() {
+            if delta_rows != 0 || last_logits.is_some() {
                 a.last_logits = last_logits;
             }
             a.approx_bytes = ssm_b + conv_b + a.last_logits.as_ref().map_or(0, |v| v.len() * 4);
@@ -608,7 +1173,7 @@ impl Qwen35MetalEngine {
         gpu: &Gpu,
         ids: &[u32],
         allow_full_match: bool,
-    ) -> Result<(usize, Option<Vec<f32>>)> {
+    ) -> Result<usize> {
         let common_live = common_prefix_len(&self.live_tokens, ids);
         let live_exact_usable = !self.live_tokens.is_empty()
             && self.live_tokens.len() == common_live
@@ -620,11 +1185,6 @@ impl Qwen35MetalEngine {
 
         // 1. Live GPU state itself is at least as long as any cached bank anchor -> ZERO GPU copies!
         if live_cand_len > 0 && live_cand_len >= bank_cand_len {
-            let logits = if live_cand_len == self.live_tokens.len() {
-                self.live_logits.clone()
-            } else {
-                None
-            };
             if let Some(bi) = self.active_bank {
                 self.cache.touch_bank_anchor(bi, None);
             }
@@ -636,12 +1196,12 @@ impl Qwen35MetalEngine {
                 false,
                 false,
             );
-            return Ok((live_cand_len, logits));
+            return Ok(live_cand_len);
         }
 
         // 2. Restore from best `GpuHistoryBank` anchor `(bi, ai, a_len)`.
         if let Some((bi, ai, a_len)) = bank_cand {
-            let skip_kv = self.active_bank == Some(bi) && a_len <= common_live;
+            let skip_kv = self.active_bank == Some(bi) && a_len <= self.synced_rows.min(common_live);
             let ssm_b = self.ssm_byte_len() as u64;
             let conv_b = self.conv_byte_len() as u64;
             let row_b = self.kv_row_bytes();
@@ -685,15 +1245,19 @@ impl Qwen35MetalEngine {
                         }
                     }
                 }
-                let _ = gpu.run_items(&items, 1)?;
-                anchor.last_logits.clone()
+                if let Err(err) = gpu.run_items(&items, 1) {
+                    self.invalidate_live();
+                    return Err(err);
+                }
+                if a_len == ids.len() { anchor.last_logits.clone() } else { None }
             };
 
             self.cache.touch_bank_anchor(bi, Some(ai));
             self.active_bank = Some(bi);
             self.live_tokens.clear();
             self.live_tokens.extend_from_slice(&ids[..a_len]);
-            self.live_logits = saved_logits.clone();
+            self.synced_rows = a_len;
+            self.live_logits = saved_logits;
             self.last_prefix_report = prefix_cache::build_simple_report(
                 ids,
                 a_len,
@@ -702,10 +1266,15 @@ impl Qwen35MetalEngine {
                 false,
                 false,
             );
-            return Ok((a_len, saved_logits));
+            return Ok(a_len);
         }
 
-        // 3. Cold miss -> reset GPU recurrent state and bind an empty/LRU bank.
+        // An exact logits-free prime must be replayed. Reuse its storage, not its KV.
+        let replace = if !allow_full_match {
+            self.cache.find_best(ids, true).filter(|&(_, _, n)| n == ids.len()).map(|(bi, _, _)| bi)
+        } else {
+            None
+        };
         self.last_prefix_report = prefix_cache::build_simple_report(
             ids,
             0,
@@ -716,8 +1285,8 @@ impl Qwen35MetalEngine {
         );
         self.invalidate_live();
         self.dec.reset_state(gpu)?;
-        let _ = self.select_or_create_cold_bank();
-        Ok((0, None))
+        self.active_bank = replace;
+        Ok(0)
     }
 
     /// Prefill `ids[start_pos..]` in `PF_CHUNK`-token hardware-matrix chunks, injecting into `DFlash`
@@ -832,7 +1401,7 @@ impl Qwen35MetalEngine {
             prefix.len(),
             self.dec.ctx
         );
-        let (restored_len, _) = self.restore_best_prefix(gpu, prefix, true)?;
+        let restored_len = self.restore_best_prefix(gpu, prefix, true)?;
         if restored_len < prefix.len() {
             let _ = self.prefill_suffix_and_cache(gpu, g, prefix, restored_len, false)?;
         }
@@ -849,36 +1418,15 @@ impl Qwen35MetalEngine {
             ids.len(),
             self.dec.ctx
         );
-        let (restored_len, saved_logits) = self.restore_best_prefix(gpu, ids, true)?;
-        if restored_len == ids.len() {
-            if let Some(l) = saved_logits {
-                return Ok((l, restored_len));
-            }
-            // Exact state match without cached logits: step back to strict prefix `< ids.len()` to run final head.
-            let strict_slice = &ids[..ids.len() - 1];
-            let prev_bank = self.active_bank;
-            if !strict_slice.is_empty() {
-                if let Some((bi2, ai2, _)) = self.cache.find_best(strict_slice, true) {
-                    let _ = (bi2, ai2);
-                    let (r2, _) = self.restore_best_prefix(gpu, strict_slice, true)?;
-                    let logits = self.prefill_suffix_and_cache(gpu, g, ids, r2, true)?;
-                    return Ok((logits, r2));
-                }
-            }
-            // Re-prefill in the same bank (`prev_bank`) rather than evicting an unrelated LRU bank!
-            self.live_tokens.clear();
-            self.live_logits = None;
-            self.dec.reset_state(gpu)?;
-            if let Some(bi) = prev_bank.filter(|&b| b < self.cache.banks.len()) {
-                self.active_bank = Some(bi);
-            } else {
-                let _ = self.select_or_create_cold_bank();
-            }
-            let logits = self.prefill_suffix_and_cache(gpu, g, ids, 0, true)?;
-            return Ok((logits, 0));
-        }
-        let logits = self.prefill_suffix_and_cache(gpu, g, ids, restored_len, true)?;
-        Ok((logits, restored_len))
+        // Skip exact logits-free primes before restoring any state. Report the
+        // rows actually skipped against the original prompt, including on replay.
+        let hit = self.restore_best_prefix(gpu, ids, false)?;
+        let logits = if hit == ids.len() {
+            self.live_logits.clone().expect("exact score hit requires logits")
+        } else {
+            self.prefill_suffix_and_cache(gpu, g, ids, hit, true)?
+        };
+        Ok((logits, hit))
     }
 
     /// Evaluate all `suffixes` sharing `prefix` in packed read-only segmented `GpuPrefill` sub-batches.
@@ -948,13 +1496,12 @@ impl Qwen35MetalEngine {
 
         let mut total_cached = 0usize;
         if !multi_batches.is_empty() {
-            let (hit, saved_l) = self.restore_best_prefix(gpu, prefix, true)?;
+            let hit = self.restore_best_prefix(gpu, prefix, true)?;
             if hit < pos0 {
                 let _ = self.prefill_suffix_and_cache(gpu, g, prefix, hit, false)?;
             } else {
                 // `run_segmented` overwrites physical KV rows `>= pos0`; keep `live_tokens` exact at `prefix`.
                 self.live_tokens.truncate(pos0);
-                self.live_logits = saved_l;
             }
 
             for batch in multi_batches {
@@ -1226,8 +1773,9 @@ impl Qwen35MetalEngine {
             self.live_tokens.clear();
             self.live_logits = None;
             self.active_bank = None;
+            self.synced_rows = 0;
             let (prev, logits) = self.live_prompt.take().unwrap_or_default();
-            if prev == ids {
+            if prev == ids && !logits.is_empty() {
                 (logits, ids.len())
             } else {
                 let shared = prev.iter().zip(ids).take_while(|(a, b)| a == b).count();
@@ -1236,25 +1784,7 @@ impl Qwen35MetalEngine {
                 (self.dec.read_role(gpu, "logits")?, start)
             }
         } else {
-            let (restored_len, saved_logits) = self.restore_best_prefix(gpu, ids, true)?;
-            if restored_len == ids.len() {
-                if let Some(l) = saved_logits {
-                    (l, restored_len)
-                } else if ids.len() > 1 {
-                    let (r2, _) = self.restore_best_prefix(gpu, &ids[..ids.len() - 1], true)?;
-                    let l = self.prefill_suffix_and_cache(gpu, g, ids, r2, true)?;
-                    (l, r2)
-                } else {
-                    self.invalidate_live();
-                    self.dec.reset_state(gpu)?;
-                    let _ = self.select_or_create_cold_bank();
-                    let l = self.prefill_suffix_and_cache(gpu, g, ids, 0, true)?;
-                    (l, 0)
-                }
-            } else {
-                let l = self.prefill_suffix_and_cache(gpu, g, ids, restored_len, true)?;
-                (l, restored_len)
-            }
+            self.eval_logits(gpu, g, ids)?
         };
 
         let mut pending = sample::sample_penalized(&logits0, &scfg, &mut rng, &presence);
@@ -1863,6 +2393,14 @@ impl Qwen35MetalEngine {
             }
         }
 
+        // Presence penalties take the target-only path. Reusing its generated
+        // rows would also restore draft KV that was never written. The prompt
+        // checkpoint saved before decoding remains valid for both models.
+        if self.dflash.is_some() && has_pp {
+            self.invalidate_live();
+            return Ok((emitted, cached_tokens));
+        }
+
         // Record exact live GPU state (`committed_tokens` matches live KV + GDN + DFlash state at `pos`!)
         // and delta-sync into the active GPU history bank (`~0.2 ms` GPU blit, zero CPU `read_buf`!).
         if !self.cfg.hunyuan && committed_tokens.len() <= ctx_cap {
@@ -1874,5 +2412,39 @@ impl Qwen35MetalEngine {
         }
 
         Ok((emitted, cached_tokens))
+    }
+}
+
+#[cfg(test)]
+mod history_cache_tests {
+    use super::{GpuHistoryBank, GpuHistoryCache};
+
+    #[test]
+    fn bank_eviction_tracks_the_pinned_conversation() {
+        // Token IDs double as LRU ticks. Pin 2. After removing 1 in the
+        // second case, a stale index would protect 4 and evict 2 next.
+        for (ticks, pin, expected) in [
+            (&[1, 2, 3][..], 1, 0),
+            (&[1, 3, 2, 4][..], 2, 0),
+            (&[3, 2, 1][..], 1, 1),
+        ] {
+            let mut cache = GpuHistoryCache::new(ticks.len(), 2, ticks.len());
+            for &id in ticks {
+                cache.banks.push(GpuHistoryBank {
+                    tokens: vec![id],
+                    cap_rows: 1,
+                    kv_bufs: Vec::new(),
+                    df_kv_bufs: Vec::new(),
+                    anchors: Vec::new(),
+                    kv_bytes: 1,
+                    last_used_tick: u64::from(id),
+                });
+            }
+            cache.recompute_bytes();
+            let moved = cache.make_room(ticks.len() - 2, false, pin);
+            assert_eq!(moved, expected);
+            assert_eq!(cache.banks[moved].tokens, [2]);
+            assert_eq!(cache.total_bytes, 2);
+        }
     }
 }
