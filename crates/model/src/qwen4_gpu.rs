@@ -1287,13 +1287,13 @@ impl ExpsW {
         })
     }
 
-    fn stub(i_dummy: usize) -> Self {
+    fn stub(i_dummy: usize, canon: Canonical) -> Self {
         Self {
             ci: i_dummy,
             pi: i_dummy,
             stage_ci: [i_dummy, i_dummy],
             stage_pi: [i_dummy, i_dummy],
-            canon: Canonical::Q4K,
+            canon,
             k: 256,
             rows: 1,
             exp_c_bytes: 0,
@@ -1541,6 +1541,8 @@ struct AttentionBank {
     pool: Buf,
     /// Token rows this bank's storage holds (multiple of 4, <= ctx): its layer stride, not its validity.
     cap: usize,
+    /// Rows to keep on eviction. Compact auto banks can start smaller than a growth step.
+    empty_cap: usize,
     tokens: Vec<u32>,
     mtp_kv_len: usize,
     last_prompt_len: usize,
@@ -1611,9 +1613,7 @@ fn exact_verify(gpu: &Gpu) -> bool {
     }
 }
 
-/// Auto-discover an external sibling `mtp-*.gguf` (or `LUNATIC_QWEN4_MTP` / `../MTP/mtp-*.gguf`)
-/// holding `blk.{n_layer}.nextn.eh_proj.weight` (used by `ggml-org`, `unsloth`, and `OpenUncensored`).
-/// History banks start at this many token rows and grow in steps of it (`QWEN4_FULL_BANKS=1`: full ctx up front).
+/// History banks grow in these steps. Explicit banks also start here unless full banks are requested.
 const BANK_STEP: usize = 4096;
 /// Rows of headroom a growing bank gets beyond what it needs now, so a conversation grows every few turns, not each.
 const BANK_HEADROOM: usize = 8192;
@@ -1706,6 +1706,8 @@ fn anchor_stride(chunk_cap: usize) -> usize {
     std::env::var("QWEN4_ANCHOR_STRIDE").ok().and_then(|s| s.parse().ok()).unwrap_or(chunk_cap).clamp(16, 8192)
 }
 
+/// Auto-discover an external sibling `mtp-*.gguf` (or `LUNATIC_QWEN4_MTP` / `../MTP/mtp-*.gguf`)
+/// holding `blk.{n_layer}.nextn.eh_proj.weight` (used by `ggml-org`, `unsloth`, and `OpenUncensored`).
 pub fn find_external_mtp_gguf(model_path: &Path, n_layer: usize) -> Option<std::path::PathBuf> {
     let target = format!("blk.{n_layer}.nextn.eh_proj.weight");
     let has_mtp_blk = |p: &Path| -> bool {
@@ -2192,6 +2194,29 @@ fn qwen4_kv_fmt_from(ctx_aligned: u32, hd: usize, exact: bool, env_fmt: Option<&
     }
 }
 
+fn kv_context_rows(ctx: u32) -> u32 {
+    ctx.next_multiple_of(8).max(64)
+}
+
+fn concurrent_slots(slots: usize) -> usize {
+    if slots > 1 { slots.min(8) } else { 0 }
+}
+
+/// KV to reserve before choosing resident weight placement. Concurrent slots use
+/// a full scratch region as well. Reserve for that fallback even if lanes may fit.
+/// Count the optional MTP layer only when requested. Excludes index and history buffers.
+pub fn kv_reservation_bytes(gpu: &Gpu, cfg: &Qwen4Config, ctx: u32, slots: usize, mtp: bool) -> u64 {
+    let rows = kv_context_rows(ctx);
+    let hd = cfg.head_dim as usize;
+    let fmt = qwen4_kv_fmt(rows, hd, exact_verify(gpu));
+    let layers = u64::from(cfg.n_qsa_layers()) + u64::from(mtp);
+    let regions = concurrent_slots(slots) + 1;
+    layers.saturating_mul(u64::from(cfg.head_count_kv) * 2)
+        .saturating_mul(u64::from(rows))
+        .saturating_mul(fmt.head_bytes(hd) as u64)
+        .saturating_mul(regions as u64)
+}
+
 fn qwen4_kv_fmt(ctx_aligned: u32, hd: usize, exact: bool) -> Qwen4KvFmt {
     qwen4_kv_fmt_from(
         ctx_aligned,
@@ -2204,6 +2229,8 @@ fn qwen4_kv_fmt(ctx_aligned: u32, hd: usize, exact: bool) -> Qwen4KvFmt {
 
 #[test]
 fn qwen4_kv_fmt_selection_rules() {
+    assert_eq!([0, 1, 2, 8, 64].map(concurrent_slots), [0, 0, 2, 8, 8]);
+    assert_eq!([1, 8192, 8193].map(kv_context_rows), [64, 8192, 8200]);
     // Explicit QWEN4_KV_FMT takes precedence over legacy QWEN4_KV_Q8.
     assert_eq!(qwen4_kv_fmt_from(4096, 256, false, Some("f16"), Some("1")), Qwen4KvFmt::F16);
     assert_eq!(qwen4_kv_fmt_from(4096, 256, false, Some("q8"), Some("0")), Qwen4KvFmt::Q8);
@@ -2494,7 +2521,7 @@ impl Qwen4Gpu {
             && kernels::qwen4::verify_nax_ok(gpu)
             && !matches!(std::env::var("LUNATIC_QWEN4_M16").ok().as_deref(), Some("0" | "false"));
         let m_cap = batch_m.max(1).max(df2_bs).max(if allow_m16 { 16 } else { 0 });
-        let ctx_aligned = ctx.next_multiple_of(8).max(64);
+        let ctx_aligned = kv_context_rows(ctx);
         if slots == 0 {
             bail!("Qwen4: --slots must be positive");
         }
@@ -2750,7 +2777,14 @@ impl Qwen4Gpu {
             let (w_gate_exps, w_up_exps, w_down_exps) = if !bsc.bundles().is_empty()
                 && bsc.tensor(&pfx("ffn_down_exps.weight")).is_none()
             {
-                (ExpsW::stub(i_dummy), ExpsW::stub(i_dummy), ExpsW::stub(i_dummy))
+                // Validate the actual expert formats before binding the streaming buffers.
+                let bundle = bsc.bundle_for_layer(il as u32)
+                    .with_context(|| format!("missing expert bundle for layer {il}"))?;
+                (
+                    ExpsW::stub(i_dummy, bundle.w13_canon),
+                    ExpsW::stub(i_dummy, bundle.up_canon),
+                    ExpsW::stub(i_dummy, bundle.dn_canon),
+                )
             } else {
                 (
                     ExpsW::upload(gpu, bg, bsc, keep, i_dummy, &pfx("ffn_gate_exps.weight"), n_exp)?,
@@ -2985,7 +3019,7 @@ impl Qwen4Gpu {
         };
         let moe_streamer = if is_moe_streaming {
             let kv_head_u32_est = kv_fmt.head_u32(hd) as u64;
-            let conc_est = if slots > 1 { slots.min(8) } else { 0 };
+            let conc_est = concurrent_slots(slots);
             let regions_est = (conc_est + 1) as u64;
             let kv_bytes_exact = (ctx_aligned as u64)
                 .saturating_mul(n_qsa_total as u64)
@@ -3167,7 +3201,7 @@ impl Qwen4Gpu {
         // Concurrent decode slots (`--slots N`, N > 1, Vulkan & macOS Metal when `lanes == 0`):
         // `N` user slots (capped at 8) plus the single-sequence scratch at region/state slot 0.
         // History banks are off in this mode.
-        let n_conc_slots = if slots > 1 && lanes == 0 { slots.min(8) } else { 0 };
+        let n_conc_slots = if lanes == 0 { concurrent_slots(slots) } else { 0 };
         let conc_regions = if n_conc_slots > 0 { n_conc_slots + 1 } else { 1 };
         let base_state_slots = if replay_ssm || m_cap <= 1 { 1 } else { m_cap + 1 };
         let n_slots_state = base_state_slots.max(conc_regions);
@@ -5205,6 +5239,7 @@ impl Qwen4Gpu {
                     kv: gpu.alloc(kv0)?,
                     pool: gpu.alloc(pool0)?,
                     cap: cap0,
+                    empty_cap: cap0.min(BANK_STEP),
                     tokens: Vec::new(),
                     mtp_kv_len: 0,
                     last_prompt_len: 0,
@@ -5788,8 +5823,8 @@ impl Qwen4Gpu {
         Ok(secs)
     }
 
-    /// Enable up to `target_banks` compact grow-on-demand prompt history banks (`~20 MiB/bank` initial
-    /// footprint at 1,024 rows) in HTTP serving so rotating across multiple distinct prompts (`A -> B -> C -> A`)
+    /// Enable up to `target_banks` compact grow-on-demand prompt history banks (initially up to 512 rows
+    /// unless full banks are requested) in HTTP serving so rotating across multiple distinct prompts (`A -> B -> C -> A`)
     /// preserves every prompt's KV + recurrent + DFlash2 cache in VRAM. Banks made for `--slots` count towards the
     /// target; only a Mac with room adds to them.
     pub fn enable_auto_history_banks(&mut self, gpu: &Gpu, target_banks: usize) -> Result<()> {
@@ -5833,6 +5868,7 @@ impl Qwen4Gpu {
                 kv: gpu.alloc(kv0)?,
                 pool: gpu.alloc(pool0)?,
                 cap: cap0,
+                empty_cap: cap0.min(BANK_STEP),
                 tokens: Vec::new(),
                 mtp_kv_len: 0,
                 last_prompt_len: 0,
@@ -6518,28 +6554,28 @@ impl Qwen4Gpu {
         self.bank_cap_bytes.or_else(|| roomy_mac(gpu).then(|| cache_cap(gpu.device_local_heap_bytes())))
     }
 
-    /// Rows and bytes of a bank emptied to make room.
-    fn emptied_bank(&self) -> (usize, u64) {
-        let small = BANK_STEP.min(self.ctx_rows()) & !3;
-        let (kv_b, pool_b) = self.bank_bytes(small);
-        (small, kv_b + pool_b)
-    }
-
     /// Whether emptying bank `i` helps bank `bi` grow.
     fn can_empty_bank(&self, i: usize, bi: usize) -> bool {
-        i != bi && self.attn_banks[i].cap > self.emptied_bank().0 && !self.pinned_bank(i)
+        i != bi && self.attn_banks[i].cap > self.attn_banks[i].empty_cap && !self.pinned_bank(i)
+    }
+
+    /// Capacity available from other banks after returning each to its own eviction floor.
+    fn reclaimable_bank_bytes(&self, bi: usize) -> u64 {
+        self.attn_banks.iter().enumerate()
+            .filter(|&(i, _)| self.can_empty_bank(i, bi))
+            .map(|(_, b)| {
+                let (kv, pool) = self.bank_bytes(b.empty_cap);
+                b.kv.size + b.pool.size - (kv + pool)
+            })
+            .sum()
     }
 
     /// Fails if `bytes` of new storage for bank `bi` would pass the cap even with every other bank emptied and its old
     /// storage gone. Called before anything is given up, so then all banks stay as they are and the prompt is not saved.
     fn check_bank_fits(&self, gpu: &Gpu, bi: usize, bytes: u64, old_goes_first: bool) -> Result<()> {
         let Some(cap) = self.bank_cap(gpu) else { return Ok(()) };
-        let size = |b: &AttentionBank| b.kv.size + b.pool.size;
-        let freed = size(&self.attn_banks[bi])
-            + (0..self.attn_banks.len())
-                .filter(|&i| self.can_empty_bank(i, bi))
-                .map(|i| size(&self.attn_banks[i]) - self.emptied_bank().1)
-                .sum::<u64>();
+        let b = &self.attn_banks[bi];
+        let freed = b.kv.size + b.pool.size + self.reclaimable_bank_bytes(bi);
         let stub = if old_goes_first {
             let (kv_b, pool_b) = self.bank_bytes(MIN_BANK_ROWS);
             kv_b + pool_b
@@ -6561,7 +6597,7 @@ impl Qwen4Gpu {
                 .filter(|&i| self.can_empty_bank(i, bi))
                 .min_by_key(|&i| (Some(i) == self.live_bank_idx, self.attn_banks[i].last_used_tick));
             let Some(i) = victim else { break };
-            let small = self.emptied_bank().0;
+            let small = self.attn_banks[i].empty_cap;
             let (kv_b, pool_b) = self.bank_bytes(small);
             let (kv, pool) = alloc_bank(gpu, kv_b, pool_b)?;
             self.replace_bank_storage(gpu, i, kv, pool, small);
