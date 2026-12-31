@@ -545,5 +545,138 @@ EXAMPLES:
     let mv_ms = t.elapsed().as_secs_f64() / n as f64 * 1e3;
     println!("matvecs only: {mv_ms:.1} ms/token ({} dispatches)", mv.steps());
     println!("small ops: {:.1} ms/token", (full * 1e3) - mv_ms);
+
+    // Per-dispatch cost by ablation. Each arm re-runs the whole graph with one
+    // class of non-matvec dispatches omitted (`debug_skip_ops`); the rise in
+    // ms/token when the class is present is that class's serial cost, barrier
+    // and dispatch overhead included. Arms are interleaved round by round at a
+    // fixed position so drift from clocks or neighbours hits every arm alike.
+    if let Some(bi) = std::env::args().position(|a| a == "--breakdown") {
+        let out_path = std::env::args()
+            .nth(bi + 1)
+            .unwrap_or_else(|| "tmp/breakdown.json".to_string());
+        let env_u32 = |k: &str, d: u32| {
+            std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
+        };
+        let rounds = env_u32("PERF_BREAKDOWN_ROUNDS", 9);
+        let per = env_u32("PERF_BREAKDOWN_TOKENS", 4) as usize;
+        let pos = tok.min(ctx_cap.saturating_sub(64));
+        let steps = mv.steps();
+        let table = mv.step_table();
+        let mut ops: Vec<u32> = table.iter().filter(|r| !r.0).map(|r| r.2).collect();
+        ops.sort_unstable();
+        ops.dedup();
+        // An arm is one way to run the graph: `items` takes the item-list path
+        // instead of the recorded command (ablations must, the recorded command
+        // cannot skip dispatches), `mv_only` drops every non-matvec dispatch,
+        // `force_bar` keeps the barrier between consecutive matvecs that the
+        // graph normally omits, `skip` omits those non-matvec op ids.
+        struct Arm {
+            name: &'static str,
+            items: bool,
+            mv_only: bool,
+            force_bar: bool,
+            skip: Vec<u32>,
+        }
+        let mut arms: Vec<Arm> = vec![
+            Arm { name: "recorded", items: false, mv_only: false, force_bar: false, skip: vec![] },
+            Arm { name: "items", items: true, mv_only: false, force_bar: false, skip: vec![] },
+            Arm { name: "matvecs", items: true, mv_only: true, force_bar: false, skip: vec![] },
+            Arm { name: "matvecs_bar", items: true, mv_only: true, force_bar: true, skip: vec![] },
+            Arm { name: "full_bar", items: true, mv_only: false, force_bar: true, skip: vec![] },
+        ];
+        for op in &ops {
+            arms.push(Arm { name: "ablate", items: true, mv_only: false, force_bar: false, skip: vec![*op] });
+        }
+        let run_arm = |graph: &mut GpuDecode, arm: &Arm| -> anyhow::Result<(f64, f64)> {
+            graph.debug_max_steps = if arm.items { Some(steps) } else { None };
+            graph.debug_only_matvecs = arm.mv_only;
+            graph.debug_force_barriers = arm.force_bar;
+            graph.debug_skip_ops = arm.skip.clone();
+            let _ = graph.step(&gpu, &g, pos, pos)?;
+            let t = std::time::Instant::now();
+            let mut gpu_sum = 0.0f64;
+            for _ in 0..per {
+                let (_, gs) = graph.step(&gpu, &g, pos, pos)?;
+                gpu_sum += gs;
+            }
+            Ok((t.elapsed().as_secs_f64() / per as f64 * 1e3, gpu_sum / per as f64 * 1e3))
+        };
+        let mut samples: Vec<Vec<(f64, f64)>> = arms.iter().map(|_| Vec::new()).collect();
+        for r in 0..rounds {
+            for (a, arm) in arms.iter().enumerate() {
+                samples[a].push(run_arm(&mut mv, arm)?);
+            }
+            eprintln!("breakdown round {}/{}", r + 1, rounds);
+        }
+        let med = |v: &[(f64, f64)]| -> (f64, f64) {
+            let m = |f: &dyn Fn(&(f64, f64)) -> f64| {
+                let mut x: Vec<f64> = v.iter().map(f).collect();
+                x.sort_by(|a, b| a.total_cmp(b));
+                x[x.len() / 2]
+            };
+            (m(&|s| s.0), m(&|s| s.1))
+        };
+        let mut named = Vec::new();
+        for (a, arm) in arms.iter().enumerate().take(5) {
+            let (wall, gpu_ms) = med(&samples[a]);
+            named.push(serde_json::json!({ "arm": arm.name, "wall_ms": wall, "gpu_ms": gpu_ms }));
+            println!("{:<12} {:.3} ms/token (gpu {:.3})", arm.name, wall, gpu_ms);
+        }
+        let (rec_wall, rec_gpu) = med(&samples[0]);
+        let (items_wall, items_gpu) = med(&samples[1]);
+        println!(
+            "recorded path {:.3} ms/token (gpu {:.3}) | item path {:.3} ms/token (gpu {:.3}); {rounds} rounds x {per} tokens at pos {pos}",
+            rec_wall, rec_gpu, items_wall, items_gpu
+        );
+        let mut rows = Vec::new();
+        for (a, op) in ops.iter().enumerate() {
+            let (wall, gpu_ms) = med(&samples[5 + a]);
+            let count = table.iter().filter(|r| !r.0 && r.2 == *op).count();
+            rows.push(serde_json::json!({
+                "op": op,
+                "count": count,
+                "ablated_wall_ms": wall,
+                "ablated_gpu_ms": gpu_ms,
+                "cost_ms": items_wall - wall,
+                "cost_us_each": (items_wall - wall) / count as f64 * 1e3,
+            }));
+        }
+        rows.sort_by(|a, b| b["cost_ms"].as_f64().unwrap_or(0.0).total_cmp(&a["cost_ms"].as_f64().unwrap_or(0.0)));
+        let small_total: f64 = rows.iter().map(|r| r["cost_ms"].as_f64().unwrap_or(0.0)).sum();
+        println!(
+            "item path {:.3} ms/token: matvecs + fixed {:.3} ms | ablated small ops {:.3} ms across {} classes",
+            items_wall,
+            items_wall - small_total,
+            small_total,
+            rows.len()
+        );
+        for r in rows.iter().take(30) {
+            println!(
+                "  op {:<10} x{:<3} {:8.3} ms  ({:7.1} us each)",
+                if r["op"] == u32::MAX { "dyn".to_string() } else { r["op"].to_string() },
+                r["count"],
+                r["cost_ms"].as_f64().unwrap_or(0.0),
+                r["cost_us_each"].as_f64().unwrap_or(0.0)
+            );
+        }
+        let json = serde_json::json!({
+            "model": model.display().to_string(),
+            "steps": steps,
+            "rounds": rounds,
+            "per_round_tokens": per,
+            "pos": pos,
+            "recorded_wall_ms": rec_wall, "recorded_gpu_ms": rec_gpu,
+            "items_wall_ms": items_wall, "items_gpu_ms": items_gpu,
+            "arms": named,
+            "small_ops_ms": small_total,
+            // (is_matvec, pipe index, first push word, groups) in dispatch order
+            "table": table.iter().map(|r| serde_json::json!([r.0, r.1 as u64, r.2, r.3])).collect::<Vec<_>>(),
+            "rows": rows,
+        });
+        std::fs::write(&out_path, serde_json::to_vec_pretty(&json)?)?;
+        println!("wrote {out_path}");
+    }
+
     Ok(())
 }

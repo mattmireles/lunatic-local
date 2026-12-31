@@ -68,10 +68,26 @@ pub struct GpuDecode {
     pub debug_max_steps: Option<usize>,
     /// debug: time only the matvec dispatches (garbage output, valid timing)
     pub debug_only_matvecs: bool,
+    /// debug: omit every non-matvec dispatch whose first push word (elementwise
+    /// op id; `u32::MAX` for the dynamic rope/KV/attend pushes) is listed here.
+    /// Ablation timing only: the remaining graph runs on stale activations.
+    pub debug_skip_ops: Vec<u32>,
+    /// debug: put the buffer barrier before every dispatch, including between
+    /// consecutive matvecs. Timing only: prices the drain bubble at a barrier.
+    pub debug_force_barriers: bool,
     lane_plan: Vec<std::sync::Arc<cpu_lane::Wave>>,
     /// (out keep-idx, wave parity) -> staging keep-idx (CPU-written rows)
     staging_of: std::collections::HashMap<(usize, usize), usize>,
     pub(crate) role_idx: std::collections::HashMap<&'static str, (usize, usize)>, // (keep idx, floats)
+}
+
+/// First push word of a recorded dispatch: the elementwise op id. A dynamic
+/// (rope / KV append / attend) push has no word in the step list and reads as `u32::MAX`.
+fn push_op(push: &[u8]) -> u32 {
+    match push.get(..4) {
+        Some(w) => u32::from_le_bytes([w[0], w[1], w[2], w[3]]),
+        None => u32::MAX,
+    }
 }
 
 fn push_pipe(pipes: &mut Vec<Pipe>, p: Pipe) -> usize {
@@ -1048,6 +1064,8 @@ impl GpuDecode {
             ctx,
             debug_max_steps: None,
             debug_only_matvecs: false,
+            debug_skip_ops: Vec::new(),
+            debug_force_barriers: false,
             lane,
             lane_plan,
             staging_of: staging_of.clone(),
@@ -1122,6 +1140,7 @@ impl GpuDecode {
         let limit = self.debug_max_steps.unwrap_or(self.steps.len());
         let mut items: Vec<vk::Item> = Vec::with_capacity(limit + 4);
         let mut prev_was_mv = false;
+        let skip = |push: &[u8]| !self.debug_skip_ops.is_empty() && self.debug_skip_ops.contains(&push_op(push));
         for s in self.steps.iter().take(limit) {
             match s {
                 Step::Fixed(pi, push, groups) => {
@@ -1129,22 +1148,25 @@ impl GpuDecode {
                     if self.debug_only_matvecs && !is_mv {
                         continue;
                     }
+                    if !is_mv && skip(push) {
+                        continue;
+                    }
                     // Consecutive matvecs in `GpuDecode` always read the same activation plane
                     // and write disjoint role buffers (`ffn_gate`+`ffn_up`, `attn_k`+`attn_v`, `ssm_*`),
                     // so omitting the barrier between them eliminates ~100+ wave-drain bubbles/token!
-                    let bar = !(is_mv && prev_was_mv);
+                    let bar = self.debug_force_barriers || !(is_mv && prev_was_mv);
                     items.push(vk::Item::Dispatch2(&self.pipes[*pi], push, *groups, 1, bar));
                     prev_was_mv = is_mv;
                 }
                 Step::FixedNoBar(pi, push, groups) => {
-                    if self.debug_only_matvecs {
+                    if self.debug_only_matvecs || skip(push) {
                         continue;
                     }
                     items.push(vk::Item::Dispatch2(&self.pipes[*pi], push, *groups, 1, false));
                     prev_was_mv = false;
                 }
                 Step::Dyn(pi, groups, _, _) => {
-                    if self.debug_only_matvecs {
+                    if self.debug_only_matvecs || self.debug_skip_ops.contains(&u32::MAX) {
                         continue;
                     }
                     items.push(vk::Item::Dispatch(&self.pipes[*pi], &dyn_pushes[di], *groups));
@@ -1199,6 +1221,25 @@ impl GpuDecode {
 
     pub fn steps(&self) -> usize {
         self.steps.len()
+    }
+
+    /// debug: one row per dispatch in token order: (is_matvec, pipe index,
+    /// first push word = elementwise op id or `u32::MAX`, groups). Feeds the
+    /// prefix-truncation per-dispatch cost curve in `perf_graph --breakdown`.
+    pub fn step_table(&self) -> Vec<(bool, usize, u32, u32)> {
+        self.steps
+            .iter()
+            .map(|s| match s {
+                Step::Fixed(pi, push, g) | Step::FixedNoBar(pi, push, g) => (
+                    self.is_matvec_pipe(*pi),
+                    *pi,
+                    push_op(push),
+                    *g,
+                ),
+                Step::Dyn(pi, g, _, _) => (false, *pi, u32::MAX, *g),
+                Step::CpuWave(_) | Step::CopySsm(..) | Step::CopyConv(..) => (false, usize::MAX, u32::MAX, 0),
+            })
+            .collect()
     }
 
     /// The residual stream buffer, for parity debugging.

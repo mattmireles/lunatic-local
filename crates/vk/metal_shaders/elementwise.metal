@@ -78,6 +78,69 @@ inline void warp_quant_store_f(
     }
 }
 
+// `ADD_RMS_NORM_QUANT` for `n = 256 * NT`. A per-thread loop that stores each
+// element before loading the next makes the GPU order store -> load, one memory
+// latency per element (2560 floats took 8-13 us in one 256-thread group on an
+// M5 Ultra). Issuing a pass's loads before its first store and unrolling cuts
+// the same arithmetic to ~3 us. Bit-identical to the generic loop: thread t
+// still chains i = t + 256 j in j order, `simd_sum` sees the same lane layout
+// and the 8 partial sums take the same threadgroup tree.
+template <uint NT>
+inline void add_rms_norm_quant_fixed(
+    device float*       A,
+    device float*       B,
+    device float*       W,
+    device float*       V,
+    device float*       O,
+    device const float* Y_add,
+    threadgroup float*  sm,
+    constant Pc&        pc,
+    uint t,
+    uint lane,
+    uint warp
+) {
+    float a[NT];
+    float y[NT];
+    #pragma unroll
+    for (uint j = 0u; j < NT; j++) {
+        uint i = t + 256u * j;
+        a[j] = A[pc.a2 + i];
+        y[j] = Y_add[pc.a2 + i];
+    }
+    float v[NT];
+    float acc = 0.0f;
+    #pragma unroll
+    for (uint j = 0u; j < NT; j++) {
+        v[j] = a[j] + y[j];
+        acc = fma(v[j], v[j], acc);
+    }
+    #pragma unroll
+    for (uint j = 0u; j < NT; j++) A[pc.a2 + t + 256u * j] = v[j];
+    acc = simd_sum(acc);
+    if (lane == 0u) sm[warp] = acc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float tot = (sm[0]+sm[1]) + (sm[2]+sm[3]) + (sm[4]+sm[5]) + (sm[6]+sm[7]);
+    float scale = rsqrt(tot / float(pc.n) + pc.p0);
+    uint d_grp0 = (pc.a0 + pc.a1) >> 5u;
+    // pc.n / 32 groups of 32 over 8 warps: NT per warp, grp = warp + 8 g.
+    float ga[NT];
+    float gw[NT];
+    #pragma unroll
+    for (uint g = 0u; g < NT; g++) {
+        uint i = (warp + 8u * g) * 32u + lane;
+        ga[g] = A[pc.a2 + i];
+        gw[g] = W[i];
+    }
+    #pragma unroll
+    for (uint g = 0u; g < NT; g++) {
+        uint grp = warp + 8u * g;
+        uint i   = grp * 32u + lane;
+        float yy = ga[g] * scale * gw[g];
+        O[pc.a1 + i] = yy;
+        warp_quant_store_f(yy, lane, d_grp0 + grp, B, V);
+    }
+}
+
 kernel void main0(
     device float*       A       [[buffer(0)]],
     device float*       B       [[buffer(1)]],
@@ -219,6 +282,19 @@ kernel void main0(
             return;
         }
         case ADD_RMS_NORM_QUANT: {
+            // Fast path for n = 256 * NT: identical arithmetic (thread t still chains
+            // i = t + 256 j in j order; same simd / threadgroup tree), but every load of
+            // a pass is issued before the pass's first store.
+            switch (pc.n) {
+                case 1024u: add_rms_norm_quant_fixed<4u>(A, B, W, V, O, Y_add, sm, pc, t, lane, warp); return;
+                case 2048u: add_rms_norm_quant_fixed<8u>(A, B, W, V, O, Y_add, sm, pc, t, lane, warp); return;
+                case 2560u: add_rms_norm_quant_fixed<10u>(A, B, W, V, O, Y_add, sm, pc, t, lane, warp); return;
+                case 3072u: add_rms_norm_quant_fixed<12u>(A, B, W, V, O, Y_add, sm, pc, t, lane, warp); return;
+                case 4096u: add_rms_norm_quant_fixed<16u>(A, B, W, V, O, Y_add, sm, pc, t, lane, warp); return;
+                case 5120u: add_rms_norm_quant_fixed<20u>(A, B, W, V, O, Y_add, sm, pc, t, lane, warp); return;
+                case 6144u: add_rms_norm_quant_fixed<24u>(A, B, W, V, O, Y_add, sm, pc, t, lane, warp); return;
+                default: break;
+            }
             float acc = 0.0f;
             for (uint i = t; i < pc.n; i += 256u) {
                 float v = A[pc.a2 + i] + Y_add[pc.a2 + i];
