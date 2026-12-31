@@ -42,6 +42,21 @@ Use a separate, empty `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` for each re
 
 The single-binary split experiment remains useful because the test varied the prefill cuts within one executable. On M1 and M2 Ultra, the [standalone patch](https://github.com/lunaroute/lunatic-local/pull/392) also passed forced eviction, interrupted extension, equal-cut state checks and 17 teacher-forced steps with the [Qwen3.5-0.8B checkpoint](https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/tree/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0), SHA-256 `bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517`. Neither machine changed a sampled draw under the 225 + 4 partition, although both had a maximum absolute logit difference of 0.375585.
 
+### Returning to a long prompt with the default budget
+
+On M2 Ultra and M4 Max the [history draft](https://github.com/lunaroute/lunatic-local/pull/392) at `835f33a` replayed **3,072 rows** on each return to the fourth conversation. Upstream `bb7b9da` restored every row. Use Qwen3.5-0.8B Q4_K_M, Metal, one slot, context 16,384, no drafter or projector, an in-memory sidecar and the default cache budget. Send ten sequential `/v1/completions` requests in order A B C D A D B D C D with temperature zero and a one-token output limit. For A through D, use offsets 0 through 3 and token IDs `[15 + (offset + j) % 10 for j in range(15872)]`.
+
+| Chip | D hit on all three returns, upstream → draft | Median client latency on those returns |
+| --- | ---: | ---: |
+| M2 Ultra | 15,872 → 12,800 | 2.35 → 2,060.06 ms |
+| M4 Max | 15,872 → 12,800 | 2.08 → 1,143.54 ms |
+
+A, B and C returned in full on both builds. All 20 paired replies matched. Engine reports agreed with response headers and usage. This diagnostic used one server lifetime per build per chip with opposite build orders and identical timing hooks. It isolates a missed checkpoint and does not measure the average effect across workloads.
+
+A host replay with 12,288 KV bytes per row, 10,764,288 recurrent bytes per checkpoint and 993,280 bytes per final logit row puts resident storage at 917,600,256 bytes when D reaches 12,800. Allocating the next 13,312-row KV block exceeds 1 GiB by 7,436,288 bytes. The four complete banks and sixteen checkpoints would fit in 956,342,272 bytes after publication. The temporary copy is what prevents growth.
+
+A shorter growth step can lose more than it saves. On both chips an isolated two-bank diagnostic set the budget **below the automatic minimum** at 48,676,864 bytes, 4,096 bytes short of fitting two old banks plus a 1,024-row replacement. The unchanged allocator retained A and B at 512 rows each. Reopening B at 529 rows and then A at 512 replayed 17 and zero rows. Requesting 768 rows for the replacement retained B at 529 but took A’s recurrent buffers, so the same revisits replayed zero and 512. Raising the original cap by 4,096 bytes had the same eviction effect. All 248,320 logit values matched bit for bit within each device. Measure both returns.
+
 ### Isolated control
 
 **The corrected comparison does not support a performance claim.** On M4 Max, 7 client medians exceeded the [3% regression limit](../Plans/001-inference-throughput-and-latency-plan.md#success-criteria). The greedy chat retry took 32.490 → 34.838 ms end to end (+7.23%). End-to-end sampled chat return took 78.962 → 83.509 ms (+5.76%). No M1 or M2 Ultra client median exceeded that limit. On M2 Ultra the maximum server send gap increased 15.89%, from 42.627 to 49.401 ms.
@@ -104,11 +119,21 @@ A scheduler probe cannot warm an all-sampled conversation. On an idle no-draft T
 
 One linear Global history cannot promise hits across alternating conversations. A genuine paged wave bypasses that history. At 255, 256 and 257 tokens, test the partially filled page and the page needed to consume the first emitted token. A capacity refusal must leave active streams intact.
 
+At [upstream `bb7b9da`](https://github.com/lunaroute/lunatic-local/blob/bb7b9dad412fb4887fa9b45853baa204cb2198bb/crates/serve/src/lib.rs#L440-L447) the CUDA graph supplies a zero reuse hint for Glimmer. An eligible lone sampled request can enter the [multi-slot path](https://github.com/lunaroute/lunatic-local/blob/bb7b9dad412fb4887fa9b45853baa204cb2198bb/crates/serve/src/lib.rs#L7051-L7060) and [start at zero](https://github.com/lunaroute/lunatic-local/blob/bb7b9dad412fb4887fa9b45853baa204cb2198bb/crates/cuda/src/glimmer.rs#L7307-L7334). A missed hit on that turn leaves the reuse target unmet. Check the next greedy turn separately for a lost checkpoint.
+
+A host replay of a proposed precision-aware handoff rejected 32 of 384 strict extensions on arithmetic grounds. The decisive fact is whether a prior launch of at least 128 rows used MXFP8. Two launches of 64 rows or 127 followed by one can restore all 128 rows on the FP16 path. A 256-row checkpoint built as 64 + 64 + 128 with an MXFP8 final launch can still restore an earlier compatible 128-row checkpoint. A mode mismatch alone does not determine the restored count. This fixture simulates launch histories and does not establish kernel behavior or the frequency of misses.
+
 ## CUDA slot and response accounting
 
 In [the server](../../crates/serve/src/lib.rs), reserve free slots for the longest eligible strict extensions before assigning misses. Use queue order for ties. Keep snapshot recency across idle drains. For [Qwen3.5](../../crates/cuda/src/qwen35.rs) and [Qwen4 GGUF](../../crates/cuda/src/qwen4.rs), a seeded test must span both prefill and decode. A repeated random draw can escape a one-token test.
 
 Only the row that actually performed the work knows the restored count. Publish its report before checking for an immediate stop. Test a miss and hit in both orders. An identical prompt is ineligible for strict chat restore. In-wave duplication and the Qwen4 HF multi-slot bypass get zero cross-request credit.
+
+### Explicit zero seeds on CUDA host paths
+
+[The server preserves the request seed](https://github.com/lunaroute/lunatic-local/blob/bb7b9dad412fb4887fa9b45853baa204cb2198bb/crates/serve/src/lib.rs#L26-L53). [The Qwen3.5 tensor-parallel text path](https://github.com/lunaroute/lunatic-local/blob/bb7b9dad412fb4887fa9b45853baa204cb2198bb/crates/cuda/src/engine.rs#L3936-L3957) can then pass zero to the host draw helper. With five equal logits, temperature 0.7, top-k 5 and top-p 1, upstream chose token zero on all 17 draws and the state stayed at zero. The model RNG maps zero to one and starts with token 1.
+
+[PR #393](https://github.com/lunaroute/lunatic-local/pull/393) initializes a zero state at the draw, preserving the greedy path and request fields. A CPU comparison against the original helper matched every draw and resulting state for 32,770 nonzero starting states over 32 steps each. The [Linux job](https://github.com/mattmireles/lunatic-local/actions/runs/52971730792/job/164009180730) ran the new regression and existing rejection-sampling distribution test. This covers host code only.
 
 ### Measure slot selection before counting GPU hits
 
