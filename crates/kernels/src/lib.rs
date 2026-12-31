@@ -761,9 +761,19 @@ pub fn matvec_with_metal_tiles(
     matvec_with_metal_tiles_opts(gpu, sc, plan, x, q8, sa, out, hy_mt3, hy_mt3)
 }
 
-/// `LUNATIC_MV_TWO_ROWS=0|1` overrides the two-rows-per-simdgroup matvec tile.
-static MV_TWO_ROWS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-    std::env::var("LUNATIC_MV_TWO_ROWS").map(|v| v != "0").unwrap_or(true)
+/// `LUNATIC_MV_TWO_ROWS=0|1` selects the two-rows-per-simdgroup tile of the
+/// decode matvecs; unset takes each kernel's measured default. The K-quant matvec
+/// (`gemv_kq`) defaults to one row per simdgroup: in isolated runs on an M1, an
+/// M2 Ultra and an M4 Max the Qwen3.5 0.8B and 4B decode tokens were 9.0 and 7.1
+/// percent shorter on the M2 Ultra and no slower elsewhere, with identical
+/// greedy output (README/Notes/decode-roofline.md). Hy-MT3 keeps two rows. The
+/// `gemv_id_misc` formats keep two rows until they are measured.
+static MV_TWO_ROWS: std::sync::LazyLock<Option<bool>> = std::sync::LazyLock::new(|| {
+    std::env::var("LUNATIC_MV_TWO_ROWS").ok().and_then(|v| match v.as_str() {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    })
 });
 
 /// `LUNATIC_MV_WG=64..=1024` (a multiple of 32) overrides the threadgroup size of
@@ -818,7 +828,7 @@ pub fn matvec_with_metal_tiles_opts(
         let hy_q6_512 = cfg!(target_os = "macos") && hy_mt3 && matches!(k, 2048 | 6144) && fmt == 7;
         let nb1_q6 = cfg!(target_os = "macos") && allow_metal_2row && fmt == 7 && k == 256;
         let two_rows = cfg!(target_os = "macos")
-            && *MV_TWO_ROWS
+            && MV_TWO_ROWS.unwrap_or(hy_mt3)
             && ((hy_mt3 && matches!(k, 2048 | 6144) && fmt == 5)
                 || (allow_metal_2row && matches!(fmt, 5 | 6) && plan.rows >= 512 && k % 256 == 0));
         let spec5 = if nb1_q6 {
@@ -868,7 +878,7 @@ pub fn matvec_with_metal_tiles_opts(
             };
             let nb1_q6 = cfg!(target_os = "macos") && allow_metal_2row && fmt == 7 && k == 256;
             let two_rows = cfg!(target_os = "macos")
-            && *MV_TWO_ROWS
+            && MV_TWO_ROWS.unwrap_or(hy_mt3)
                 && allow_metal_2row
                 && matches!(fmt, 5 | 6)
                 && plan.rows >= 512
@@ -989,7 +999,7 @@ pub fn matvec_with_metal_tiles_opts(
             let o_rw = gpu.alloc(4)?;
             gpu.write_buf(&o_rw, bytemuck::bytes_of(&1.0f32))?;
             let two_rows = cfg!(target_os = "macos")
-            && *MV_TWO_ROWS
+            && MV_TWO_ROWS.unwrap_or(true)
                 && allow_metal_2row
                 && plan.rows >= 128
                 && matches!(
