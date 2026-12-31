@@ -129,6 +129,28 @@ LUNATIC_SLOTS=7 LUNATIC_NO_BATCH_PREFIX=1 check_nvfp4_fixture 6
 
 Each serial run passed. Both cases failed together in all nine parallel controls and all three controls with inherited settings. All 72 parallel checks passed with `65b8dfe`. This isolates the six tests from each other. A local lock cannot protect unrelated readers of the process environment. A separate file now holds the corrupt header so that a valid snapshot with the wrong slot count is tested independently.
 
+## Comparing the 17 PRs against the same upstream revision
+
+The [verification commit](https://github.com/mattmireles/lunatic-local/commit/110b95c2943ff9881cfc7d8eec699be2fd1eeecb) carries the crate sources from #388–399, #401–403 and #406–407 together on [`73c3c8d`](https://github.com/lunaroute/lunatic-local/commit/73c3c8d6b26d2aeebdc8e7954ec4831e11902f11). Two CUDA changes remain drafts. Use the command below on the upstream revision and the verification commit, in separate clean checkouts and build directories. The fork has its own workflow trigger. The crate sources match the tree used on the Mac.
+
+```sh
+unset LUNATIC_FORCE_NO_GPU LUNATIC_REQUIRE_GPU
+export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+export MACOSX_DEPLOYMENT_TARGET=15.0
+cargo test --release --workspace --locked --features metal --no-fail-fast
+```
+
+| M5 Ultra source tree | Passed | Failed | Ignored |
+| --- | ---: | ---: | ---: |
+| Upstream `b2da642` | 1,428 | 58 | 155 |
+| Combined `6b708fa` | 1,445 | 48 | 158 |
+
+The counts sum test summaries, including subprocesses. The upstream counts cover 252 summaries and exclude a separate stall. On `73c3c8d` the Qwen3.5 parity case waited inside `wait_shared_event` in both process samples (487/487 and 332/332 observations). I stopped the affected binary after 86 seconds and let the suite continue. Both cases in that binary passed in 1.44 seconds with the PRs. The combined run reported 253 summaries. The stacks locate the wait but do not establish a single cause.
+
+All 48 failures in the combined run also failed on the same upstream revision. Another 10 failed on upstream and passed in the combined run. The three additional ignored cases are new model-dependent Qwen3.5 tests in #398 and #399. No existing test was newly ignored. The runs used separate compile roots. Compare by executable and test name. Some tests are timing sensitive and a passing test may have taken an early return.
+
+The combined M5 build compiled eight Metal 4 shader configurations and passed the arm64 package checks. [Linux CI](https://github.com/mattmireles/lunatic-local/actions/runs/52999388010/job/164101548564) recorded 1,717 passes, 0 failures and 177 ignored with Vulkan and CUDA enabled. GitHub reported that no hosted Mac acquired the job, so the overall workflow failed. Hardware CUDA parity remains open. No package was published.
+
 ## Unresolved issues
 
 The server lane suite failed 20 of 33 tests even on the original revision. The fixture requested six slots, selecting another mode. Matching the server’s lane count got past initialization but four token checks still failed. An experimental single-slot history fixture also left seven Qwen4 tests failing. Neither fixture change is part of the upstream contributions. Dory2 parity and a compact LM head rejection threshold also failed on the original revision. Preserve the existing thresholds when investigating these failures.
