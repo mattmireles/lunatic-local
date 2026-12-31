@@ -73,16 +73,18 @@ The ordering cost agrees with the Qween measurement for its own decoder: about 5
 
 `LUNATIC_MV_TWO_ROWS=0` gives each simdgroup one output row instead of two. Isolated Botnet runs, three repetitions per configuration, greedy output identical to stock for every configuration on every chip:
 
-| Chip | Model | Stock ms | One row per simdgroup | Change |
+| Chip | Model | Two rows (stock), ms | One row per simdgroup, ms | Change |
 | --- | --- | ---: | ---: | ---: |
-| M2 Ultra | 4B | 10.35 | 9.43 | -9.0 percent |
-| | 0.8B | 3.73 | 3.46 | -7.1 percent |
-| M1 | 4B | 54.8 | 53.5 | -2.5 percent |
+| M2 Ultra, two jobs | 4B | 10.35 and 10.31 | 9.43 and 9.39 | -9.0 and -8.9 percent |
+| | 0.8B | 3.73 and 3.71 | 3.46 and 3.45 | -7.1 and -7.2 percent |
+| M1, one job | 4B | 54.8 | 53.5 | -2.5 percent |
 | | 0.8B | 12.11 | 12.06 | -0.4 percent |
-| M4 Max | 4B | 10.30 | 10.25 | -0.5 percent |
-| | 0.8B | 2.83 | 2.76 | -2.2 percent |
+| M4 Max, two jobs | 4B | 10.30 and 10.24 | 10.25 and 10.22 | -0.5 and -0.2 percent |
+| | 0.8B | 2.83 and 2.80 | 2.76 and 2.85 | -2.2 and +2.0 percent |
+| M5 Ultra, local pairs under the GPU lock | 4B | 5.65 | 5.48 | -2.9 percent, faster in 5 of 6 pairs |
+| | 0.8B | 2.41 | 2.28 | -5.2 percent, faster in 5 of 6 pairs |
 
-Changing only the threadgroup size (64 to 1024 threads) moved nothing outside 1 percent on these three chips. The M5 Ultra, M6, M1 Air and M2 Air sweeps are still queued.
+The stock tile itself moves 1 to 2 percent between jobs on the M4 Max, so that chip neither gains nor loses measurably. Changing only the threadgroup size (64 to 1024 threads) moved nothing outside 1 percent on these three chips. The M6, M1 Air and M2 Air sweeps are still queued.
 
 ### Matvec duration by shape
 
@@ -99,7 +101,20 @@ Changing only the threadgroup size (64 to 1024 threads) moved nothing outside 1 
 
 The head streams at 92 percent of the measured read on the M2 Ultra and 98 percent on the M4 Max. Every medium matrix takes a nearly fixed 40 to 100 us whatever its size between 5.6 and 18.5 MiB: at the head's rate the 12.7 MiB matvecs would take 17 us on the M2 Ultra and 34 us on the M4 Max. A 4B token has 144 such medium dispatches, so this floor is the largest remaining cost on those chips. The two 80 KiB projections in each linear layer cost 0.9 ms per token on the M2 Ultra and 0.6 ms on the M4 Max when drained one by one; in the graph they share a submission with the larger input projection.
 
-Removing four block pairs of loads in flight per lane in `gemv_kq` (loads issued four pairs ahead of their math, same arithmetic order) made the 4B token 22 percent slower on the M5 Ultra (median 5.52 against 6.77 ms in five pairs); two pairs ahead changed nothing. More loads in flight per lane is not the fix.
+Removing four block pairs of loads in flight per lane in `gemv_kq` (loads issued four pairs ahead of their math, same arithmetic order) made the 4B token 22 percent slower on the M5 Ultra (median 5.52 against 6.77 ms in five pairs); two pairs ahead changed nothing. `#pragma unroll 4` on the same loop made an M4 Max 2.9 percent slower on the 4B (slower in 5 of 5 pairs) and 5.0 percent slower on the 0.8B (slower in 4 of 5). More loads in flight per lane is not the fix. The cause was not measured; the plausible one is register pressure, since both changes add live registers and the threadgroup size sweep moved nothing.
+
+### Prefill throughput
+
+`perf_graph --pp N` on stock 0.9.0, isolated runs, the average of three trials per repetition; the repetitions agreed within 0.2 percent except where a range is given:
+
+| Chip | Model | 512 tokens | 4,096 tokens | 16,384 tokens |
+| --- | --- | ---: | ---: | ---: |
+| M2 Ultra | 0.8B | 4,880 tok/s | 3,780 tok/s | 2,110 tok/s |
+| | 4B | 1,140 tok/s | 1,004 tok/s | 704 tok/s |
+| M4 Max | 0.8B | 6,910 to 7,050 tok/s | 5,830 to 5,920 tok/s | 3,530 to 3,700 tok/s |
+| | 4B | 1,270 to 1,320 tok/s | 1,160 to 1,200 tok/s | 891 tok/s |
+
+A 16K-token prompt into the 4B model takes 23 s on the M2 Ultra and 18 s on the M4 Max before the first token. This note does not say how far that is from the compute ceiling: the FP16 matmul reference in the receipts is a plain simdgroup kernel that reaches only 6.4 TFLOPS on the M5 Ultra, so it is a lower bound, not a roof.
 
 ### Root cause
 

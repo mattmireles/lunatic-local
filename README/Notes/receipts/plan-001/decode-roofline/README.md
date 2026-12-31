@@ -10,5 +10,7 @@ Standalone Metal programs behind the claims in [decode roofline](../../decode-ro
 | `normvar2 normvar.metal cur 256 1000 check` against `cur_fix` | the norm kernel's generic loop and the unrolled path: time and bit-identical outputs |
 | `gridbar x 64 1024 2000` | one grid barrier inside a persistent kernel, all threadgroups resident |
 | `spinchain 320 2867 256 8 5` | a consumer that spins on the previous kernel's flag: hangs when the consumer fills the slots the producer needs, so run it under a timeout |
+| `matmul matmul.metal 4096 5` | a plain simdgroup_matrix FP16 matmul: 6.4 TFLOPS on the M5 Ultra, a lower bound on what the chip can do, not a roof |
+| `m4foot` (in the roofline worktree's `tmp/membench`, not kept here) | the physical footprint after creating each Metal 4 object: 4 MiB in total, so the Metal runtime memory of a Lunatic process appears when pipelines are built and run, not when the device is opened |
 
 Measured on the M5 Ultra on 2026-12-31: streaming read 1.03 to 1.12 TB/s; one dependent dispatch 2.7 us at 512 threads; a grid barrier 2.2 to 2.4 us; the norm kernel 7.9 us with the generic loop and 3.1 us unrolled with identical outputs. The Metal compiler on macOS 27.3.1 rejects every atomic memory order except `memory_order_relaxed`.
