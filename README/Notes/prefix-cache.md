@@ -76,7 +76,33 @@ Each cell is the median client time in milliseconds over five process medians wi
 
 When changing eviction policy, recheck the anchor index after eviction. Account for both KV buffers while they coexist during growth. An impossible save should leave every conversation intact.
 
-The safe copy boundary is the last row restored or successfully copied to this bank. Even an unchanged token run can produce different floating-point state after a different prefill split. If a shorter prompt recomputes the interior of a longer bank, preserve the bank and skip the interior save. Retain its identity and only the rows already proven equal. The next save must copy every row after that boundary. Combining fresh recurrent state with old KV can publish a checkpoint no evaluation produced.
+The safe copy boundary is the last row restored or successfully copied to this bank. Even unchanged tokens can produce different floating-point state after a different prefill split. Combining fresh recurrent state with old KV can publish a checkpoint no evaluation produced.
+
+### Replaying an unscored prime
+
+Prime 197 rows, prime the next 28, then use an unrelated conversation to evict the 197-row anchor. The remaining 225-row prime can continue a longer prompt, but has no logits for an exact score. Scoring it must start at zero. Upstream `bb7b9da` reported 225 skipped rows and kept the old split KV beside the new recurrent state. Checking only the saved score misses the error.
+
+Replay all 225 rows in one prefill, then add four rows. Compare the live and restored paths with that same split. Collect a full logit vector, teacher-force 17 more tokens, and sample each of the 18 vectors at seed 947, temperature 0.6, top-k 40 and top-p 0.95. For the 0.8B Q4_K_M file from the eviction test, this checks 4,469,760 elements per machine. Here each result compares two paths on one machine.
+
+| Device | Upstream differing logits | Upstream differing draws | [PR #398](https://github.com/lunaroute/lunatic-local/pull/398) at `2b318f2` |
+| --- | ---: | ---: | --- |
+| M1 | 4,469,750 | 2 | Both zero |
+| M2 Ultra | 4,469,750 | 2 | Both zero |
+| M4 Max | 4,469,746 | 1 | Both zero |
+
+On each chip the revised restore also had zero differing KV, convolution and recurrent bytes. The split and whole-prefill states themselves still differed, as intended. A separate 17 → 1,553 → 1,554 case checks a shorter score inside a longer bank. Returning to the shorter score after an unrelated request originally replayed 1,536 rows in a candidate that skipped every interior save. Allow a second bank for a recomputed endpoint when both fit. Without spare space the shorter score can still replace the longer branch.
+
+Append [replay_probe.rs](fixtures/replay_probe.rs) to `crates/model/src/qwen35_metal.rs` in a disposable copy of either revision. Set `QWEN35_GGUF` as for the eviction test.
+
+```sh
+LUNATIC_SINGLE_BANK=0 LUNATIC_SIDECAR=memory RUST_MIN_STACK=33554432 \
+  cargo test --release --locked --features metal -p model --lib \
+  qwen35_metal::anchor_control -- --ignored --exact --nocapture --test-threads=1
+```
+
+Check the counters even when the diagnostic exits successfully. The three `upgrade` rows include a 993,280-byte logits vector. The `extend` cases grow within existing KV. The `impossible` save needs 24,340,480 bytes even after dropping the previous anchor, against an 18,049,024-byte cap. Artificial caps expose separate accounting defects on both revisions. These counters record final charges, so they cannot establish transient allocation safety.
+
+Combining #392 and #398 at tree `6c88585` kept all 200 paired one-token replies and 240 return counts on M4 Max and M2 Ultra in the four-conversation test above. The M2 Ultra ABC returns after extending D regressed from 2.513 ms to 2.668 ms against `bb7b9da` (+6.17%, slower in four of five pairs), exceeding the 3% control limit. On M4 Max that group went from 2.154 to 2.176 ms (+1.04%). Treat these as correctness findings and preserve the regression when reporting further comparisons.
 
 ### Growth under pressure in the withdrawn draft
 
@@ -190,11 +216,19 @@ The residual subtracts elapsed time to the last server send from total client ti
 
 ### A penalty can leave the draft behind
 
-On a draft-loaded Qwen3.5 engine, a presence penalty sends generation through the target alone. Its 17 generated tokens extend the target state without extending the draft. A checkpoint that credits those rows on the next turn would skip the work needed to rebuild the draft.
+On a draft-loaded Qwen3.5 engine, a presence penalty sends generation through the target alone. For 17 emitted tokens, 16 enter the target cache before generation stops. None of those 16 enters the draft cache. A checkpoint that credits those rows on the next turn would skip the work needed to rebuild the draft.
 
 The [Metal test in the earlier draft of PR #392](https://github.com/lunaroute/lunatic-local/pull/392/commits/edd9fe942d8db0f38f6b0d787b09cd13512a6cb5) opens the [4B Q4_K_M target](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/tree/e87f176479d0855a907a41277aca2f8ee7a09523) with the [six-layer Q4_K_M draft](https://huggingface.co/Anbeeld/Qwen3.5-4B-DFlash-GGUF/tree/a79bafa7f383f8627f925250f547fe1ebbc43ff6). It uses a 2,048-token context, full draft vocabulary, in-memory sidecar, temperature 0.6, penalty 0.75 and seed 947. After switching to a different 160-token prompt, the original conversation restored 128 of 145 rows and recomputed 17.
 
 M2 Ultra and M4 Max each matched a cache-disabled reference with the same cuts. Both matched all 3,563,520 draft KV bytes, 32,276,480 target-state bytes, 248,320 logits and the next 17 output tokens. This checks a single prompt with a full draft vocabulary. It does not establish latency or shortlist parity.
+
+[PR #399](https://github.com/lunaroute/lunatic-local/pull/399) isolates the publication fix at `c3176f7`. On M1, M2 Ultra and M4 Max, `bb7b9da` credited 144 reusable rows against 128 injected. All three returned 128 under the fix, replayed the 17 tokens after an intervening 160-token conversation, and matched all bytes, logits and continuation tokens above. Use the earlier target and draft with a full vocabulary. Append [draft_penalty.rs](fixtures/draft_penalty.rs) in a disposable copy for the byte comparison. The public test uses the shorter `dflash_penalty_keeps_only_the_injected_prefix` case.
+
+```sh
+LUNATIC_SINGLE_BANK=0 LUNATIC_SIDECAR=memory LUNATIC_DFLASH_VOCAB=0 RUST_MIN_STACK=33554432 \
+  cargo test --release --locked --features metal -p model --lib \
+  qwen35_metal::metal_dflash_penalty_switch_restores_only_injected_rows -- --ignored --exact --test-threads=1
+```
 
 ## CUDA Glimmer handoff
 
