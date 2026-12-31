@@ -189,6 +189,12 @@ fn mm_fmt(c: Canonical) -> Result<u32> {
     Ok(kernels::qwen4::canonical_mm_fmt(c))
 }
 
+/// The speculative logits buffer is FP16 on macOS because GpuPrefill's LM-head and
+/// PF_BATCH_ARGMAX paths both use `lm_f16 = cfg!(target_os = "macos")`.
+fn spec_logits_bytes(max_spec: usize, vocab: usize) -> u64 {
+    (max_spec * vocab) as u64 * if cfg!(target_os = "macos") { 2 } else { 4 }
+}
+
 impl GpuPrefill {
     pub fn new(dec: &GpuDecode, g: &Gguf, sc: &Sidecar, gpu: &Gpu, max_batch: usize) -> Result<Self> {
         let cfg = &dec.cfg;
@@ -239,7 +245,7 @@ impl GpuPrefill {
         let use_replay_ssm = cfg!(target_os = "macos") && cfg.d_state == 128;
         let i_bak_ssm  = alloc_bytes(&mut keep, gpu, if use_replay_ssm { 16 } else { ssm_bytes })?;
         let i_bak_conv = alloc_bytes(&mut keep, gpu, conv_bytes)?;
-        let i_logits_spec = alloc_bytes(&mut keep, gpu, (max_spec * vocab * 4) as u64)?;
+        let i_logits_spec = alloc_bytes(&mut keep, gpu, spec_logits_bytes(max_spec, vocab))?;
         let i_am_val_spec = alloc_bytes(&mut keep, gpu, (max_spec * 32 * 4) as u64)?;
         let i_am_idx_spec = alloc_bytes(&mut keep, gpu, (max_spec * 32 * 4) as u64)?;
         let i_spec_out    = alloc_bytes(&mut keep, gpu, (max_spec * 4) as u64)?;
@@ -1803,5 +1809,16 @@ impl GpuPrefill {
             }
         }
         Ok(secs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spec_logits_bytes;
+
+    #[test]
+    fn spec_logits_matches_platform_wire_width() {
+        let per_elem = if cfg!(target_os = "macos") { 2 } else { 4 };
+        assert_eq!(spec_logits_bytes(16, 248_320), 16 * 248_320 * per_elem);
     }
 }

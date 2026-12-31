@@ -72,6 +72,8 @@ pub struct GpuDecode {
     /// (out keep-idx, wave parity) -> staging keep-idx (CPU-written rows)
     staging_of: std::collections::HashMap<(usize, usize), usize>,
     pub(crate) role_idx: std::collections::HashMap<&'static str, (usize, usize)>, // (keep idx, floats)
+    /// False when the optional verify/draft graphs were skipped (text-only Qwen35MetalEngine).
+    verify_built: bool,
 }
 
 fn push_pipe(pipes: &mut Vec<Pipe>, p: Pipe) -> usize {
@@ -159,12 +161,34 @@ fn add_matvec<const HY_MT3: bool, const TWO_ROWS: bool>(
 impl GpuDecode {
     pub fn new(g: &Gguf, cfg: &Config, sc: &Sidecar, gpu: &Gpu, ctx: u32) -> Result<Self> {
         let share = std::env::var("QWEN_CPU_SHARE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
-        Self::with_cpu_share(g, cfg, sc, gpu, ctx, if cfg.hunyuan { 0.0 } else { share })
+        Self::with_cpu_share_opts(g, cfg, sc, gpu, ctx, if cfg.hunyuan { 0.0 } else { share }, true)
+    }
+
+    /// Text-only decode graph without the optional B=3/B=8 verify and MTP draft graphs.
+    /// Qwen35MetalEngine runs prefill/verify through GpuPrefill and never touches them on text turns.
+    pub fn new_light(g: &Gguf, cfg: &Config, sc: &Sidecar, gpu: &Gpu, ctx: u32) -> Result<Self> {
+        let share = std::env::var("QWEN_CPU_SHARE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        Self::with_cpu_share_opts(g, cfg, sc, gpu, ctx, if cfg.hunyuan { 0.0 } else { share }, false)
     }
 
     pub fn has_cpu_lane(&self) -> bool { self.lane.is_some() }
 
+    /// True when the optional verify/draft graphs were allocated.
+    pub fn verify_graph_built(&self) -> bool { self.verify_built }
+
     pub fn with_cpu_share(g: &Gguf, cfg: &Config, sc: &Sidecar, gpu: &Gpu, ctx: u32, share: f32) -> Result<Self> {
+        Self::with_cpu_share_opts(g, cfg, sc, gpu, ctx, share, true)
+    }
+
+    fn with_cpu_share_opts(
+        g: &Gguf,
+        cfg: &Config,
+        sc: &Sidecar,
+        gpu: &Gpu,
+        ctx: u32,
+        share: f32,
+        with_verify: bool,
+    ) -> Result<Self> {
         anyhow::ensure!((0.0..=1.0).contains(&share), "invalid CPU share");
         
         let e = cfg.n_embd as usize;
@@ -953,13 +977,18 @@ impl GpuDecode {
         }
 
         let lane_plan = waves.into_iter().map(std::sync::Arc::new).collect();
-        let v = build_verify(g, cfg, sc, gpu, &keep, &matvecs, &kv_idx, i_ssm, i_conv_state, ctx, 3, false)?;
-        let v8 = if fuse_add_norm && !cfg.hunyuan {
-            Some(build_verify(g, cfg, sc, gpu, &keep, &matvecs, &kv_idx, i_ssm, i_conv_state, ctx, 8, true)?)
+        let (v, v8, mtp) = if with_verify {
+            let v = build_verify(g, cfg, sc, gpu, &keep, &matvecs, &kv_idx, i_ssm, i_conv_state, ctx, 3, false)?;
+            let v8 = if fuse_add_norm && !cfg.hunyuan {
+                Some(build_verify(g, cfg, sc, gpu, &keep, &matvecs, &kv_idx, i_ssm, i_conv_state, ctx, 8, true)?)
+            } else {
+                None
+            };
+            let mtp = build_mtp(g, cfg, sc, gpu, &matvecs, ctx)?;
+            (v, v8, mtp)
         } else {
-            None
+            (Verify::empty(), None, MtpDraft::empty())
         };
-        let mtp = build_mtp(g, cfg, sc, gpu, &matvecs, ctx)?;
 
         // Pre-record the entire static Metal 4 command buffer (`cmd_m1`) using `i_pos_buf` for dynamic RoPE/KV pos!
         let matvec_set: std::collections::HashSet<usize> = mv_idx.values().copied().collect();
@@ -1054,6 +1083,7 @@ impl GpuDecode {
             lane_plan,
             staging_of: staging_of.clone(),
             role_idx,
+            verify_built: with_verify,
         };
         Ok(graph)
     }
@@ -1702,6 +1732,37 @@ pub struct Verify {
     delta_batch_pipe: Option<usize>,
 }
 
+impl Verify {
+    /// Placeholder used when optional verify graphs are skipped; any use fails closed.
+    fn empty() -> Self {
+        Self {
+            steps: Vec::new(),
+            pipes: Vec::new(),
+            keep: Vec::new(),
+            lanes: 0,
+            role: HashMap::new(),
+            debug_max_steps: None,
+            block_ends: Vec::new(),
+            marks: HashMap::new(),
+            q8_idx: HashMap::new(),
+            i_h: Vec::new(),
+            i_argmax: Vec::new(),
+            ssm: 0,
+            conv_state: 0,
+            snap_ssm: Vec::new(),
+            snap_conv: Vec::new(),
+            ssm_len: 0,
+            conv_len: 0,
+            ssm_blk_bytes: 0,
+            conv_blk_bytes: 0,
+            matvec_pipes: std::collections::HashSet::new(),
+            debug_only_matvecs: false,
+            steps_nosnap: Vec::new(),
+            delta_batch_pipe: None,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_verify(
     g: &Gguf,
@@ -1772,10 +1833,29 @@ fn build_verify(
     let i_dummy = alloc(&mut keep, gpu, 4)?;
     gpu.write_buf(&keep[i_dummy], &[0u8; 16])?;
     let ssm_len = n_gdn * hv * sk * sk;
+    let ssm_blk_bytes = (hv
+        * sk
+        * sk
+        * if cfg!(target_os = "macos")
+            && sk == 128
+            && std::env::var("LUNATIC_GDN_F32").ok().as_deref() != Some("1")
+        {
+            2
+        } else {
+            4
+        }) as u64;
     let conv_len = n_gdn * 3 * cd;
     // `fast_v8` uses a single pre-step `snap_ssm[0]` (48.3 MB instead of 724 MB!) + compact `conv_hist` & `gb_hist`!
     let n_ssm_snaps = if fast_v8 { 1 } else { l.saturating_sub(1) };
-    let snap_ssm: Vec<usize> = (0..n_ssm_snaps).map(|_| alloc(&mut keep, gpu, ssm_len).unwrap()).collect();
+    // The snapshot stores one block per GDN layer at the live state width (FP16 on Metal),
+    // matching `Step::CopySsm` and the delta-rule kernel's `snap4_h` offsets.
+    let snap_ssm: Vec<usize> = (0..n_ssm_snaps)
+        .map(|_| {
+            let b = gpu.alloc((n_gdn as u64 * ssm_blk_bytes).max(4)).unwrap();
+            keep.push(b);
+            keep.len() - 1
+        })
+        .collect();
     let snap_conv: Vec<usize> = (0..l.saturating_sub(1)).map(|_| alloc(&mut keep, gpu, conv_len).unwrap()).collect();
     let i_conv_hist = if fast_v8 { alloc(&mut keep, gpu, n_gdn * l * cd)? } else { i_dummy };
     let i_gb_hist   = if fast_v8 { alloc(&mut keep, gpu, n_gdn * l * 2 * hv)? } else { i_dummy };
@@ -2319,18 +2399,8 @@ fn build_verify(
         snap_conv,
         ssm_len,
         conv_len,
-        ssm_blk_bytes: (hv
-            * sk
-            * sk
-            * if cfg!(target_os = "macos")
-                && sk == 128
-                && std::env::var("LUNATIC_GDN_F32").ok().as_deref() != Some("1")
-            {
-                2
-            } else {
-                4
-            }) as u64,
-        conv_blk_bytes: (3 * cd * 4) as u64,
+        ssm_blk_bytes,
+        conv_blk_bytes: (conv_len * 4) as u64,
         matvec_pipes,
         debug_only_matvecs: false,
         steps_nosnap,
@@ -2368,6 +2438,29 @@ pub struct MtpDraft {
     pub i_kv: usize,
     pub i_vv: usize,
     pub kv_floats: usize,
+}
+
+impl MtpDraft {
+    /// Placeholder used when the MTP draft graph is skipped; callers fail closed on empty keep.
+    fn empty() -> Self {
+        Self {
+            debug_max_steps: None,
+            steps_a: Vec::new(),
+            steps_b: Vec::new(),
+            steps_c: Vec::new(),
+            pipes: Vec::new(),
+            keep: Vec::new(),
+            i_h: 0,
+            i_emb: 0,
+            i_argmax: 0,
+            i_concat: 0,
+            q8_concat: 0,
+            sa_concat: 0,
+            i_kv: 0,
+            i_vv: 0,
+            kv_floats: 0,
+        }
+    }
 }
 
 fn mtp_wup(gpu: &Gpu, keep: &mut Vec<Buf>, g: &Gguf, name: &str) -> Result<usize> {
@@ -2516,23 +2609,7 @@ fn build_mtp(
     ctx: u32,
 ) -> Result<MtpDraft> {
     if cfg.nextn_layers == 0 {
-        return Ok(MtpDraft {
-            debug_max_steps: None,
-            steps_a: Vec::new(),
-            steps_b: Vec::new(),
-            steps_c: Vec::new(),
-            pipes: Vec::new(),
-            keep: Vec::new(),
-            i_h: 0,
-            i_emb: 0,
-            i_argmax: 0,
-            i_concat: 0,
-            q8_concat: 0,
-            sa_concat: 0,
-            i_kv: 0,
-            i_vv: 0,
-            kv_floats: 0,
-        });
+        return Ok(MtpDraft::empty());
     }
     let il = (cfg.block_count - cfg.nextn_layers) as usize;
     let e = cfg.n_embd as usize;
@@ -2777,8 +2854,14 @@ impl GpuDecode {
         self.restore_level(gpu, v8, (accepted_lanes - 1) as u32)
     }
 
+    fn ensure_verify(&self) -> Result<()> {
+        anyhow::ensure!(self.verify_built, "verify graphs were not built for this text-only decode engine");
+        Ok(())
+    }
+
     /// run one sweep of `v` (any lane count) over `tokens` at `pos`
     pub fn verify_run(&self, gpu: &Gpu, g: &Gguf, v: &Verify, tokens: &[u32], pos: u32) -> Result<(Vec<u32>, f64)> {
+        self.ensure_verify()?;
         self.verify_run_steps(gpu, g, v, &v.steps, tokens, pos)
     }
 
@@ -2914,11 +2997,13 @@ impl GpuDecode {
 
     /// read a verify role buffer for token `m` (debug parity probes)
     pub fn read_vrole(&self, gpu: &Gpu, name: &str, m: usize) -> Result<Vec<f32>> {
+        self.ensure_verify()?;
         self.read_prole(gpu, &self.v, name, m)
     }
 
     /// role read on an arbitrary verify graph (the M=4 prefill graph)
     pub fn read_prole(&self, gpu: &Gpu, v: &Verify, name: &str, m: usize) -> Result<Vec<f32>> {
+        self.ensure_verify()?;
         let idx = v.role[name][m];
         let len = if name == "qkv" || name == "conv" {
             self.cfg.conv_dim() as usize
@@ -2969,6 +3054,7 @@ impl GpuDecode {
 
     /// restore trunk state from `v`'s post-token-`level` snapshot
     fn restore_level(&self, gpu: &Gpu, v: &Verify, level: u32) -> Result<()> {
+        self.ensure_verify()?;
         let ssm_bytes = self.keep[v.ssm].size.min(v.keep[v.snap_ssm[level as usize]].size);
         gpu.copy(&v.keep[v.snap_ssm[level as usize]], &self.keep[v.ssm], ssm_bytes)?;
         gpu.copy(&v.keep[v.snap_conv[level as usize]], &self.keep[v.conv_state], (v.conv_len * 4) as u64)?;
@@ -3342,6 +3428,7 @@ impl GpuDecode {
         kv_pos0: u32,
         mrope_pos: &[(u32, u32, u32); 3],
     ) -> Result<[u32; 3]> {
+        self.ensure_verify()?;
         for (m, emb) in embds.iter().enumerate() {
             gpu.write_buf(&v.keep[v.i_h[m]], bytemuck::cast_slice(emb))?;
         }
@@ -3476,6 +3563,7 @@ impl GpuDecode {
         g: &Gguf,
         segs: &[crate::vision::InputSegment<'_>],
     ) -> Result<(Vec<f32>, usize)> {
+        self.ensure_verify()?;
         let (embds, mrope, _) = self.build_mm_embds_mrope(g, segs)?;
         if embds.is_empty() {
             anyhow::bail!("empty multimodal prompt");
