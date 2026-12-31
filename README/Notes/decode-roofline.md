@@ -143,7 +143,7 @@ A 16K-token prompt into the 4B model takes 23 s on the M2 Ultra and 18 s on the 
 chain_bench --op 23 --n 2560:   generic loop 13.42 us per dispatch, fixed path 4.00 us
 ```
 
-In the whole 4B token the gain is small: five alternating pairs on the M5 Ultra gave a median of 5.66 ms on stock and 5.61 ms with the fix, and the 0.8B token did not change. The kernel's time is mostly overlapped with the matvec before it; what stays is the launch and the barrier.
+**This path does not change the token.** Five alternating pairs on the M5 Ultra gave a median of 5.66 ms on stock and 5.61 ms with the path for the 4B model, and no change for the 0.8B. Paired isolated runs of stock against this path alone (same tile) found no difference on three chips: 4B -0.2 percent and 0.8B +0.6 percent on the M2 Ultra, +0.2 and 0.0 percent on the M4 Max, -0.6 and +0.1 percent on an M1, with a single slow pair on each side that the median ignores. The kernel's time is overlapped with the matvec before it; what stays is the launch and the barrier. The path is kept on the fork branch as a record and is not proposed upstream.
 
 The tile change is the result this note proposes. One row per simdgroup in the K-quant matvec is [PR 421](https://github.com/lunaroute/lunatic-local/pull/421) against LunaRoute `3e84acb`, in draft until its rule covers the 9B loss below; the two `perf_graph` modes are [PR 420](https://github.com/lunaroute/lunatic-local/pull/420). Branch `perf/decode-roofline-01a2` on the fork carries both, the norm path above, the experiment switches and the receipts.
 
