@@ -585,8 +585,11 @@ EXAMPLES:
             Arm { name: "matvecs_bar", items: true, mv_only: true, force_bar: true, skip: vec![] },
             Arm { name: "full_bar", items: true, mv_only: false, force_bar: true, skip: vec![] },
         ];
-        for op in &ops {
-            arms.push(Arm { name: "ablate", items: true, mv_only: false, force_bar: false, skip: vec![*op] });
+        // PERF_BREAKDOWN_NAMED_ONLY=1 skips the per-op ablations (the five arms above).
+        if std::env::var_os("PERF_BREAKDOWN_NAMED_ONLY").is_none() {
+            for op in &ops {
+                arms.push(Arm { name: "ablate", items: true, mv_only: false, force_bar: false, skip: vec![*op] });
+            }
         }
         let run_arm = |graph: &mut GpuDecode, arm: &Arm| -> anyhow::Result<(f64, f64)> {
             graph.debug_max_steps = if arm.items { Some(steps) } else { None };
@@ -631,6 +634,9 @@ EXAMPLES:
         );
         let mut rows = Vec::new();
         for (a, op) in ops.iter().enumerate() {
+            if 5 + a >= samples.len() {
+                break; // named-arms-only run
+            }
             let (wall, gpu_ms) = med(&samples[5 + a]);
             let count = table.iter().filter(|r| !r.0 && r.2 == *op).count();
             rows.push(serde_json::json!({

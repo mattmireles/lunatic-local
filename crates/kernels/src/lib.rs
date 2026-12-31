@@ -761,13 +761,23 @@ pub fn matvec_with_metal_tiles(
     matvec_with_metal_tiles_opts(gpu, sc, plan, x, q8, sa, out, hy_mt3, hy_mt3)
 }
 
-#[allow(clippy::too_many_arguments)]
-/// Debug override of the two-rows-per-simdgroup matvec tile (`LUNATIC_MV_TWO_ROWS=0|1`).
-fn mv_two_rows_env() -> bool {
-    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var("LUNATIC_MV_TWO_ROWS").map(|v| v != "0").unwrap_or(true))
-}
+/// `LUNATIC_MV_TWO_ROWS=0|1` overrides the two-rows-per-simdgroup matvec tile.
+static MV_TWO_ROWS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+    std::env::var("LUNATIC_MV_TWO_ROWS").map(|v| v != "0").unwrap_or(true)
+});
 
+/// `LUNATIC_MV_WG=64..=1024` (a multiple of 32) overrides the threadgroup size of
+/// the K-quant matvec; the default is 256. With one row per simdgroup a smaller
+/// group means more and shorter threadgroups, which shortens the drain at a barrier.
+static MV_WG: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
+    std::env::var("LUNATIC_MV_WG")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|w| (64..=1024).contains(w) && w % 32 == 0)
+        .unwrap_or(256)
+});
+
+#[allow(clippy::too_many_arguments)]
 pub fn matvec_with_metal_tiles_opts(
     gpu: &Gpu, sc: &Sidecar, plan: &Plan, x: &Buf, q8: &Buf, sa: &Buf, out: &Buf,
     hy_mt3: bool, allow_metal_2row: bool,
@@ -808,7 +818,7 @@ pub fn matvec_with_metal_tiles_opts(
         let hy_q6_512 = cfg!(target_os = "macos") && hy_mt3 && matches!(k, 2048 | 6144) && fmt == 7;
         let nb1_q6 = cfg!(target_os = "macos") && allow_metal_2row && fmt == 7 && k == 256;
         let two_rows = cfg!(target_os = "macos")
-            && mv_two_rows_env()
+            && *MV_TWO_ROWS
             && ((hy_mt3 && matches!(k, 2048 | 6144) && fmt == 5)
                 || (allow_metal_2row && matches!(fmt, 5 | 6) && plan.rows >= 512 && k % 256 == 0));
         let spec5 = if nb1_q6 {
@@ -849,6 +859,7 @@ pub fn matvec_with_metal_tiles_opts(
             (p, bytemuck::bytes_of(&pc).to_vec())
         }
         Canonical::Q3K | Canonical::Q4K | Canonical::Q5K | Canonical::Q6K => {
+            let wg = *MV_WG;
             let (fmt, cb, pb) = match plan.canonical {
                 Canonical::Q3K => (3, 96, 14),
                 Canonical::Q4K => (5, 128, 16),
@@ -857,7 +868,7 @@ pub fn matvec_with_metal_tiles_opts(
             };
             let nb1_q6 = cfg!(target_os = "macos") && allow_metal_2row && fmt == 7 && k == 256;
             let two_rows = cfg!(target_os = "macos")
-            && mv_two_rows_env()
+            && *MV_TWO_ROWS
                 && allow_metal_2row
                 && matches!(fmt, 5 | 6)
                 && plan.rows >= 512
@@ -875,7 +886,11 @@ pub fn matvec_with_metal_tiles_opts(
                 0
             };
             if nb1_q6 || two_rows {
-                groups = plan.rows.div_ceil(16);
+                // two rows per simdgroup: `wg / 16` rows leave in each threadgroup
+                groups = plan.rows.div_ceil(wg / 16);
+            } else if wg != 256 {
+                // one row per warp: `wg / 32` rows leave in each threadgroup
+                groups = plan.rows.div_ceil(wg / 32);
             }
             let specs = [(0, fmt), (1, cb), (2, pb), (5, spec5), (6, two_rows as u32)];
             let use_specs = nb1_q6 || two_rows || spec5 > 0;
@@ -883,7 +898,7 @@ pub fn matvec_with_metal_tiles_opts(
                 KQ_SPV,
                 &[&codes, &params, q8, sa, out],
                 8,
-                256,
+                wg,
                 if use_specs { &specs } else { &specs[..3] },
             )?;
             let pc = PcL4t { n_rows: plan.rows, n_blocks: (k / 256) as u32 };
@@ -974,7 +989,7 @@ pub fn matvec_with_metal_tiles_opts(
             let o_rw = gpu.alloc(4)?;
             gpu.write_buf(&o_rw, bytemuck::bytes_of(&1.0f32))?;
             let two_rows = cfg!(target_os = "macos")
-            && mv_two_rows_env()
+            && *MV_TWO_ROWS
                 && allow_metal_2row
                 && plan.rows >= 128
                 && matches!(
