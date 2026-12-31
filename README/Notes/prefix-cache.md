@@ -206,6 +206,10 @@ At [upstream `bb7b9da`](https://github.com/lunaroute/lunatic-local/blob/bb7b9dad
 
 A host replay of a proposed precision-aware handoff rejected 32 of 384 strict extensions on arithmetic grounds. The decisive fact is whether a prior launch of at least 128 rows used MXFP8. Two launches of 64 rows or 127 followed by one can restore all 128 rows on the FP16 path. A 256-row checkpoint built as 64 + 64 + 128 with an MXFP8 final launch can still restore an earlier compatible 128-row checkpoint. A mode mismatch alone does not determine the restored count. This fixture simulates launch histories and does not establish kernel behavior or the frequency of misses.
 
+Even row zero can change. In a 128-row attention launch, set Q, K and gate to zero. Put 33/32 in the first V row and zero elsewhere. For the first query the only unmasked value receives probability one. The MXFP8 scale maps 33/32 to 264, which rounds down to the nearest E4M3 value, 256. The gated outputs are 1/2 and 33/64 in BF16. The [arithmetic example](fixtures/glimmer_precision.py) finds different gated outputs for 120 of the 128 BF16 values from 1 inclusive to 2 exclusive. Run it with Python 3.9 or later. This establishes the precision problem at the attention boundary. Model-level latency and error still need GPU measurements.
+
+The upper bound is the most recent otherwise usable checkpoint that ends before the first incompatible launch. A single wide 128-row launch gives no guarantee for its first 127 rows. Two 64-row launches may leave a compatible 128-row checkpoint. Record the actual launch cuts, precision, and SWA and Global backing. To test this, compare a 256-row greedy prefill with four 64-row extensions under identical flags. Request a sampled return after eviction pressure and compare each to its own cache-off control with identical cuts.
+
 ## CUDA slot and response accounting
 
 In [the server](../../crates/serve/src/lib.rs), reserve free slots for the longest eligible strict extensions before assigning misses. Use queue order for ties. Keep snapshot recency across idle drains. For [Qwen3.5](../../crates/cuda/src/qwen35.rs) and [Qwen4 GGUF](../../crates/cuda/src/qwen4.rs), a seeded test must span both prefill and decode. A repeated random draw can escape a one-token test.
@@ -233,6 +237,19 @@ To reproduce, use a checkout of this notes branch with Git objects `bb7b9da` and
 ```sh
 git fetch https://github.com/lunaroute/lunatic-local.git refs/pull/391/head
 python3 README/Notes/fixtures/check_slots.py
+```
+
+### Distinguish reservation from retention
+
+An idle queue rebuilds the free list. Even after warm requests reserve their slots, a sequence of unrelated single arrivals can overwrite slot zero on every drain. Using empty slots first helps until all of them hold snapshots. After 16 distinct one-shot prompts, E16, F16, E17, F17 had zero eligible rows under either policy. Choosing by the last successful save instead made both 16-row snapshots available. These are simulated reservations.
+
+The replacement policy changes which conversations survive. The [host comparison](fixtures/slot_policies/run.sh) crosses slot placement with write order for both Qwen3.5 and Qwen4. The same 31,104 saturated histories produced 2,314 wins, 17,484 ties and 11,306 losses for least-recently-saved eviction against #391. Mean eligible rows fell from 66.21 to 54.66. When one long conversation was also frequent, the strict-extension comparison favored recency by 213.64 to 210.25 rows. On the same inputs both engines agreed. Measure the arrival mix and actual GPU work before changing the full-cache policy.
+
+Run from the repository root with Python 3 and Rust. The fixture extracts the exact scheduler and hint functions, then verifies the generated source digest before comparing policies. It simulates publication and failure without loading a model.
+
+```sh
+git fetch https://github.com/mattmireles/lunatic-local.git ci/verify-qwen-reuse
+bash README/Notes/fixtures/slot_policies/run.sh
 ```
 
 ## Related checks
