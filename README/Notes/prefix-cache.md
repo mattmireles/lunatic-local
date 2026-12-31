@@ -112,11 +112,20 @@ Only the row that actually performed the work knows the restored count. Publish 
 
 ### Measure slot selection before counting GPU hits
 
-The [reservation fix in #391](https://github.com/lunaroute/lunatic-local/pull/391) delays assignment of misses until the engine has had a chance to reserve each available hit. A host check compared its Rust planner and the CUDA Qwen3.5 and Qwen4 slot hints with an independent reference that sorts all eligible request and slot pairs. The reference enforces strict extensions, a 16-row minimum and the candidate order used to break ties.
+The [reservation fix in #391](https://github.com/lunaroute/lunatic-local/pull/391) delays assignment of misses until the engine has had a chance to reserve each available hit. A [host check](fixtures/check_slots.py) compared the original Rust planner functions and five hints with an [independent reference](fixtures/slots.rs) that sorts all eligible request and slot pairs. The hints come from CUDA Qwen3.5 and Qwen4 and the model crate’s Qwen3.5, Qwen4 and Inkling engines. The reference enforces strict extensions, a 16-row minimum and the candidate order used to break ties.
 
-The matrix used three free slots and one busy slot. Each free slot started with one of six tags, including empty, 15 rows, 16 rows and conflicting 17-row extensions. All six free-list orders and all ordered waves of zero to three requests drawn from seven prompts gave **518,400 inputs**, including 1,296 empty waves. Both Qwen variants matched the reference on every assignment. Compared with the [original last-free policy](https://github.com/lunaroute/lunatic-local/blob/bb7b9dad412fb4887fa9b45853baa204cb2198bb/crates/serve/src/lib.rs#L124-L136), the patch assigned more eligible prefix rows in 73,812 waves, the same in 444,588 and fewer in zero.
+The matrix used three free slots and one busy slot. Each free slot started with one of six tags, including empty, 15 rows, 16 rows and conflicting 17-row extensions. All six free-list orders and all ordered waves of zero to three requests drawn from seven prompts gave **518,400 inputs**, including 1,296 empty waves. All 2,592,000 checks matched both the assignments and the remaining free list. Compared with the [original last-free policy](https://github.com/lunaroute/lunatic-local/blob/bb7b9dad412fb4887fa9b45853baa204cb2198bb/crates/serve/src/lib.rs#L124-L136), the patch assigned more eligible prefix rows in 73,812 waves, the same in 444,588 and fewer in zero.
+
+Why does scanning the queue work here? Each slot holds one fixed tag. Its length is the same for every eligible request. In the sorted reference, the first request’s best match cannot be preceded by another pair for that slot or that request. Taking it first leaves the other pairs unchanged. Remove the pair and repeat. When a request misses, defer assigning its slot until every hit has been reserved.
 
 These are counts before duplicate-prompt handling. A count of eligible rows establishes neither work skipped by the GPU nor the next turn’s cache retention. Check both on the actual server. This PR preserves the old order for misses and does not implement eviction by recency.
+
+To reproduce, use a checkout of this notes branch with Git objects `bb7b9da` and `90966fc`, Python 3 and Rust with the 2021 edition. The script extracts the functions from Git and compiles a temporary binary. It uses simulated snapshot storage. Qwen3.5 and Inkling can truncate saved tags before a generation marker. A strict extension here is relative to the saved tag.
+
+```sh
+git fetch https://github.com/lunaroute/lunatic-local.git refs/pull/391/head
+python3 README/Notes/fixtures/check_slots.py
+```
 
 ## Related checks
 
