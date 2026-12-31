@@ -18,6 +18,12 @@ Align KV, recurrent state and convolution history at the last **consumed** input
 
 [Twig](../Papers/twig-parallel-and-memory-efficient-tree-speculative-decoding-for-hybrid-attention.md#L470) matched acceptance in 64 rounds despite 0.20% top-token disagreement across 2,048 candidate rows. Replay fixed proposals, row layout and seeds. Compare valid logits and committed state. Charge deferred commits even after an early stop. Divide verification and commit time by tokens actually emitted, including bonuses. [LumoTree’s isolated TreeWY comparison](../Papers/lumotree-path-parallel-speculative-verification-for-hybrid-language-models.md#L531) measured an 11.01 ms steady step with a further 10.51 ms to publish the final state once.
 
+### A repeatable verifier can still differ from plain decode
+
+On an M2 Ultra with Metal 4, the [stock Qwen4 test at `bb7b9da`](https://github.com/lunaroute/lunatic-local/blob/bb7b9dad412fb4887fa9b45853baa204cb2198bb/crates/model/tests/qwen4_verify_real.rs#L23-L106) passed on 2026-12-31 with both shards of [Qwen4-35B-A3B UD-IQ1_M](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda/UD-IQ1_M). The release test used a 4,096-token context, the repository license as input, an in-memory weight image and the PLE table via `pread`. It supplied the tree directly, without running a draft model.
+
+Each shape reproduced its own logits bit for bit across six repeats. The test also compared the distributions against plain decode at positions 40, 2,037, 2,042, 2,046 and 2,100. Seven linear widths (2–8) and one tree per position gave 40 cases and 195 finite KL values. The largest printed value was **0.059** at position 2,042 on the third row of the tree’s correct path (node 3). The test requires a maximum below 0.4. Keep both checks when changing a kernel. Self-consistency alone misses the gap with plain decode. This control provides no NAX, draft acceptance or throughput result.
+
 ## D · The same top-k can yield a different sample
 
 For probabilities `[.60, .25, .15]`, `min_p=.30` and `top_p=.70`, the [CPU sampler](../../crates/model/src/sample.rs#L170) drops the last token first. The leader then has `.60/.85 ≈ .706` and wins alone. [SonicSampler](../Papers/sonicsampler-unified-tile-aware-kernels-for-llm-sampling-and-speculative.md#L822) applies `top_p` first and keeps two.
