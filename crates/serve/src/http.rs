@@ -1960,11 +1960,65 @@ pub fn prepare_prompt(
                 prompt_hints.session_key = Some(sk);
             }
             let pred_text = parse_prediction_text(raw_body);
-            let (prediction_tokens, shadow_views) = if mm.is_none() {
+            let (prediction_tokens, mut shadow_views) = if mm.is_none() {
                 build_shadow_views(tok, &req.messages, pred_text.as_deref())
             } else {
                 (None, Vec::new())
             };
+            // Phase 2 schema drafting: append template/schema-derived views only when suffix
+            // speculation is enabled and the request declares tools. Explicit prediction_tokens
+            // stay reserved for client `prediction` and are never used here.
+            let response_schema = raw_body
+                .and_then(|v| v.get("response_format"))
+                .filter(|rf| rf.get("type").and_then(Value::as_str) == Some("json_schema"))
+                .and_then(|rf| rf.get("json_schema")?.get("schema"));
+            let tool_choice_none = raw_body
+                .and_then(|v| v.get("tool_choice"))
+                .and_then(Value::as_str)
+                == Some("none");
+            let presence_penalty = raw_body
+                .and_then(|v| v.get("presence_penalty"))
+                .and_then(Value::as_f64)
+                .is_some_and(|p| p != 0.0);
+            let mut schema_views = 0usize;
+            let mut schema_reason = "ok";
+            if !cfg!(target_os = "macos") {
+                schema_reason = "non_macos";
+            } else if mm.is_some() {
+                schema_reason = "multimodal";
+            } else if tool_choice_none {
+                schema_reason = "tool_choice_none";
+            } else if presence_penalty {
+                schema_reason = "sampler_unsupported";
+            } else if tools_norm.is_empty() && response_schema.is_none() {
+                schema_reason = "no_tools_or_schema";
+            } else if !model::suffix::suffix_enabled() {
+                schema_reason = "suffix_disabled";
+            } else {
+                let mut views = Vec::new();
+                if !tools_norm.is_empty() {
+                    match crate::qwen35_chat::schema_shadow_views(tok, &tools_norm, &ids) {
+                        Ok(v) => views.extend(v),
+                        Err(_) => schema_reason = "tokenize_error",
+                    }
+                }
+                if let Some(schema) = response_schema {
+                    match crate::qwen35_chat::json_schema_shadow_views(tok, schema, &ids) {
+                        Ok(v) => views.extend(v),
+                        Err(_) => schema_reason = "tokenize_error",
+                    }
+                }
+                schema_views = views.len();
+                shadow_views.extend(views);
+            }
+            if std::env::var_os("LUNATIC_LOG_BURST").is_some() {
+                eprintln!(
+                    "q35 schema tools={} views={} reason={}",
+                    tools_norm.len(),
+                    schema_views,
+                    schema_reason
+                );
+            }
             let mut stops = vec![tok.eos()];
             stops.extend_from_slice(extra_stops);
             let effort_off = matches!(
@@ -2243,11 +2297,45 @@ pub fn prepare_prompt(
         }
     }
     let pred_text = parse_prediction_text(raw_body);
-    let (prediction_tokens, shadow_views) = if mm.is_none() {
+    let (prediction_tokens, mut shadow_views) = if mm.is_none() {
         build_shadow_views(tok, &req.messages, pred_text.as_deref())
     } else {
         (None, Vec::new())
     };
+    if qwen35_tool_family {
+        let response_schema = raw_body
+            .and_then(|v| v.get("response_format"))
+            .filter(|rf| rf.get("type").and_then(Value::as_str) == Some("json_schema"))
+            .and_then(|rf| rf.get("json_schema")?.get("schema"));
+        let mut schema_views = 0usize;
+        let mut schema_reason = "ok";
+        let presence_penalty = raw_body
+            .and_then(|v| v.get("presence_penalty"))
+            .and_then(Value::as_f64)
+            .is_some_and(|p| p != 0.0);
+        if !cfg!(target_os = "macos") {
+            schema_reason = "non_macos";
+        } else if mm.is_some() {
+            schema_reason = "multimodal";
+        } else if presence_penalty {
+            schema_reason = "sampler_unsupported";
+        } else if response_schema.is_none() {
+            schema_reason = "no_tools_or_schema";
+        } else if !model::suffix::suffix_enabled() {
+            schema_reason = "suffix_disabled";
+        } else if let Some(schema) = response_schema {
+            match crate::qwen35_chat::json_schema_shadow_views(tok, schema, &ids) {
+                Ok(v) => {
+                    schema_views = v.len();
+                    shadow_views.extend(v);
+                }
+                Err(_) => schema_reason = "tokenize_error",
+            }
+        }
+        if std::env::var_os("LUNATIC_LOG_BURST").is_some() {
+            eprintln!("q35 schema tools=0 views={} reason={}", schema_views, schema_reason);
+        }
+    }
     Ok(PreparedPrompt {
         ids,
         mm,
@@ -3023,6 +3111,8 @@ async fn drive_openai_chat_stream_core(
     let mut reasoning_count = 0usize;
     let mut matched: Option<String> = None;
     let mut closed = false;
+    let p001_stream_t0 = std::time::Instant::now();
+    let mut p001_call_start: Option<std::time::Instant> = None;
 
     loop {
         let maybe_t = if let Some(sx) = sx_opt {
@@ -3518,6 +3608,7 @@ async fn drive_openai_chat_stream_core(
                     }
                     tc_buf.clear();
                     tc_dec = Utf8Decoder::new();
+                    p001_call_start = Some(std::time::Instant::now());
                     continue;
                 }
                 ChatAction::ToolCallBody => {
@@ -3530,7 +3621,24 @@ async fn drive_openai_chat_stream_core(
                     if let Some(rem) = tc_dec.flush() {
                         tc_buf.push_str(&rem);
                     }
-                    if let Some((name, args)) = parse_tool_call(&tc_buf) {
+                    let p001_parse_t0 = std::time::Instant::now();
+                    let p001_parsed = parse_tool_call(&tc_buf);
+                    let p001_parse_us = p001_parse_t0.elapsed().as_secs_f64() * 1e6;
+                    if std::env::var_os("LUNATIC_LOG_BURST").is_some() {
+                        let start_ms = p001_call_start
+                            .map(|t| t.saturating_duration_since(p001_stream_t0).as_secs_f64() * 1e3)
+                            .unwrap_or(-1.0);
+                        let done_ms = p001_stream_t0.elapsed().as_secs_f64() * 1e3;
+                        eprintln!(
+                            "q35 toolphase start_ms={:.3} parse_done_ms={:.3} parse_us={:.1} len={} ok={}",
+                            start_ms,
+                            done_ms,
+                            p001_parse_us,
+                            tc_buf.len(),
+                            p001_parsed.is_some()
+                        );
+                    }
+                    if let Some((name, args)) = p001_parsed {
                         let ok = emit(OpenAiDelta::ToolCall {
                             index: tc_count,
                             name,
@@ -3659,7 +3767,24 @@ async fn drive_openai_chat_stream_core(
             if let Some(rem) = tc_dec.flush() {
                 tc_buf.push_str(&rem);
             }
-            if let Some((name, args)) = parse_tool_call(&tc_buf) {
+            let p001_parse_t0 = std::time::Instant::now();
+            let p001_parsed = parse_tool_call(&tc_buf);
+            let p001_parse_us = p001_parse_t0.elapsed().as_secs_f64() * 1e6;
+            if std::env::var_os("LUNATIC_LOG_BURST").is_some() {
+                let start_ms = p001_call_start
+                    .map(|t| t.saturating_duration_since(p001_stream_t0).as_secs_f64() * 1e3)
+                    .unwrap_or(-1.0);
+                let done_ms = p001_stream_t0.elapsed().as_secs_f64() * 1e3;
+                eprintln!(
+                    "q35 toolphase start_ms={:.3} parse_done_ms={:.3} parse_us={:.1} len={} ok={}",
+                    start_ms,
+                    done_ms,
+                    p001_parse_us,
+                    tc_buf.len(),
+                    p001_parsed.is_some()
+                );
+            }
+            if let Some((name, args)) = p001_parsed {
                 let _ = emit(OpenAiDelta::ToolCall {
                     index: tc_count,
                     name,

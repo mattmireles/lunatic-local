@@ -65,6 +65,255 @@ pub(crate) fn raw_messages_have_tool_history(messages: &Value) -> bool {
     })
 }
 
+fn schema_safe_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+fn schema_type_name(schema: &Value) -> String {
+    if let Some(t) = schema.get("type").and_then(Value::as_str) {
+        return t.to_string();
+    }
+    if let Some(arr) = schema.get("type").and_then(Value::as_array) {
+        if let Some(t) = arr.iter().filter_map(Value::as_str).find(|t| *t != "null") {
+            return t.to_string();
+        }
+    }
+    if schema.get("properties").is_some() {
+        return "object".to_string();
+    }
+    if schema.get("items").is_some() {
+        return "array".to_string();
+    }
+    for key in ["anyOf", "oneOf"] {
+        if let Some(arr) = schema.get(key).and_then(Value::as_array) {
+            for c in arr {
+                let t = schema_type_name(c);
+                if t != "unknown" && t != "null" {
+                    return t;
+                }
+            }
+        }
+    }
+    "unknown".to_string()
+}
+
+fn collect_schema_keys(schema: &Value, out: &mut Vec<(String, String)>) {
+    if out.len() >= 64 {
+        return;
+    }
+    if let Some(props) = schema.get("properties").and_then(Value::as_object) {
+        // Optional properties are intentionally left to the target; only required keys are
+        // known continuations in all valid outputs.
+        if let Some(req) = schema.get("required").and_then(Value::as_array) {
+            for k in req.iter().filter_map(Value::as_str) {
+                let Some(v) = props.get(k) else { continue };
+                if schema_safe_name(k) && !out.iter().any(|(x, _)| x == k) {
+                    out.push((k.to_string(), schema_type_name(v)));
+                    if out.len() >= 64 {
+                        return;
+                    }
+                }
+                collect_schema_keys(v, out);
+            }
+        }
+    }
+    if let Some(items) = schema.get("items") {
+        collect_schema_keys(items, out);
+    }
+    for c in schema
+        .get("anyOf")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .chain(schema.get("oneOf").and_then(Value::as_array).into_iter().flatten())
+    {
+        collect_schema_keys(c, out);
+    }
+}
+fn append_json_key_views(
+    tok: &Tokenizer,
+    keys: &[(String, String)],
+    prompt_ids: &[u32],
+    views: &mut Vec<Vec<u32>>,
+) -> Result<()> {
+    let mut added = 0usize;
+    for (ki, (key, ty)) in keys.iter().enumerate() {
+        let ty = ty.as_str();
+        let (suffix_compact, suffix_pretty) = match ty {
+            "string" => ("\":\"", "\": \""),
+            "object" => ("\":{", "\": {"),
+            "array" => ("\":[", "\": ["),
+            "number" | "integer" | "boolean" => ("\":", "\": "),
+            _ => continue,
+        };
+        if ki == 0 {
+            let forms = [
+                format!("{{\"{key}{suffix_compact}"),
+                format!("{{\n  \"{key}{suffix_pretty}"),
+            ];
+            for text in forms {
+                if added >= 64 {
+                    return Ok(());
+                }
+                let v = tok.tokenize_segment(&text, false)?;
+                if v.len() >= 3 {
+                    views.push(v);
+                    added += 1;
+                }
+                if prompt_ids.len() >= 2 && added < 64 {
+                    let mut a = vec![prompt_ids[prompt_ids.len() - 2], prompt_ids[prompt_ids.len() - 1]];
+                    a.extend(tok.tokenize_segment(&text, false)?);
+                    if a.len() >= 4 {
+                        views.push(a);
+                        added += 1;
+                    }
+                }
+            }
+        } else {
+            // Both compact separators (after a string value vs after a numeric/bool/object
+            // value) and both pretty separators; the current key's type fixes the trailing
+            // colon/quote form so the same 3-gram never carries conflicting continuations.
+            let forms = [
+                format!("\",\"{key}{suffix_compact}"),
+                format!(",\"{key}{suffix_compact}"),
+                format!("\",\n  \"{key}{suffix_pretty}"),
+                format!(",\n  \"{key}{suffix_pretty}"),
+            ];
+            for text in forms {
+                if added >= 64 {
+                    return Ok(());
+                }
+                let v = tok.tokenize_segment(&text, false)?;
+                if v.len() >= 3 {
+                    views.push(v);
+                    added += 1;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+/// Known-key / known-delimiter JSON views for a `response_format: json_schema` object.
+/// Values, optional fields and closing delimiters are left to the target.
+///
+/// These are ordinary `ShadowBurstDrafter` shadow views: they never reserve tokens or use the
+/// explicit `prediction_tokens` / `from_prediction` path, and every proposed token is still
+/// verified by the target model.
+pub(crate) fn json_schema_shadow_views(
+    tok: &Tokenizer,
+    schema: &Value,
+    prompt_ids: &[u32],
+) -> Result<Vec<Vec<u32>>> {
+    let mut keys = Vec::new();
+    collect_schema_keys(schema, &mut keys);
+    let mut views = Vec::new();
+    append_json_key_views(tok, &keys, prompt_ids, &mut views)?;
+    Ok(views)
+}
+
+/// Schema-aware draft fragments for Qwen3.5 native tool calls.
+///
+/// Proposes deterministic template wrappers, required parameter names from the normalized tool
+/// schema, and known JSON object keys from nested parameter schemas; optional fields, values and
+/// uncertain branches are left to the target. Every proposed token goes through the target
+/// verifier and the ordinary speculation cost policy.
+pub(crate) fn schema_shadow_views(
+    tok: &Tokenizer,
+    tools_norm: &[Value],
+    prompt_ids: &[u32],
+) -> Result<Vec<Vec<u32>>> {
+    let Some((_, close_id)) = tok.qwen_tool_call_ids() else {
+        return Ok(Vec::new());
+    };
+    if tools_norm.is_empty() {
+        return Ok(Vec::new());
+    }
+    let safe_name = schema_safe_name;
+    let mut parsed: Vec<(String, Vec<String>, Vec<(String, String)>)> = Vec::new();
+    for tool in tools_norm {
+        let Some(f) = tool.get("function") else { continue };
+        let Some(name) = f.get("name").and_then(Value::as_str) else { continue };
+        if !safe_name(name) {
+            continue;
+        }
+        let params = f.get("parameters");
+        let props = params
+            .and_then(|p| p.get("properties"))
+            .and_then(Value::as_object);
+        let mut required = Vec::new();
+        if let Some(req) = params.and_then(|p| p.get("required")).and_then(Value::as_array) {
+            for k in req.iter().filter_map(Value::as_str) {
+                if safe_name(k) && props.is_none_or(|m| m.contains_key(k)) && !required.iter().any(|x| x == k) {
+                    required.push(k.to_string());
+                }
+            }
+        }
+        // Known JSON keys from object-valued parameter schemas (nested objects included).
+        let mut json_keys: Vec<(String, String)> = Vec::new();
+        if let Some(props) = props {
+            for key in required.iter().filter_map(|k| props.get(k)) {
+                collect_schema_keys(key, &mut json_keys);
+            }
+        }
+        parsed.push((name.to_string(), required, json_keys));
+    }
+    if parsed.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let open_and_newline = tok.tokenize_protocol_segment(&format!("{TOOL_CALL_O}\n"))?;
+    let mut views = Vec::new();
+    // Per-tool opening views (unanchored; work after any leading assistant text).
+    for (name, required, _) in &parsed {
+        let mut v = open_and_newline.clone();
+        v.extend(tok.tokenize_segment(&format!("<function={name}>\n"), false)?);
+        for key in required {
+            v.extend(tok.tokenize_segment(&format!("<parameter={key}>\n"), false)?);
+        }
+        views.push(v);
+    }
+    // Prompt-tail anchored opening for the first required tool call. When the model selects
+    // `<tool_call>` as its first generated token, the target 3-gram matches here and drafts the
+    // wrapper without touching non-tool answers. Multiple tools share the deterministic wrapper
+    // prefix; target verification rejects a wrong function name and the per-tool view resumes.
+    if prompt_ids.len() >= 2 {
+        let mut v = vec![prompt_ids[prompt_ids.len() - 2], prompt_ids[prompt_ids.len() - 1]];
+        v.extend_from_slice(&open_and_newline);
+        let (name, required, _) = &parsed[0];
+        v.extend(tok.tokenize_segment(&format!("<function={name}>\n"), false)?);
+        for key in required {
+            v.extend(tok.tokenize_segment(&format!("<parameter={key}>\n"), false)?);
+        }
+        views.push(v);
+    }
+    // Per-tool post-header views draft required `<parameter=...>` markers once the model has
+    // emitted the selected function header (safe for multi-tool declarations).
+    for (name, required, _) in &parsed {
+        let header = tok.tokenize_segment(&format!("<function={name}>"), false)?;
+        if header.len() >= 2 && !required.is_empty() {
+            let mut v = header[header.len() - 2..].to_vec();
+            v.extend(tok.tokenize_segment("\n", false)?);
+            for key in required {
+                v.extend(tok.tokenize_segment(&format!("<parameter={key}>\n"), false)?);
+            }
+            views.push(v);
+        }
+    }
+    // Closing wrapper after a value: starts with the delimiter tokens so matching begins once the
+    // target itself has emitted the first two tokens of `\n</parameter>` (no value guessing).
+    let mut closing = tok.tokenize_segment("\n</parameter>\n</function>\n", false)?;
+    closing.push(close_id);
+    views.push(closing);
+    // Known JSON keys and delimiters for object-valued parameters. Values and optional keys
+    // are never proposed.
+    for (_, _, keys) in &parsed {
+        append_json_key_views(tok, keys, prompt_ids, &mut views)?;
+    }
+    Ok(views)
+}
+
 /// Render message content parts and trim whitespace only at the outer edges of the rendered
 /// content run, matching the Qwen3.x template's `{trimmed content}` slots and Qwen4's
 /// first/last-segment rule. Interior whitespace between adjacent text/media parts is preserved.
@@ -371,3 +620,4 @@ pub(crate) fn render_string_with_images(
         })
         .collect()
 }
+

@@ -85,18 +85,84 @@ on return, and 9.51/5.57 ms on miss, of which 8.65/4.80 ms was `reset_state`. Af
 redundant KV zeroing is removed, no prefix length leaves ≥5 ms of pre-submit host work for
 a request-receipt wake to overlap.
 
-## Candidate cleanup: redundant cold-reset KV zeroing (1a)
+## Candidate cleanup: cold-reset KV zeroing (1a) — rejected skip, kept in-place zero
 
-`GpuDecode::reset_state` zeroed every per-sequence buffer including full-context KV. On
-macOS Metal every attention path bounds KV reads to written causal rows; non-macOS backends
-keep the stock zeroing until covered. SSM/conv are now zeroed in place via `write_buf_with`
-instead of allocating a temporary `Vec`. Frozen decision rule before paired timing: keep
-wherever exact with no >3% regression on unaffected cells; report per-chip 5 ms/10% gate
-results as information only. The `poisoned_kv_is_never_read_after_cold_reset` test fills KV
-with f16 quiet NaN, checks valid KV/conv/SSM bytes, 18 full-logit rows, 17 teacher-forced
-steps, fixed-seed draws, 9-row `verify_batch_tree_opts`, wide 33-row `verify_wide_burst_step`
-on NAX, and greedy/seeded streams against zero-filled KV. It passed on M5 Ultra (`nax=true`)
-and is queued on the other fleet Macs; the non-Metal backends remain on stock zeroing.
+First candidate skipped KV zeroing on macOS Metal. Paired 5-pair tests rejected it: M1 `miss_1_i0`
+91.76→77.82 ms (-15.2%, 5/5) and M2 Ultra 41.24→33.48 ms (-18.8%) won, but M4 Max `miss_1_i30` regressed
+47.2→76.3 ms (+60.9%, stock faster in 4/5 pairs) and M1 `miss_1_i30` only improved 117.50→116.56 ms
+(2/5 wins) with GPU wait rising +13.7 ms while restore fell 17.6 ms. Skipped KV writes shifted page/residency
+cost into the first GPU submission; the failed cell is recorded and the skip was reverted.
+
+Kept candidate (b68cce1): keep KV in `reset_idx` on every backend, but zero every per-sequence buffer in
+place through `write_buf_with` (no temporary host `Vec`, no second copy). Frozen rule before timing: keep
+wherever exact with no >3% regression on unaffected cells; report per-chip 5 ms/10% gate results as
+information only. Paired 5-pair results (outputs identical in every pair; peak RSS -25–29 MiB):
+
+| Chip | `miss_1_i0` stock→cand | `miss_1_i30` stock→cand | extension / exact |
+| --- | ---: | ---: | --- |
+| M1 | 90.79→82.39 ms (-9.3%, 5/5) | 115.45→108.65 ms (-5.9%, 4/5) | +0.4% / sub-ms |
+| M2 Ultra | 41.84→34.42 ms (-17.7%, 5/5) | 95.07→84.28 ms (-11.4%, 3/5) | -0.1% / sub-ms |
+| M4 Max | 23.47→19.84 ms (-15.5%, 5/5) | 70.90→46.90 ms (-33.8%, 4/5) | +0.3% / sub-ms |
+
+Restore fell 12.25→3.35 ms (M1), 9.10→1.76 ms (M2 Ultra), 4.05→0.94 ms (M4) while GPU wait stayed flat;
+M4's 30 s idle cell is now a win instead of the skip-zero regression. M6/M1 Air/M5 pairs remain queued.
+
+The `poisoned_kv_is_never_read_after_cold_reset` test fills KV with f16 quiet NaN, checks valid KV/conv/SSM
+bytes, 18 full-logit rows, 17 teacher-forced steps, fixed-seed draws, 9-row `verify_batch_tree_opts`, wide
+33-row `verify_wide_burst_step` on NAX, segmented `eval_logits_batch` with unequal suffixes, a multi-chunk
+cold prefill and greedy/seeded streams against zero-filled KV. It passed on M5 Ultra (`nax=true`), M1, M4 and
+M2 Ultra (`nax=false`); M6/M1 Air queued.
+
+## Larger resident model (Qwen3.5-4B-Q4_K_M, 16K context)
+
+One-observation-per-cell stock `stages` binary, same short/long protocol with `--ctx 16384 --no-draft`:
+
+| Chip | short 64-tok miss 0 s / 30 s | extension 0 s / 30 s | exact retry | 15,872-tok miss | 128-tok extension 0 s / 30 s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| M1 | 456 / 524 ms (128) | 346 / 438 ms (128) | 1.0–1.5 ms | ~40.5 s | — |
+| M2 Ultra | 139 / 220–236 ms | 103 / 193–205 ms | 0.8–1.9 ms | 22.06 s | 281 / 396 ms |
+| M4 Max | 89 / 145–148 ms | 52 / 138–140 ms | 0.4–3.0 ms | 18.04 s | 131 / 238 ms |
+
+All long-prefix hit counts were exact (15,872 cached on exact/extensions/returns; 0 on misses); returns after
+another conversation matched extension times. The 4B idle and reset penalty is proportionally similar to
+0.8B; M1 Air/M5/M6 rows are queued.
+
+## Phase 2 calibration: stock lookup on one-tool call
+
+Stock `ae4568f` + env-gated burst/ID logging, Qwen3.5-0.8B and 4B Q4_K_M, greedy, thinking disabled,
+one `get_weather(city: string)` tool, `--no-draft`. Three prompts; M1/M2 Ultra/M4 identical engine counts:
+`emitted=26`, `spec_passes=3`, `plain_passes=11`, `proposed=45`, `accepted=11`, `proposed_pred=0`,
+`accepted_pred=0`. First visible delta and parseable tool call coincide because the SSE handler buffers
+tool arguments until `</tool_call>`; cold prefill dominates send-to-call, then 14 decode passes.
+
+A pure Rust simulation with the real tokenizer and the schema views (`schema_shadow_views`) against the same
+25-token output predicts `spec_passes=2`, `plain_passes=3`, `proposed=27`, `accepted=20` (5 decode passes,
+vs 14). Schema views are ordinary `shadow_views`; `prediction_tokens`/`from_prediction` remain reserved for
+explicit `prediction`. The fleet gate (5 alternating paired repeats, 22 tool/recovery cases + 12 JSON cases,
+plus supplied-prediction arm) is queued on M1/M1 Air/M2 Ultra/M4/M6.
+
+## Speculative verifier exactness probe (2026-12-31)
+
+The existing Qwen3.5 Metal burst verifier is not bit-exact with plain `M=1` decode on
+near-ties, matching the documented batched-`M` reduction-order caveat for other speculative
+paths (`docs/BENCHMARKS.md`, DFlash-2 parity). A diagnostic test on Qwen3.5-0.8B Q4_K_M
+(`verify_batch_tree_opts` 8 rows + `restore_accepted_tree(accepted=8, total=8)` versus
+eight plain `dec.step` tokens from the same prompt, M2 Ultra and M4 Max) returned matching
+argmax predictions for all 8 rows but different state bytes in every new KV row: SSM
+9,437,184 bytes (5.4M differ), conv 1,327,104 bytes (974k differ), KV 2,519,040 bytes
+(60,750 differ, first at row 197 = 201,728 bytes = first new token row). The state diff is
+rounding-level (not a stale/leaked row), but it is enough to flip later near-ties.
+
+The same probe with stock `ae4568f` + `LUNATIC_LOG_IDS` on an open-ended JSON code prompt
+(`{"language": "Python", "code_lines": ["def sort_list...`): stock without accepted drafts
+emits 53 ids; a stock `prediction` prefix of only the first 8 tokens (`{\n  "language":
+"Python",\n`) changes output at token 19 (stock `727`, accepted-batch `1445`) and does not
+stop at EOS within 128 tokens. Prefixes of 14, 16, and the full 52-token answer do the same
+on both M2 Ultra and M4 Max. Structured JSON extraction tasks and tool calls with values
+given in the prompt matched raw IDs in the local screen, but exact raw-ID parity cannot be
+claimed for every prompt while the batch verifier arithmetic differs from `M=1`. Record the
+open-ended code prompt as a failed exactness workload; keep `LUNATIC_SUFFIX=0` as the escape
+hatch and compare matched structured gates separately.
 
 ## Related
 

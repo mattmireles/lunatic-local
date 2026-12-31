@@ -1933,6 +1933,16 @@ impl Qwen35MetalEngine {
             Some((c, s)) => (c.clone(), s),
             None => (SampleCfg::greedy(), 1),
         };
+        let raw_sink = sink;
+        let log_ids = std::env::var_os("LUNATIC_LOG_IDS").is_some();
+        let mut id_log: Vec<u32> = Vec::new();
+        let mut logged_sink = |t: u32| -> bool {
+            if log_ids {
+                id_log.push(t);
+            }
+            raw_sink(t)
+        };
+        let sink: &mut dyn FnMut(u32) -> bool = &mut logged_sink;
         let greedy = scfg.is_greedy_plain();
         let has_pp = scfg.has_presence_penalty();
         let mut rng = Rng::new(seed);
@@ -1967,6 +1977,10 @@ impl Qwen35MetalEngine {
         let keep_first = sink(pending);
         let mut emitted = 1usize;
         if !keep_first || emitted >= max_new || (ids.len() + 1) >= ctx_cap {
+            if log_ids {
+                let toks: Vec<String> = id_log.iter().map(|t| t.to_string()).collect();
+                eprintln!("q35 ids n={} toks={}", id_log.len(), toks.join(","));
+            }
             return Ok((emitted, cached_tokens));
         }
 
@@ -1990,6 +2004,9 @@ impl Qwen35MetalEngine {
         ) || self.cfg.hunyuan;
         let mut burst_full_streak = 0usize;
         let mut wide_strikes = 0usize;
+        let burst_log = matches!(std::env::var("LUNATIC_LOG_BURST").ok().as_deref(), Some("1" | "true"));
+        let (mut log_spec_passes, mut log_plain_passes, mut log_proposed, mut log_accepted) = (0usize, 0usize, 0usize, 0usize);
+        let (mut log_proposed_pred, mut log_accepted_pred) = (0usize, 0usize);
 
         if self.dflash.is_some() && !has_pp {
             // ---- Path A: Hybrid `DFlash + Weaver + ShadowBurst (M <= 16 & Wide M = 64/128)` ----
@@ -2429,6 +2446,15 @@ impl Qwen35MetalEngine {
                             sink,
                         )?;
                         let produced = step_tokens.len();
+                        if burst_log {
+                            log_spec_passes += 1;
+                            log_proposed += d;
+                            log_accepted += step_acc;
+                            if bp.from_prediction {
+                                log_proposed_pred += d;
+                                log_accepted_pred += step_acc;
+                            }
+                        }
                         let step_ms = t_step.elapsed().as_secs_f64() * 1e3;
                         self.governor.record_spec_step(step_ms, produced);
                         if step_acc == d {
@@ -2519,6 +2545,15 @@ impl Qwen35MetalEngine {
                     }
 
                     let produced = step_tokens.len();
+                    if burst_log {
+                        log_spec_passes += 1;
+                        log_proposed += d_main;
+                        log_accepted += step_acc;
+                        if bp.from_prediction {
+                            log_proposed_pred += d_main;
+                            log_accepted_pred += step_acc;
+                        }
+                    }
                     self.pf.restore_accepted_tree(&self.dec, gpu, produced, ver_len, pos, None)?;
                     let step_ms = t_step.elapsed().as_secs_f64() * 1e3;
                     self.governor.record_spec_step(step_ms, produced);
@@ -2539,6 +2574,9 @@ impl Qwen35MetalEngine {
                     }
                 } else {
                     burst_full_streak = 0;
+                    if burst_log {
+                        log_plain_passes += 1;
+                    }
                     // Ultra-fast 436-dispatch pre-recorded Metal 4 `RecordedCmd` `M=1` step (`99.8%` M4 ceiling!)
                     let cur_tok = pending;
                     let t_m1 = Instant::now();
@@ -2569,6 +2607,10 @@ impl Qwen35MetalEngine {
         // checkpoint saved before decoding remains valid for both models.
         if self.dflash.is_some() && has_pp {
             self.invalidate_live();
+            if log_ids {
+                let toks: Vec<String> = id_log.iter().map(|t| t.to_string()).collect();
+                eprintln!("q35 ids n={} toks={}", id_log.len(), toks.join(","));
+            }
             return Ok((emitted, cached_tokens));
         }
 
@@ -2582,6 +2624,16 @@ impl Qwen35MetalEngine {
             }
         }
 
+        if log_ids {
+            let toks: Vec<String> = id_log.iter().map(|t| t.to_string()).collect();
+            eprintln!("q35 ids n={} toks={}", id_log.len(), toks.join(","));
+        }
+        if burst_log {
+            eprintln!(
+                "q35 burst emitted={} spec_passes={} plain_passes={} proposed={} accepted={} proposed_pred={} accepted_pred={} cached={}",
+                emitted, log_spec_passes, log_plain_passes, log_proposed, log_accepted, log_proposed_pred, log_accepted_pred, cached_tokens
+            );
+        }
         Ok((emitted, cached_tokens))
     }
 }
