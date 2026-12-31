@@ -86,6 +86,31 @@ cargo test --release --locked --features metal -p model --test qwen4_q4km \
   kv_estimate_follows_what_the_engine_allocates -- --exact --nocapture
 ```
 
+## Disconnects on independent workers
+
+[PR #403](https://github.com/lunaroute/lunatic-local/pull/403) puts the active cancellation scope on the synchronous compute thread. A request handler can still set the flag from another thread. Workers that take over a request need to install a scope there. The CUDA slot prefill checks also skip independent cancellation under tensor parallelism. I could only check that guard in source and the Linux build.
+
+To reproduce, install scope A, install B on another thread, cancel A and drop the scopes in that order. With one global pointer, A can miss its disconnect and B can restore a stale flag. The barrier test failed on the original code. With [the corrected prefix fixture](https://github.com/lunaroute/lunatic-local/pull/390), attribution passed six solo runs on M5 Ultra, then failed in five of 20 runs paired with a disconnect on the ten- and twelve-PR builds. All 60 pairs passed with the worker-local scope. Each log showed a disconnect, 262 reused rows on turn two and a decisions request. All 46 tests in the binary passed together.
+
+## Combined workspace on 31 December
+
+I applied #388 through #399 and #401 through #403 together to `bb7b9da`. On M5 Ultra, tree `e5f6436` returned 1,437 passed, 48 failed and 158 ignored across 253 summaries. Every failure appeared in the earlier twelve-PR run. The Qwen4 KV estimate, automatic-bank eviction and live HTTP attribution tests now pass. Both runs exercised the physical GPU.
+
+[Linux CI](https://github.com/mattmireles/lunatic-local/actions/runs/52992934294/job/164079927897) checked the same 21 changed files, passed 1,713 tests and ignored 177. The runner compiled 81 CUDA kernel cache entries and verified packaging. Physical CUDA execution remains open.
+
+## A stop during another conversation’s prefill
+
+[PR #406](https://github.com/lunaroute/lunatic-local/pull/406) reproduces the issue in a two-lane Qwen4 toy with DFlash-2. Start a 60-token request and admit a second prompt in two 64-token chunks. Between chunks let the first request run a round that accepts at least two tokens. Stop its sink on the first token. DecodeAhead has already committed a longer draft. Rewinding the first request in the live slot overwrites the paused second prompt.
+
+With the same test on `bb7b9da`, default, F16, Q8 and NVFP4 KV all changed the paused prompt’s recurrent state, both convolutions, KV, index pool and drafter rings. At `083eaf5` all four passed on M5 Ultra. After the stop the first request can recover its 60-token prompt byte for byte. It reprocesses the suffix. The second request keeps its state and prefix report, and its first token and final state match the control. A separate callback error followed by an ordinary stop restores 61 rows.
+
+```sh
+LUNATIC_DECODE_AHEAD=1 cargo test --release --locked --features metal -p model \
+  --test qwen4_lanes stopping_inside_a_draft_preserves_the_newcomers_prefill -- --exact --nocapture
+```
+
+The case needs a device with the required matrix units. It exercises a deterministic stopped sink and the selected KV encoding. It does not exercise NVFP4 weights. The M5 Ultra run of all sixteen contributions on `bb7b9da` at tree `19d5be0` returned 1,438 passed, the same 48 failures and 158 ignored. The Metal 4 compiler checked eight shader configurations and arm64 packaging succeeded.
+
 ## Unresolved issues
 
 The server lane suite failed 20 of 33 tests even on the original revision. The fixture requested six slots, selecting another mode. Matching the server’s lane count got past initialization but four token checks still failed. An experimental single-slot history fixture also left seven Qwen4 tests failing. Neither fixture change is part of the upstream contributions. Dory2 parity and a compact LM head rejection threshold also failed on the original revision. Preserve the existing thresholds when investigating these failures.

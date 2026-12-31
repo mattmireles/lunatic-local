@@ -114,6 +114,27 @@ To isolate #398, compare #392 against #392 plus #398. With the same prompts, ord
 
 Each of these groups has only two or three returns per process. Client time includes request handling. The measurement does not isolate device copy time.
 
+### First returns and sustained hits
+
+With #392 as control and #392 plus #398 as candidate, five more process pairs per shape added 120 returns per server, repeating `ADBDCD` twenty times. Across M2 Ultra and M4 Max, 2,600 paired replies and 5,040 cache counts matched. The sustained medians changed by −0.90% to +1.00%. In the same run the first fixed ABC returns were slower by 5.19% on M2 Ultra and 10.25% on M4 Max. Fixed D on M4 Max was slower by 5.27%. The sustained figures do not erase the earlier regressions.
+
+### Can the sampler borrow the cached scores?
+
+A private experiment shared the 248,320-float vector between the live state and the saved anchor. Sampling could then read it without making another vector. Public evaluation still returns an independent copy. This avoids copying 993,280 bytes on a live hit and twice as much on a bank switch.
+
+Run #392 plus #398 as the control. After the first ten calls, repeat `AADDBBDDCCDD` twenty times per process. Each pair switches conversations, then repeats the live one. Across five pairs per shape on two chips, all 5,000 paired one-token replies and 9,840 cache counts matched. These are nonstreaming HTTP client times. Negative changes mean lower latency.
+
+| Machine | Fixed repeat | Growing repeat | Fixed switch | Growing switch |
+| --- | ---: | ---: | ---: | ---: |
+| M2 Ultra | −3.96% | −4.30% | −2.61% | −2.69% |
+| M4 Max | −2.59% | −7.29% | +0.20% | +4.88% |
+
+These changes compare the medians of the five processes for each build. M4 Max after growth illustrates why to retain the individual pairs. The medians went from 2.491 to 2.612 ms. Three of five pairs actually improved, with a median within-pair change of −0.70%. This fails the original 3% limit and does not establish a reliable speedup when switching conversations. All 11 sampling and retry records on each chip matched a second build without score sharing. The longer sampled sequences differed across chips in both builds. The experiment remains outside the PRs.
+
+### Scope after upstream Metal NVFP4 support
+
+At [upstream #404](https://github.com/lunaroute/lunatic-local/pull/404) (`1a821b1`), even one NVFP4 tensor routes a single-slot dense Qwen3.5 GGUF away from `Qwen35MetalEngine`. Check tensor types before comparing a file to the Q4_K_M controls here. The fused gate and up projection in Qwen3.5 MoE also changes its Metal intermediate to BF16 even for a non-NVFP4 down projection. Measure both arms on the same revision. The separate gate and up branch is different.
+
 ### Growth under pressure in the withdrawn draft
 
 A test using the [original draft’s host cache fixtures at `edd9fe9`](https://github.com/lunaroute/lunatic-local/pull/392/commits/edd9fe942d8db0f38f6b0d787b09cd13512a6cb5) kept two 192-byte banks in a 576-byte budget. Adding token 17 required doubling the pinned bank’s KV capacity. The reservation refused before the first allocator call because the two old banks and a new 256-byte KV block total 640 bytes. Removing the unpinned LRU first made the same reservation succeed at a peak of 512 bytes. That includes the old pinned bank (192), new KV (256) and new recurrent pair (64).
