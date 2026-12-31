@@ -324,6 +324,8 @@ kernel void main0(
                     uint b = k_tile + tb;
                     #if SPEC_0 == 5u || SPEC_0 == 6u
                     uint4 pv = *reinterpret_cast<device const uint4*>(params + pbase_u32 + b * 4u);
+                    #endif
+                    #if SPEC_0 == 6u
                     half2 d_dm = as_type<half2>(pv.x);
                     float d = float(d_dm.x), dmin = float(d_dm.y);
                     // Unpack the high four 6-bit scales/mins in parallel, then

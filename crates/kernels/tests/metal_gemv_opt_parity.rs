@@ -435,6 +435,48 @@ fn gemv_id_misc_opt_formats_dedup_batches_match_cpu() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn gemv_kq_q4k_load_ahead_is_bit_identical_to_stock() {
+    // `SPEC_7` = 1 | 2 is the load-ahead Q4_K loop (`KQ4_MATH` in gemv_kq.metal). It must
+    // match the stock loop bit for bit for the two-row decode tile across block-count tails
+    // (one block, an odd last tile, several tiles) and odd row counts (a warp with no second row).
+    let Some(gpu) = try_gpu() else { return };
+    for (rows, k) in [(2048usize, 256usize), (513, 2816usize), (2048, 2560usize), (513, 4608usize), (2048, 9216usize)] {
+        let nb = k / 256;
+        let bb = Canonical::Q4K.block_bytes() as usize;
+        let mut raw = det_bytes(rows * nb * bb, 0x51a7 + rows as u64 * 131 + k as u64);
+        sanitize_halves(&mut raw);
+        let (codes, params) = split_streams(Canonical::Q4K, &raw);
+        let bc = buf_bytes(&gpu, &codes);
+        let bp = buf_bytes(&gpu, &params);
+        let xs = make_acts(1, k, 7);
+        let (q8, sa) = pack_q8_batch(&xs);
+        let bq = buf_bytes(&gpu, bytemuck::cast_slice(&q8));
+        let bs = buf_f32(&gpu, &sa);
+        let outs: Vec<Buf> = (0..3).map(|_| buf_f32(&gpu, &vec![0.0; rows])).collect();
+        let mut pipes = Vec::new();
+        for (pf, out) in outs.iter().enumerate() {
+            let mut spec = vec![(0, 5u32), (1, 128), (2, 16), (3, 1), (4, 0), (6, 1), (7, pf as u32)];
+            if nb <= 16 {
+                spec.push((5, nb as u32));
+            }
+            pipes.push(gpu.new_pipe(kernels::KQ_SPV, &[&bc, &bp, &bq, &bs, out, out, out, out, out, out, out, out], 8, 256, &spec).unwrap());
+        }
+        let pc = PcL4t { n_rows: rows as u32, n_blocks: nb as u32 };
+        let items: Vec<Item> = pipes.iter().map(|p| Item::Dispatch(p, bytemuck::bytes_of(&pc), (rows as u32).div_ceil(16))).collect();
+        gpu.run_items(&items, 1).unwrap();
+        let got: Vec<Vec<f32>> = outs.iter().map(|o| read_f32(&gpu, o, rows)).collect();
+        let want = gemv_ref(Canonical::Q4K, &codes, &params, rows as u64, k as u64, &xs[0]);
+        assert_rel_close(&got[0], &want, 1e-4, &format!("stock Q4_K two rows rows={rows} K={k}"));
+        for pf in [1usize, 2usize] {
+            for (i, (a, b)) in got[0].iter().zip(&got[pf]).enumerate() {
+                assert_eq!(a.to_bits(), b.to_bits(), "load-ahead {pf} bit mismatch idx={i} rows={rows} K={k}: {a} vs {b}");
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn gemv_kq_two_rows_parity() {
     use kernels::inkling::pipe_kq_contig_m_spec_rows;
 
