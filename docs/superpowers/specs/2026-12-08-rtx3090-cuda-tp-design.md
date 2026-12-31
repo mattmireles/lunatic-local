@@ -256,6 +256,7 @@ Rather than building a separate GGUF Inkling runner, `InklingWeights` and `MtpRu
 - **Gated DeltaNet (`30` layers, `16 K-heads × 128`, `32 V-heads × 128`, `conv_kernel = 4`):**
   - Decode & `M <= 4` MTP verify: Fused recurrent state-update kernel (`1` CTA per V-head = `32` CTAs at `TP=1`, `16` CTAs or `2`-way split at `TP=2`, keeping `[128, 128]` F32/BF16 recurrent matrix in registers/smem with inline `Q/K` L2 norm + gated RMSNorm).
   - Prefill (`M >= 16`): WY-factored chunked DeltaNet (`chunk_size = 64`) running matrix updates on `HMMA.16816` Tensor Cores.
+  - [Fast Weight Attention for Continual Learning](../../../README/Papers/fast-weight-attention-for-continual-learning.md), Appendix E, derives the DeltaNet recurrence and chunked WY form for comparison.
 - **Qwen Sparse Attention (`10` layers, `16 Q / 2 KV × head_dim 256`, partial `64`-dim RoPE, `Q8_0` KV cache):**
   - Dense `HMMA.16816` FA2 when `pos <= 2050`; past `2050`, runs the 4-head **Lightning Indexer** (`idx_n_head = 4, idx_head_dim = 128`, `idx_kpool = 4`) + 3-pass GPU radix `top-512` block selector + **Gather-Sparse `HMMA.16816` FA2 / Split-K Decode**, keeping `128K` attention `O(1)` in context length and `21.14 GiB` total VRAM on `1× RTX 3090`!
 - **MoE (`256` routed top-8 + `1` shared expert, `n_ff_exp = n_ff_shexp = 512`):**

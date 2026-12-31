@@ -27,3 +27,10 @@ First spotted 2026-12-27 at `7caa5b0`. These are static findings, not GPU reprod
 **Root cause:** [Admission](../../crates/serve/src/lib.rs#L5991) publishes a disabled report before slot selection. [Qwen35 prefill](../../crates/cuda/src/qwen35.rs#L3709) can subsequently restore the slot’s recurrent state and skip the cached prompt. The [serial prefill loop](../../crates/cuda/src/qwen35.rs#L3780) overwrites the last-hit count for each row.
 
 **Proposed fix and verification:** Return each row’s actual restored length with its first token. In one batch, send a strict extension of a cached prompt of at least 16 tokens and an unrelated prompt. Reverse the order and verify that only the extension reports a hit. An identical prompt is not a strict extension.
+
+## Related checks
+
+- [Fast Weight Attention for Continual Learning](../Papers/fast-weight-attention-for-continual-learning.md), Appendices C.5 and C.7: distinguish a fresh sequence from a continuation. In the paper's shifted sliding update, the same matrix without the previous key and window tail is not the same checkpoint.
+- [Marconi](../Papers/marconi-prefix-caching-for-the-era-of-hybrid-llms.md) and [replicated KV](../Papers/shared-kv-caching-for-replicated-27b-inference-correctness-failures-and-performance.md): verify that the retained recurrent checkpoint, convolution history and KV describe the same token boundary.
+- [Rollback after cancellation](../Papers/aborted-but-not-forgotten-kv-cache-retention-breaks-rollback-consistency-in-language.md): inspect the next request, not just the request that was aborted.
+- [Cached versus cold continuations](../Papers/same-request-different-answer-quantization-amplifies-cache-induced-divergence-in-llm.md): hold the quantization and execution path fixed when attributing differences to state reuse.

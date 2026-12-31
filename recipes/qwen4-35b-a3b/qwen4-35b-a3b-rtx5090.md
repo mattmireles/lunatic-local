@@ -107,6 +107,7 @@ LUNATIC_SLOTS=64 ./target/release/lunatic-local serve ./Qwen4-35B-A3B-NVFP4 \
 
 - **4-Stream Hyper-Connections (`qwen4_hc_ple.cu`):** Fused hardware FP8→F16 Tensor-Core `q4_hc_up_mix_tc`, Split-K=8 Tensor-Core `q4_hc_down_splitk_fp8` (plus opt-in zero-smem `q4_hc_down_m1_fp8` via `Q4_HC_DOWN_M1=1`), and Layer-2 zero-copy `mmap` PLE Engram (`q4_ple_gate_norm`, `q4_ple_conv_add`, `q4_ple_commit_hist`).
 - **Gated DeltaNet (`qwen4_gdn.cu`):** Packed `[QKVZ|b|a]` projections, parallel `grid.y = B` `q4_gdn_prep`, 8-token staged `q4_gdn_deltarule_fast`, 2-stage 8-way V-Split parallel WY Tensor-Core `q4_gdn_wy_prep_chunk32` + `q4_gdn_prefill_chunk32` (`256` CTAs), and single-launch 30-layer `q4_gdn_commit_all`.
+  - [Fast Weight Attention for Continual Learning](../../README/Papers/fast-weight-attention-for-continual-learning.md), Appendices E–G, distinguishes splitting value columns from giving each column its own dynamics.
 - **Qwen Sparse Attention + Lightning k-Pool Indexer (`qwen4_qsa.cu`):** Dense-prefix FA2 (`q4_qsa_prefill_fa2`) for `pos < 2048`, 4-byte radix `q4_qsa_indexer_topk`, and 4-warp `uint4` scalar-scale-hoisted GQA-8 Tensor-Core `q4_qsa_attend_tc_splitk`.
 - **Dual-Graphed DFlash 2 Drafter (`qwen4_dflash2.cu`, `qwen4_dflash2.rs`):** Per-slot KV rings (up to 64 slots), VRAM selector codebooks (with automatic host-mapped fallback), 40,960-row ASCII/code-weighted FP8 shortlist, `ink2_fp8_tc_gemm_64x64` (`4×` CTAs for `M = 32..512`), and per-slot `SuffixHashTable` (`w ∈ {4, 8, 12, 16, 32}`).
 

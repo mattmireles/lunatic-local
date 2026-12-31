@@ -2,6 +2,9 @@
 models/
 .lunatic-*.asrc
 
+# Local paper sources; only the Markdown transcriptions belong in Git.
+/README/Papers/pdfs/
+
 # build outputs
 build-vulkan/
 qwen-engine/target/

@@ -67,6 +67,8 @@ Every hypothesis was isolated and measured live on real `180B Q8_0` (`6×` RTX 3
 ---
 
 ## 4. Verification Summary
+
+- [Fast Weight Attention for Continual Learning](../../../README/Papers/fast-weight-attention-for-continual-learning.md), Appendix E, gives the algebra behind the WY scan. The `chunk16_tc` comparison above measures runtime and output drift on this device.
 - **Dual-arch (`sm_120a` + `sm_86`) GPU parity tests:** `38/38` PASS (`all_models_23_quants` 4/4, `pp_qwen4_parity` 4/4, `qsc_parity` 16/16, `qwen4_kernels` 11/11 including new `qwen4_qsa_idx_score_fast_tc_matches_scalar_fast` and `qwen4_qsa_idx_par_topk_matches_serial_at_long_ctx`, `tp2_qwen4_parity` 3/3).
 - **`compute-sanitizer --tool racecheck`:** **`0` hazards (0 errors, 0 warnings)** across all 4 modified kernel test suites.
 - **`cuobjdump --dump-resource-usage` (`sm_86`):** `STACK:0 LOCAL:0` across every modified kernel.
