@@ -3120,10 +3120,21 @@ impl CudaEngine {
     }
 
     /// Free batched slot whose cached prompt is the longest usable prefix of `ids` (`Qwen35Tp1` / `Qwen4Tp1`).
-    pub fn batched_slot_hint(&self, ids: &[u32], candidates: &[usize]) -> Option<usize> {
+    pub fn batched_slot_hint(&self, ids: &[u32], candidates: &[usize]) -> Option<(usize, usize)> {
         match self {
             Self::Qwen35Tp1 { runner, .. } => runner.batched_slot_hint(ids, candidates),
             Self::Qwen4Tp1 { runner, .. } => runner.batched_slot_hint(ids, candidates),
+            _ => None,
+        }
+    }
+
+    /// Preferred slot for a request with no restorable prefix among `candidates` (empty snapshot
+    /// first, then least recently snapshotted, then lowest slot index). `None` means the engine
+    /// has no per-slot recency policy.
+    pub fn batched_slot_victim(&self, candidates: &[usize]) -> Option<usize> {
+        match self {
+            Self::Qwen35Tp1 { runner, .. } => runner.batched_slot_victim(candidates),
+            Self::Qwen4Tp1 { runner, .. } => runner.batched_slot_victim(candidates),
             _ => None,
         }
     }
@@ -4661,27 +4672,40 @@ impl CudaEngine {
         }
     }
 
-    pub fn prefill_ragged_slots(
+    /// Per-request batched prefill results (first token, restored prefix rows and attributed
+    /// report, in request order). Engines without a per-slot prefix cache report `disabled`.
+    pub fn prefill_ragged_slots_detailed(
         &mut self,
         reqs: &[(usize, &[u32], Option<(CudaSampleCfg, u64)>)],
-    ) -> Result<Vec<u32>> {
+    ) -> Result<Vec<crate::BatchedPrefillRow>> {
         match self {
-            Self::InklingTp1(r) => r.prefill_ragged_slots(reqs),
+            Self::InklingTp1(r) => r.prefill_ragged_slots_detailed(reqs),
             Self::InklingTpN(tp) => {
                 let owned: Vec<(usize, Vec<u32>, Option<(CudaSampleCfg, u64)>)> = reqs
                     .iter()
                     .map(|(sl, ids, cs)| (*sl, ids.to_vec(), *cs))
                     .collect();
                 tp.broadcast(Rank1Cmd::PrefillRagged { reqs: owned })?;
-                let r0 = tp.rank0.prefill_ragged_slots(reqs);
+                let r0 = tp.rank0.prefill_ragged_slots_detailed(reqs);
                 let r1 = tp.wait_ok();
                 r1?;
                 r0
             }
-            Self::Qwen35Tp1 { runner, .. } => runner.prefill_ragged_slots(reqs),
-            Self::Qwen4Tp1 { runner, .. } => runner.prefill_ragged_slots(reqs),
+            Self::Qwen35Tp1 { runner, .. } => runner.prefill_ragged_slots_detailed(reqs),
+            Self::Qwen4Tp1 { runner, .. } => runner.prefill_ragged_slots_detailed(reqs),
             _ => bail!("multi-slot ragged prefill is only supported on InklingCuda, Qwen35Cuda and Qwen4 GGUF (TP=1)"),
         }
+    }
+
+    pub fn prefill_ragged_slots(
+        &mut self,
+        reqs: &[(usize, &[u32], Option<(CudaSampleCfg, u64)>)],
+    ) -> Result<Vec<u32>> {
+        Ok(self
+            .prefill_ragged_slots_detailed(reqs)?
+            .into_iter()
+            .map(|r| r.first_token)
+            .collect())
     }
 
     pub fn step_batched_slots(

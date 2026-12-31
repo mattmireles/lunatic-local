@@ -130,14 +130,22 @@ impl GpuHistoryCache {
     }
 
     /// Evict cold interior anchors / LRU banks until `total_bytes + needed <= max_bytes` and `total_anchors < max_anchors`.
-    fn make_room(&mut self, needed_bytes: usize, need_anchor_slot: bool, pin_bank: Option<usize>) {
+    /// `pin_bank` is kept in place and its index is decremented for every earlier bank removed, so the
+    /// caller's active conversation keeps its identity across eviction. Returns `false` when the pinned
+    /// bank alone cannot satisfy the request (caller must skip the save).
+    fn make_room(&mut self, needed_bytes: usize, need_anchor_slot: bool, pin_bank: &mut usize) -> bool {
+        let Some(limit) = self.max_bytes.checked_sub(needed_bytes) else {
+            return false;
+        };
+        let full = |cache: &Self| {
+            cache.total_bytes > limit
+                || (need_anchor_slot && cache.total_anchors() >= cache.max_anchors)
+        };
         // 1. Evict oldest non-sole anchors first (preserving every bank's latest anchor when possible).
-        while (need_anchor_slot && self.total_anchors() >= self.max_anchors)
-            || (self.total_bytes + needed_bytes > self.max_bytes && self.total_anchors() > self.banks.len())
-        {
+        while full(self) {
             let mut victim: Option<(usize, usize, u64)> = None;
             for (bi, b) in self.banks.iter().enumerate() {
-                if b.anchors.len() <= 1 {
+                if b.anchors.len() <= 1 || (!need_anchor_slot && bi == *pin_bank) {
                     continue;
                 }
                 for (ai, a) in b.anchors.iter().enumerate() {
@@ -154,22 +162,24 @@ impl GpuHistoryCache {
             }
         }
 
-        // 2. If still over byte budget, evict cold unpinned banks.
-        while self.total_bytes + needed_bytes > self.max_bytes && self.banks.len() > usize::from(pin_bank.is_some()) {
+        // 2. If still over budget, evict cold unpinned banks.
+        while full(self) {
             let victim = self
                 .banks
                 .iter()
                 .enumerate()
-                .filter(|(bi, _)| Some(*bi) != pin_bank)
+                .filter(|(bi, _)| *bi != *pin_bank)
                 .min_by_key(|(_, b)| b.last_used_tick)
                 .map(|(bi, _)| bi);
             if let Some(v) = victim {
                 self.banks.remove(v);
+                *pin_bank -= usize::from(v < *pin_bank);
                 self.recompute_bytes();
             } else {
-                break;
+                return false;
             }
         }
+        true
     }
 }
 
@@ -474,13 +484,14 @@ impl Qwen35MetalEngine {
         if grow_bytes + anchor_bytes > self.cache.max_bytes {
             return Ok(());
         }
-        let banks_before = self.cache.banks.len();
-        self.cache
-            .make_room(grow_bytes + anchor_bytes, existing_ai.is_none(), Some(bi));
-        if self.cache.banks.len() != banks_before {
-            // Re-locate `bi` in case an earlier bank index was removed.
-            bi = bi.min(self.cache.banks.len() - 1);
-            self.active_bank = Some(bi);
+        let admitted = self
+            .cache
+            .make_room(grow_bytes + anchor_bytes, existing_ai.is_none(), &mut bi);
+        self.active_bank = Some(bi);
+        if !admitted || self.cache.total_bytes + grow_bytes + anchor_bytes > self.cache.max_bytes {
+            // The pinned bank alone cannot satisfy this save. Leave it and every surviving
+            // conversation intact rather than evicting a survivor or writing into another bank.
+            return Ok(());
         }
 
         let common = common_prefix_len(&self.cache.banks[bi].tokens, tokens);
@@ -1870,5 +1881,76 @@ impl Qwen35MetalEngine {
         }
 
         Ok((emitted, cached_tokens))
+    }
+}
+
+#[cfg(test)]
+mod history_cache_tests {
+    use super::{GpuHistoryBank, GpuHistoryCache};
+
+    fn bank(tokens: &[u32], kv_bytes: usize, tick: u64) -> GpuHistoryBank {
+        GpuHistoryBank {
+            tokens: tokens.to_vec(),
+            cap_rows: 0,
+            kv_bufs: Vec::new(),
+            df_kv_bufs: Vec::new(),
+            anchors: Vec::new(),
+            kv_bytes,
+            last_used_tick: tick,
+        }
+    }
+
+    fn cache_with(banks: Vec<GpuHistoryBank>, max_bytes: usize) -> GpuHistoryCache {
+        let mut c = GpuHistoryCache::new(banks.len().max(1), 4, max_bytes);
+        c.banks = banks;
+        c.recompute_bytes();
+        c
+    }
+
+    #[test]
+    fn pinned_bank_survives_one_earlier_eviction_with_identity() {
+        // [A, B, C], B pinned at index 1. Evicting A must move B to index 0 and keep it there.
+        let mut cache = cache_with(
+            vec![bank(&[1], 512, 5), bank(&[2], 512, 1), bank(&[3], 512, 10)],
+            2048,
+        );
+        let mut pin = 1usize;
+        assert!(cache.make_room(1024, false, &mut pin));
+        assert_eq!(pin, 0);
+        assert_eq!(cache.banks.len(), 2);
+        assert_eq!(cache.banks[pin].tokens, [2]);
+        assert_eq!(cache.banks[1].tokens, [3]);
+    }
+
+    #[test]
+    fn pinned_bank_survives_multiple_earlier_evictions_with_identity() {
+        // [A, B, C, D], C pinned at index 2. Evicting A and B must decrement the pin twice.
+        let mut cache = cache_with(
+            vec![
+                bank(&[1], 512, 1),
+                bank(&[2], 512, 2),
+                bank(&[3], 512, 3),
+                bank(&[4], 512, 10),
+            ],
+            2048,
+        );
+        let mut pin = 2usize;
+        assert!(cache.make_room(1024, false, &mut pin));
+        assert_eq!(pin, 0);
+        assert_eq!(cache.banks.len(), 2);
+        assert_eq!(cache.banks[pin].tokens, [3]);
+        assert_eq!(cache.banks[1].tokens, [4]);
+    }
+
+    #[test]
+    fn unsatisfiable_save_keeps_pinned_bank_intact() {
+        let mut cache = cache_with(vec![bank(&[7], 1024, 1), bank(&[8], 512, 2)], 2048);
+        let mut pin = 0usize;
+        // Pinned bank alone exceeds `max_bytes - needed`; the unpinned bank is evicted, then admission fails.
+        assert!(!cache.make_room(1536, false, &mut pin));
+        assert_eq!(pin, 0);
+        assert_eq!(cache.banks.len(), 1);
+        assert_eq!(cache.banks[0].tokens, [7]);
+        assert_eq!(cache.total_bytes, 1024);
     }
 }

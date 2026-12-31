@@ -419,7 +419,7 @@ fn batched_prefix_snapshot_reuses_prompt_and_matches_cold_prefill() -> Result<()
         tok = batch.step_batched_slots(&[0], &[tok], &[turn1.len() + i], &[None])?[0];
     }
     // Simulate `serve` admission: hint finds slot 0, then reset_seq_slot(0) + prefill_slot(0, turn2).
-    assert_eq!(batch.batched_slot_hint(&turn2, &[0, 1]), Some(0));
+    assert_eq!(batch.batched_slot_hint(&turn2, &[0, 1]), Some((0, turn1.len())));
     batch.reset_seq_slot(0)?;
     let warm_first = batch.prefill_slot(0, &turn2)?;
     assert_eq!(batch.last_batch_prefix_hit(), turn1.len(), "turn 2 must restore the 39-token snapshot");
@@ -470,15 +470,15 @@ fn batched_slot_hint_picks_longest_free_matching_slot_and_engine_forwards() -> R
     // Extending `p_long`: both slots 0 and 1 match, hint must pick slot 1 (longest prefix).
     let mut ext_long = p_long.clone();
     ext_long.extend_from_slice(&[5, 6, 7]);
-    assert_eq!(eng.batched_slot_hint(&ext_long, &[0, 1, 2]), Some(1));
+    assert_eq!(eng.batched_slot_hint(&ext_long, &[0, 1, 2]), Some((1, p_long.len())));
     // If slot 1 is busy (omitted from candidates), hint falls back to slot 0.
-    assert_eq!(eng.batched_slot_hint(&ext_long, &[0, 2]), Some(0));
+    assert_eq!(eng.batched_slot_hint(&ext_long, &[0, 2]), Some((0, p_short.len())));
     // Exact same length (`ids.len() == cached.len()`) is not a strict proper prefix -> None.
     assert_eq!(eng.batched_slot_hint(&p_other, &[0, 1, 2]), None);
     // Extending `p_other` picks slot 2.
     let mut ext_other = p_other.clone();
     ext_other.push(42);
-    assert_eq!(eng.batched_slot_hint(&ext_other, &[0, 1, 2]), Some(2));
+    assert_eq!(eng.batched_slot_hint(&ext_other, &[0, 1, 2]), Some((2, p_other.len())));
     Ok(())
 }
 
@@ -515,7 +515,7 @@ fn batched_prefix_snapshot_respects_disable_env_and_clears_on_miss() -> Result<(
     // With snapshots enabled: overwriting slot 0 with an unrelated prompt replaces the cached tag.
     let mut batch = open(&g, &sc, &shard2, 1024, 2)?;
     batch.prefill_slot(0, &p1)?;
-    assert_eq!(batch.batched_slot_hint(&p2, &[0]), Some(0));
+    assert_eq!(batch.batched_slot_hint(&p2, &[0]), Some((0, p1.len())));
     batch.reset_seq_slot(0)?;
     let unrelated = prompt(10, 13); // shorter than Q4_BATCH_PREFIX_MIN (16) -> clears tag, saves nothing
     batch.prefill_slot(0, &unrelated)?;

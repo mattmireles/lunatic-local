@@ -8,7 +8,7 @@ These are transcriptions of individual papers. Each header records the authors, 
 
 ## Hybrid GPU inference
 
-The [search](../Guides/.briefs/hybrid-inference-serving-find-papers-brief.md) stopped at the research runner’s shared spending limit. Its **partial** export had 305 candidates. The index below contains 299 independently checked full texts, not a claim of exhaustive coverage. The source number preserves discovery order; a letter identifies the question in [Plan 001](../Plans/001-inference-throughput-and-latency-plan.md). See [prefix debugging](../Notes/prefix-cache.md) for local observations.
+The [search](../Guides/.briefs/hybrid-inference-serving-find-papers-brief.md) stopped at the research runner’s shared spending limit. Its **partial** export had 305 candidates. The index below contains 299 independently checked full texts, not a claim of exhaustive coverage. The source number preserves discovery order; a letter identifies the question in [Plan 001](../Plans/001-inference-throughput-and-latency-plan.md). See the [hybrid inference field guide](../Guides/inference/hybrid-inference-serving-guide.md) for the synthesis of these sources and [prefix debugging](../Notes/prefix-cache.md) for local observations.
 
 ### Start with a measurement
 

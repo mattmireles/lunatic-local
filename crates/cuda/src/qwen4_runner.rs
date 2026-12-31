@@ -3975,6 +3975,22 @@ impl Qwen4Cuda {
         Ok(())
     }
 
+    /// Per-request batched prefill results. Qwen4 HF multi-slot disables cross-request prefix
+    /// reuse, so every row reports `disabled` (in-wave identical prompts are cloned within the
+    /// wave and are not counted as a cross-request cache hit).
+    pub fn prefill_ragged_slots_detailed(
+        &mut self,
+        reqs: &[(usize, &[u32], Option<(CudaSampleCfg, u64)>)],
+    ) -> Result<Vec<crate::BatchedPrefillRow>> {
+        let lens: Vec<usize> = reqs.iter().map(|(_, ids, _)| ids.len()).collect();
+        let first = self.prefill_ragged_slots(reqs)?;
+        Ok(first
+            .into_iter()
+            .zip(lens)
+            .map(|(t, n)| crate::BatchedPrefillRow::disabled(t, n))
+            .collect())
+    }
+
     /// Multi-slot prefill with automatic sub-millisecond `DtoD` duplicate-prefix slot cloning!
     pub fn prefill_ragged_slots(
         &mut self,

@@ -1155,8 +1155,8 @@ fn batched_slot_hint_picks_prefix_slot() -> Result<()> {
 
     let mut eng = open_batch(&path, "2")?;
     eng.prefill_ragged_slots(&[(0, a.as_slice(), None), (1, d.as_slice(), None)])?;
-    assert_eq!(eng.batched_slot_hint(&b, &[0, 1]), Some(0), "slot 0 holds A, a prefix of B");
-    assert_eq!(eng.batched_slot_hint(&d_ext, &[0, 1]), Some(1), "slot 1 holds D, a prefix of D++extra");
+    assert_eq!(eng.batched_slot_hint(&b, &[0, 1]), Some((0, a.len())), "slot 0 holds A, a prefix of B");
+    assert_eq!(eng.batched_slot_hint(&d_ext, &[0, 1]), Some((1, d.len())), "slot 1 holds D, a prefix of D++extra");
     assert_eq!(eng.batched_slot_hint(&c, &[0, 1]), None, "C extends neither cached prompt");
     assert_eq!(eng.batched_slot_hint(&b, &[1]), None, "only candidate slots are considered");
     assert_eq!(eng.batched_slot_hint(&a, &[0, 1]), None, "an exact match is not a proper prefix");

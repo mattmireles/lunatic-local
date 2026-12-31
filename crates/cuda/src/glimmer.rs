@@ -1067,6 +1067,7 @@ pub struct GlimmerCuda {
     glob_kv_q8: bool,
     target_layers: Vec<usize>,
     last_prefix_hit: usize,
+    last_prefix_report: prefix_cache::PrefixReport,
     weights: GlimmerWeights,
     scratch: GlimmerScratch,
     dflash2: Option<GlimmerDFlash2Cuda>,
@@ -1640,6 +1641,7 @@ impl GlimmerCuda {
             glob_kv_q8,
             target_layers,
             last_prefix_hit: 0,
+            last_prefix_report: prefix_cache::PrefixReport::default(),
             weights,
             scratch,
             dflash2,
@@ -2248,54 +2250,11 @@ impl GlimmerCuda {
                 allow_exact,
             })?;
         }
-        let digests_match = |slot_ds: &[u64], l: usize| -> bool {
-            debug_assert_eq!(slot_ds.len(), l);
-            match prompt_mm_digests {
-                Some(pds) => pds[..l] == slot_ds[..l],
-                None => slot_ds.iter().all(|&d| d == 0),
-            }
-        };
-        let need_df2 = self.dflash2.is_some();
-        if let Some(ref st) = self.stashed_chat_glob {
-            let live_best = self
-                .prefix_slots
-                .iter()
-                .filter(|ps| {
-                    let l = ps.tokens.len();
-                    l > 0
-                        && (if allow_exact { l <= prompt.len() } else { l < prompt.len() })
-                        && (!need_df2 || ps.has_df2_snapshot)
-                        && prompt[..l] == ps.tokens[..l]
-                        && digests_match(&ps.mm_digests, l)
-                        && self.gpu_kv_tokens.len() >= l
-                        && self.gpu_kv_tokens[..l] == ps.tokens[..l]
-                        && self.gpu_kv_mm_digests[..l] == ps.mm_digests[..l]
-                })
-                .map(|ps| ps.tokens.len())
-                .max()
-                .unwrap_or(0);
-            let stashed_best = self
-                .prefix_slots
-                .iter()
-                .filter(|ps| {
-                    let l = ps.tokens.len();
-                    !ps.ephemeral
-                        && l > 0
-                        && (if allow_exact { l <= prompt.len() } else { l < prompt.len() })
-                        && (!need_df2 || ps.has_df2_snapshot)
-                        && prompt[..l] == ps.tokens[..l]
-                        && digests_match(&ps.mm_digests, l)
-                        && st.saved_tokens.len() >= l
-                        && st.saved_tokens[..l] == ps.tokens[..l]
-                        && st.saved_mm_digests[..l] == ps.mm_digests[..l]
-                })
-                .map(|ps| ps.tokens.len())
-                .max()
-                .unwrap_or(0);
-            if stashed_best > live_best {
-                self.pop_stashed_chat_glob_local()?;
-            }
+        let (live_best, stashed_best) = self.restorable_prefix_lens(prompt, prompt_mm_digests, allow_exact);
+        if stashed_best > live_best {
+            self.pop_stashed_chat_glob_local()?;
         }
+        let need_df2 = self.dflash2.is_some();
         let mut best: Option<(usize, usize)> = None;
         for (si, ps) in self.prefix_slots.iter().enumerate() {
             let l = ps.tokens.len();
@@ -2305,7 +2264,9 @@ impl GlimmerCuda {
             if need_df2 && !ps.has_df2_snapshot {
                 continue;
             }
-            if prompt[..l] != ps.tokens[..l] || !digests_match(&ps.mm_digests, l) {
+            if prompt[..l] != ps.tokens[..l]
+                || !Self::prefix_digests_match(prompt_mm_digests, &ps.mm_digests, l)
+            {
                 continue;
             }
             // Global-KV safety invariant: reject any slot whose positions in Global NoPE KV
@@ -2352,6 +2313,15 @@ impl GlimmerCuda {
                 self.tok_mm_digests.resize(hit, 0);
             }
             self.last_prefix_hit = hit;
+            let report = prefix_cache::build_simple_report(
+                prompt,
+                hit,
+                self.prefix_slots.iter().map(|s| s.tokens.as_slice()),
+                false,
+                false,
+                false,
+            );
+            self.last_prefix_report = report;
             Ok(hit)
         } else {
             self.invalidate_mxfp8_shadow();
@@ -2360,8 +2330,126 @@ impl GlimmerCuda {
                 self.ctx.bind()?;
                 df2.reset(&self.stream)?;
             }
+            let report = prefix_cache::build_simple_report(
+                prompt,
+                0,
+                self.prefix_slots.iter().map(|s| s.tokens.as_slice()),
+                false,
+                false,
+                false,
+            );
+            self.last_prefix_report = report;
             Ok(0)
         }
+    }
+
+    fn prefix_digests_match(prompt_mm_digests: Option<&[u64]>, slot_ds: &[u64], l: usize) -> bool {
+        debug_assert_eq!(slot_ds.len(), l);
+        match prompt_mm_digests {
+            Some(pds) => pds[..l] == slot_ds[..l],
+            None => slot_ds.iter().all(|&d| d == 0),
+        }
+    }
+
+    /// Read-only eligibility for the single-stream restore path: returns `(live_best, stashed_best)`
+    /// — the longest prefix whose SWA/DFlash snapshot exists and whose Global NoPE KV positions are
+    /// still live or stashed intact. Shared with `reusable_prefix_len` so the scheduler's probe and
+    /// the actual restore never disagree (strict chat semantics: an exact prompt is not reused).
+    fn restorable_prefix_lens(
+        &self,
+        prompt: &[u32],
+        prompt_mm_digests: Option<&[u64]>,
+        allow_exact: bool,
+    ) -> (usize, usize) {
+        let need_df2 = self.dflash2.is_some();
+        let live_best = self
+            .prefix_slots
+            .iter()
+            .filter(|ps| {
+                Self::prefix_slot_matches(
+                    prompt,
+                    prompt_mm_digests,
+                    &ps.tokens,
+                    &ps.mm_digests,
+                    ps.has_df2_snapshot,
+                    need_df2,
+                    &self.gpu_kv_tokens,
+                    &self.gpu_kv_mm_digests,
+                    allow_exact,
+                )
+            })
+            .map(|ps| ps.tokens.len())
+            .max()
+            .unwrap_or(0);
+        let stashed_best = self.stashed_chat_glob.as_ref().map_or(0, |st| {
+            self.prefix_slots
+                .iter()
+                .filter(|ps| {
+                    !ps.ephemeral
+                        && Self::prefix_slot_matches(
+                            prompt,
+                            prompt_mm_digests,
+                            &ps.tokens,
+                            &ps.mm_digests,
+                            ps.has_df2_snapshot,
+                            need_df2,
+                            &st.saved_tokens,
+                            &st.saved_mm_digests,
+                            allow_exact,
+                        )
+                })
+                .map(|ps| ps.tokens.len())
+                .max()
+                .unwrap_or(0)
+        });
+        (live_best, stashed_best)
+    }
+
+    /// One shared eligibility predicate for the single-stream restore and the scheduler's
+    /// `reusable_prefix_len` probe: exact-prompt policy, draft-snapshot availability, image
+    /// digests and the Global NoPE KV safety invariant (positions must still be live/stashed).
+    #[allow(clippy::too_many_arguments)]
+    fn prefix_slot_matches(
+        prompt: &[u32],
+        prompt_mm_digests: Option<&[u64]>,
+        slot_tokens: &[u32],
+        slot_digests: &[u64],
+        slot_has_df2_snapshot: bool,
+        need_df2: bool,
+        kv_tokens: &[u32],
+        kv_mm_digests: &[u64],
+        allow_exact: bool,
+    ) -> bool {
+        let l = slot_tokens.len();
+        if l == 0 || (if allow_exact { l > prompt.len() } else { l >= prompt.len() }) {
+            return false;
+        }
+        if l > kv_tokens.len() || l > kv_mm_digests.len() {
+            return false;
+        }
+        if need_df2 && !slot_has_df2_snapshot {
+            return false;
+        }
+        if prompt[..l] != slot_tokens[..l]
+            || !GlimmerCuda::prefix_digests_match(prompt_mm_digests, slot_digests, l)
+        {
+            return false;
+        }
+        kv_tokens[..l] == slot_tokens[..l] && kv_mm_digests[..l] == slot_digests[..l]
+    }
+
+    /// Cached prompt tokens a strict chat request would reuse right now through the single-stream
+    /// restore path. `0` means a cold/diverged prompt or an incompatible image/draft snapshot.
+    pub fn reusable_prefix_len(&self, prompt: &[u32]) -> usize {
+        if prompt.is_empty() {
+            return 0;
+        }
+        let (live, stashed) = self.restorable_prefix_lens(prompt, None, false);
+        live.max(stashed)
+    }
+
+    pub fn last_prefix_report(&self) -> &prefix_cache::PrefixReport {
+        &self.last_prefix_report
     }
 
     pub fn restore_prefix_or_reset(&mut self, prompt: &[u32]) -> Result<usize> {
@@ -5195,6 +5283,35 @@ impl GlimmerCuda {
     ) -> Result<(Vec<u32>, CudaSpecStats)> {
         ensure!(!prompt.is_empty(), "empty prompt");
         let hit = self.restore_prefix_or_reset(prompt)?;
+        self.chat_stream_with_prediction_restored(
+            prompt,
+            hit,
+            max_new,
+            sample,
+            prediction_tokens,
+            shadow_views,
+            sink,
+        )
+    }
+
+    /// [`Self::chat_stream_with_prediction`] for a caller that already restored the prompt
+    /// (`restore_prefix_or_reset`, published to `cached_out`); skips the duplicate restore.
+    pub fn chat_stream_with_prediction_restored(
+        &mut self,
+        prompt: &[u32],
+        hit: usize,
+        max_new: usize,
+        sample: Option<(&CudaSampleCfg, u64)>,
+        prediction_tokens: Option<&[u32]>,
+        shadow_views: &[Vec<u32>],
+        sink: &mut dyn FnMut(u32) -> bool,
+    ) -> Result<(Vec<u32>, CudaSpecStats)> {
+        ensure!(!prompt.is_empty(), "empty prompt");
+        ensure!(
+            hit < prompt.len(),
+            "restored prefix {hit} leaves no suffix for chat prompt {}",
+            prompt.len()
+        );
         let suffix = &prompt[hit..];
         let greedy = sample.is_none_or(|(sc, _)| sc.temp <= 0.0);
         let mut rng_state = sample.map(|(_, seed)| if seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { seed }).unwrap_or(1);
@@ -6153,6 +6270,192 @@ impl GlimmerCuda {
         if let Some(ref mut df2) = self.dflash2.as_mut().filter(|d| d.has_mslot_pool()) {
             df2.clone_seq_slot(dst_slot, src_slot, &self.stream)?;
         }
+        Ok(())
+    }
+
+    /// Per-request batched prefill results. The paged multi-slot pool has no cross-request
+    /// prefix snapshots, so every row reports `disabled`; identical prompts cloned within one
+    /// wave are in-wave sharing, not a cross-request cache hit.
+    pub fn prefill_ragged_slots_detailed(
+        &mut self,
+        reqs: &[(usize, &[u32], Option<(CudaSampleCfg, u64)>)],
+    ) -> Result<Vec<crate::BatchedPrefillRow>> {
+        let lens: Vec<usize> = reqs.iter().map(|(_, ids, _)| ids.len()).collect();
+        let first = self.prefill_ragged_slots(reqs)?;
+        Ok(first
+            .into_iter()
+            .zip(lens)
+            .map(|(t, n)| crate::BatchedPrefillRow::disabled(t, n))
+            .collect())
+    }
+
+    /// Whether this engine can prefill an idle lone sampled request on the single-stream
+    /// restore/linear-prefill path and hand its prompt state to a paged decode slot. Needs
+    /// TP=1, the multi-slot paged pool, and no draft head (single-stream draft rings are not
+    /// migrated into the paged draft pool).
+    pub fn supports_linear_handoff(&self) -> bool {
+        self.mslot.is_some() && self.tp.is_none() && !self.has_draft()
+    }
+
+    /// Idle lone sampled request: one real single-stream restore + linear prefill (saving a
+    /// prompt checkpoint on cold and warm turns alike), then transfer the live prompt KV into
+    /// paged slot `slot` so `step_batched_slots` resumes decode and a peer can join mid-reply.
+    /// The first token is sampled at the caller's seed; paged decode continues from
+    /// `seed + BATCH_SEED_STEP` at position `prompt.len()`.
+    pub fn prefill_linear_handoff(
+        &mut self,
+        slot: usize,
+        prompt: &[u32],
+        sample: Option<(CudaSampleCfg, u64)>,
+    ) -> Result<crate::BatchedPrefillRow> {
+        ensure!(!prompt.is_empty(), "prefill_linear_handoff requires a non-empty prompt");
+        ensure!(self.tp.is_none(), "GlimmerCuda::prefill_linear_handoff requires TP=1");
+        ensure!(!self.has_draft(), "GlimmerCuda::prefill_linear_handoff requires no draft head");
+        let Some(ms) = &self.mslot else {
+            bail!("GlimmerCuda::prefill_linear_handoff requires multi-slot GlimmerCuda (n_slots >= 2)");
+        };
+        ensure!(slot < ms.n_slots, "slot {slot} >= n_slots {}", ms.n_slots);
+        ensure!(
+            prompt.len() <= ms.slot_ctx_cap,
+            "prompt len {} exceeds slot_ctx_cap {}",
+            prompt.len(),
+            ms.slot_ctx_cap
+        );
+        // Reserve paged capacity before touching any single-stream or slot state.
+        let want_pages = prompt.len().div_ceil(GLIMMER_KV_PAGE_SIZE);
+        let reclaimable = ms.slot_pages[slot].len();
+        ensure!(
+            want_pages <= ms.free_pages.len() + reclaimable,
+            "GlimmerCuda Global KV page pool exhausted on linear handoff: need {want_pages} page(s) ({} tok/page), available={}/{}",
+            GLIMMER_KV_PAGE_SIZE,
+            ms.free_pages.len() + reclaimable,
+            ms.total_pages
+        );
+
+        // Capture pre-request tags for miss attribution: the prompt checkpoint saved below must
+        // not make a cold first turn look like a prefix hit.
+        let entries_before: Vec<Vec<u32>> = self.prefix_slots.iter().map(|s| s.tokens.clone()).collect();
+        let hit = self.restore_prefix_or_reset(prompt)?;
+        let suffix = &prompt[hit..];
+        ensure!(!suffix.is_empty(), "restore returned the whole chat prompt; handoff needs a suffix token");
+        let greedy = sample.is_none_or(|(sc, _)| sc.temp <= 0.0);
+        let (anchor, deferred_tail) = if greedy {
+            self.prefill_inner_ex(suffix, false, true)?
+        } else {
+            let (_, dt) = self.prefill_inner_ex(suffix, true, true)?;
+            let (scfg, base_seed) = sample.expect("non-greedy handoff requires a sample config");
+            self.enqueue_sample_logits_rows_gpu(1, &scfg, base_seed, 0)?;
+            (self.read_sampled_ids_gpu(1)?[0], dt)
+        };
+        let obs_tail = &suffix[suffix.len().saturating_sub(8192)..];
+        self.finish_deferred_tail_df2(deferred_tail, obs_tail)?;
+        if let Some(df2) = &mut self.dflash2 {
+            df2.observe_tokens(&self.kernels, &self.stream, self.weights.df2_target_w_out(), &[anchor])?;
+        }
+        let _ = self.save_prefix_ckpt();
+
+        self.handoff_live_state_to_paged_slot(slot, prompt.len())?;
+        let prefix_report = prefix_cache::build_simple_report(
+            prompt,
+            hit,
+            entries_before.iter().map(Vec::as_slice),
+            false,
+            false,
+            false,
+        );
+        Ok(crate::BatchedPrefillRow {
+            first_token: anchor,
+            restored_tokens: hit,
+            prefix_report,
+        })
+    }
+
+    /// Copy the live single-stream prompt state (`[0..pos_len)`) into paged slot `slot`:
+    /// Global NoPE KV into the slot's reserved pages by page row, and the SWA ring by logical
+    /// position because the stream ring and the paged slot ring have different lengths. Leaves
+    /// the single-stream buffers (and their prefix checkpoint) untouched.
+    fn handoff_live_state_to_paged_slot(&mut self, slot: usize, pos_len: usize) -> Result<()> {
+        ensure!(
+            pos_len <= self.tok_hist.len() && pos_len <= self.gpu_kv_tokens.len(),
+            "linear handoff prompt state is not live (pos_len={pos_len}, tok_hist={}, gpu_kv={})",
+            self.tok_hist.len(),
+            self.gpu_kv_tokens.len()
+        );
+        ensure!(pos_len <= self.ctx_cap, "linear handoff position {pos_len} exceeds ctx {}", self.ctx_cap);
+        let n_swa_layers = self.cfg.n_swa_layers();
+        let n_glob_layers = self.cfg.n_global_layers();
+        let nkv = self.local().nkv(&self.cfg);
+        let swa_row_bytes = 2 * nkv * 64 * 4;
+        let glob_head_u32 = if self.glob_kv_q8 { 34usize } else { 64usize };
+        let glob_row_bytes = 2 * nkv * glob_head_u32 * 4;
+        let stream_swa_ring = self.swa_ring_len;
+        let want_pages = pos_len.div_ceil(GLIMMER_KV_PAGE_SIZE);
+        let (phys_pages, mslot_swa_ring, glob_pool_ptr, swa_pool_ptr) = {
+            let ms = self
+                .mslot
+                .as_mut()
+                .context("multi-slot pool not initialized for linear handoff")?;
+            ensure!(slot < ms.n_slots, "slot {slot} >= n_slots {}", ms.n_slots);
+            // Reserve capacity across the slot's own pages plus the free pool before mutation.
+            ensure!(
+                want_pages <= ms.free_pages.len() + ms.slot_pages[slot].len(),
+                "GlimmerCuda Global KV page pool exhausted on linear handoff: need {want_pages} page(s) ({} tok/page), free={}/{}",
+                GLIMMER_KV_PAGE_SIZE,
+                ms.free_pages.len(),
+                ms.total_pages
+            );
+            ms.free_slot_pages_host(slot);
+            ensure!(
+                want_pages <= ms.free_pages.len(),
+                "GlimmerCuda Global KV page pool exhausted on linear handoff allocation"
+            );
+            let mp = ms.max_pages_per_slot;
+            let base = slot * mp;
+            for lp in 0..want_pages {
+                let phys = ms.free_pages.pop().expect("prechecked free_pages");
+                ms.slot_pages[slot].push(phys);
+                ms.host_page_table[base + lp] = phys;
+            }
+            ms.slot_pos[slot] = pos_len;
+            let pages = ms.slot_pages[slot].clone();
+            let table_slice = ms.host_page_table[base..base + mp].to_vec();
+            self.ctx.bind()?;
+            ms.d_page_table
+                .write_async(base * 4, bytemuck::cast_slice(&table_slice), &self.stream)?;
+            (pages, ms.swa_ring_len, ms.d_glob_pages.ptr(), ms.d_swa_slots.ptr())
+        };
+        self.ctx.bind()?;
+        if let Some(df2) = self.dflash2.as_mut().filter(|d| d.has_mslot_pool()) {
+            df2.reset_seq_slot(slot, &self.stream)?;
+        }
+        // Global NoPE KV: linear `[layer][ctx_cap][row]` -> `[phys_page][layer][256][row]`.
+        let glob_layer_page_bytes = GLIMMER_KV_PAGE_SIZE * glob_row_bytes;
+        let glob_page_bytes = n_glob_layers * glob_layer_page_bytes;
+        for (lp, &phys) in phys_pages.iter().enumerate() {
+            let start = lp * GLIMMER_KV_PAGE_SIZE;
+            let count = (pos_len - start).min(GLIMMER_KV_PAGE_SIZE);
+            let bytes = count * glob_row_bytes;
+            for layer in 0..n_glob_layers {
+                let src = self.d_kv_glob.ptr() + ((layer * self.ctx_cap + start) * glob_row_bytes) as u64;
+                let dst = glob_pool_ptr
+                    + (phys as usize * glob_page_bytes + layer * glob_layer_page_bytes) as u64;
+                copy_dtod_async(dst, src, bytes, &self.stream)?;
+            }
+        }
+        // Local SWA window: linear ring -> per-slot ring by logical position (`%` maps each ring).
+        let win = (self.cfg.n_swa as usize).min(pos_len);
+        let win_start = pos_len - win;
+        for layer in 0..n_swa_layers {
+            let src_layer = self.d_kv_swa.ptr() + (layer * stream_swa_ring * swa_row_bytes) as u64;
+            let dst_layer = swa_pool_ptr
+                + (((slot * n_swa_layers + layer) * mslot_swa_ring) * swa_row_bytes) as u64;
+            for pos in win_start..pos_len {
+                let src = src_layer + ((pos % stream_swa_ring) * swa_row_bytes) as u64;
+                let dst = dst_layer + ((pos % mslot_swa_ring) * swa_row_bytes) as u64;
+                copy_dtod_async(dst, src, swa_row_bytes, &self.stream)?;
+            }
+        }
+        self.stream.synchronize()?;
         Ok(())
     }
 
@@ -7202,5 +7505,72 @@ mod tests {
         assert_eq!(l0.vocab_range(&cfg), (0, 101024));
         assert_eq!(l1.vocab_range(&cfg), (101024, 101024));
         assert_eq!(l0.vocab_range(&cfg).1 % 32, 0);
+    }
+}
+
+#[cfg(test)]
+mod prefix_eligibility_tests {
+    use super::GlimmerCuda;
+
+    #[allow(clippy::too_many_arguments)]
+    fn matches(
+        prompt: &[u32],
+        prompt_digests: Option<&[u64]>,
+        slot_tokens: &[u32],
+        slot_digests: &[u64],
+        has_df2: bool,
+        need_df2: bool,
+        kv_tokens: &[u32],
+        kv_digests: &[u64],
+        allow_exact: bool,
+    ) -> bool {
+        GlimmerCuda::prefix_slot_matches(
+            prompt,
+            prompt_digests,
+            slot_tokens,
+            slot_digests,
+            has_df2,
+            need_df2,
+            kv_tokens,
+            kv_digests,
+            allow_exact,
+        )
+    }
+
+    #[test]
+    fn strict_chat_rejects_exact_prompt_but_priming_accepts_it() {
+        let prompt = [1u32, 2, 3, 4];
+        let zeros = [0u64; 4];
+        assert!(!matches(&prompt, None, &prompt, &zeros, true, false, &prompt, &zeros, false));
+        assert!(matches(&prompt, None, &prompt, &zeros, true, false, &prompt, &zeros, true));
+        // A shorter cached prefix is eligible for chat and its cached length is what remains.
+        assert!(matches(&prompt, None, &prompt[..3], &zeros[..3], true, false, &prompt, &zeros, false));
+    }
+
+    #[test]
+    fn requires_draft_snapshot_when_a_drafter_is_loaded() {
+        let prompt = [1u32, 2, 3, 4];
+        let zeros = [0u64; 4];
+        assert!(!matches(&prompt, None, &prompt[..3], &zeros[..3], false, true, &prompt, &zeros, false));
+        assert!(matches(&prompt, None, &prompt[..3], &zeros[..3], true, true, &prompt, &zeros, false));
+    }
+
+    #[test]
+    fn image_digests_and_global_kv_must_match() {
+        let prompt = [1u32, 2, 3, 4];
+        let slot_tokens = &prompt[..3];
+        let text_digests = [0u64; 3];
+        // A slot saved with an image cannot be reused for the same text without that image.
+        let image_slot = [9u64, 9, 9];
+        assert!(!matches(&prompt, None, slot_tokens, &image_slot, true, false, slot_tokens, &image_slot, false));
+        // Matching image digests are eligible, and a changed image digest is not.
+        let prompt_img = [9u64, 9, 9, 0];
+        assert!(matches(&prompt, Some(&prompt_img), slot_tokens, &image_slot, true, false, slot_tokens, &image_slot, false));
+        let changed = [9u64, 8, 9, 0];
+        assert!(!matches(&prompt, Some(&changed), slot_tokens, &image_slot, true, false, slot_tokens, &image_slot, false));
+        // Global NoPE KV positions overwritten by a divergent conversation reject the slot.
+        let diverged = [1u32, 2, 99];
+        assert!(!matches(&prompt, None, slot_tokens, &text_digests, true, false, &diverged, &text_digests, false));
+        assert!(!matches(&prompt, None, slot_tokens, &text_digests, true, false, &prompt[..2], &text_digests[..2], false));
     }
 }

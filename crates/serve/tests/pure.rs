@@ -3080,17 +3080,60 @@ fn cuda_batched_sampling_with_draft_is_allowed_for_slots_gt_1() {
 }
 
 #[test]
-fn pick_batched_slot_honours_prefix_hint() {
-    // `free_slots` is `(0..max_slots).rev()`, so a hint-less admission pops the last (slot 0 first).
+fn plan_batched_slots_resolves_conflicts_longest_prefix_then_queue_order_and_retries() {
+    // Requests 0 and 1 both prefer slot 0; request 1 has the longer cached prefix and wins it,
+    // then request 0 re-queries the remaining candidates and takes its second-best slot 1.
     let mut free = vec![3, 2, 1, 0];
-    assert_eq!(serve::pick_batched_slot(&mut free, Some(2)), 2);
-    assert_eq!(free, vec![3, 1, 0]);
-    assert_eq!(serve::pick_batched_slot(&mut free, Some(3)), 3);
+    let slots = serve::plan_batched_slots(
+        &mut free,
+        2,
+        |i, cands| match i {
+            0 if cands.contains(&0) => Some((0, 10)),
+            0 if cands.contains(&1) => Some((1, 4)),
+            1 if cands.contains(&0) => Some((0, 20)),
+            _ => None,
+        },
+        |_| None,
+    );
+    assert_eq!(slots, vec![1, 0], "slot assignment stays in request order");
+    assert_eq!(free, vec![3, 2], "each assigned slot is removed once");
+
+    // Equal cached lengths break ties by queue order (request 0 first).
+    let mut free = vec![2, 0];
+    let slots = serve::plan_batched_slots(
+        &mut free,
+        2,
+        |i, cands| (i == 0 && cands.contains(&2)).then_some((2, 8)),
+        |_| None,
+    );
+    assert_eq!(slots[0], 2);
+    assert_ne!(slots[1], 2, "the second request must not be assigned the reserved slot");
+    assert!(free.is_empty());
+}
+
+#[test]
+fn plan_batched_slots_assigns_misses_by_victim_then_fallback_pop() {
+    // Misses ask the engine for its victim; engine returns empty-first/LRU order.
+    let mut free = vec![3, 2, 1, 0];
+    let victims = std::cell::RefCell::new(vec![1usize, 3, 2]);
+    let slots = serve::plan_batched_slots(
+        &mut free,
+        2,
+        |_, _| None,
+        |_| victims.borrow_mut().pop(),
+    );
+    assert_eq!(slots, vec![2, 3]);
     assert_eq!(free, vec![1, 0]);
-    assert_eq!(serve::pick_batched_slot(&mut free, None), 0);
-    assert_eq!(free, vec![1]);
-    // A stale hint (slot not in `free_slots`) falls back to the last free slot.
+
+    // Engines without a victim policy keep the prior pop order (slot 0 first).
+    let mut free = vec![3, 2, 1, 0];
+    let slots = serve::plan_batched_slots(&mut free, 2, |_, _| None, |_| None);
+    assert_eq!(slots, vec![0, 1]);
+    assert_eq!(free, vec![3, 2]);
+
+    // A stale victim (not in the free list) falls back to the pop order instead of panicking.
     let mut free = vec![1, 2];
-    assert_eq!(serve::pick_batched_slot(&mut free, Some(99)), 2);
+    let slots = serve::plan_batched_slots(&mut free, 1, |_, _| None, |_| Some(99));
+    assert_eq!(slots, vec![2]);
     assert_eq!(free, vec![1]);
 }

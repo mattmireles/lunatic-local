@@ -72,6 +72,6 @@ Do not select a release, propose implementation priorities or judge a local camp
 
 **Artifact:** none
 
-**Ingested:** none
+**Ingested:** none from this sealed run. A fresh seeded run (`312c56e2-29e2-427b-8a5d-c032ab53b9de`) completed and its verified report was ingested at [README/Guides/inference/hybrid-inference-serving-guide.md](../../Guides/inference/hybrid-inference-serving-guide.md); see the [r2 brief](hybrid-inference-serving-r2-create-guide-brief.md#local-appendix).
 
 **Related paper:** [Fast Weight Attention for Continual Learning](../../Papers/fast-weight-attention-for-continual-learning.md) separates the incoming state, shifted key and sliding-window history at a chunk boundary. This direct submission is separate from the research run.

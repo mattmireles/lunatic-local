@@ -27,6 +27,9 @@ pub struct SlotPrefixSnap {
     /// protecting the incomplete 4-token pool block if a long decode wraps the 4096-entry `idx_raw` ring.
     pub idx_raw_tail: DeviceBuffer,
     pub tokens: Vec<u32>,
+    /// Engine-local tick of the last successful snapshot save/restore for this slot; drives
+    /// miss slot selection across waves (`empty` first, then least recently used).
+    pub last_used_tick: u64,
 }
 
 /// Host-side per-slot bookkeeping (device state lives in [`BatchArena`]).
@@ -196,6 +199,7 @@ pub struct BatchArena {
     pub slots: Vec<SlotState>,
     /// Empty when `LUNATIC_NO_BATCH_PREFIX=1`; otherwise one snapshot per slot.
     pub prefix_snaps: Vec<SlotPrefixSnap>,
+    pub prefix_tick: u64,
     n_qsa: usize,
     idx_row_bytes: usize,
     kv_slot_stride: i64,
@@ -231,6 +235,7 @@ impl BatchArena {
                     ple_hist: DeviceBuffer::alloc(ctx, ple_per)?,
                     idx_raw_tail: DeviceBuffer::alloc(ctx, tail_per)?,
                     tokens: Vec::new(),
+                    last_used_tick: 0,
                 });
             }
         }
@@ -246,6 +251,7 @@ impl BatchArena {
             ple_hist: DeviceBuffer::alloc(ctx, b.ple_hist as usize)?,
             slots: (0..slots).map(|_| SlotState::default()).collect(),
             prefix_snaps,
+            prefix_tick: 0,
             n_qsa: dims.n_qsa,
             idx_row_bytes,
             kv_slot_stride,
@@ -260,8 +266,8 @@ impl BatchArena {
     }
 
     /// Free slot in `candidates` whose cached prompt is the longest strict proper prefix of `ids`
-    /// (`>= Q4_BATCH_PREFIX_MIN` tokens).
-    pub fn batched_slot_hint(&self, ids: &[u32], candidates: &[usize]) -> Option<usize> {
+    /// (`>= Q4_BATCH_PREFIX_MIN` tokens), with that cached length. Ties prefer the lower slot index.
+    pub fn batched_slot_hint(&self, ids: &[u32], candidates: &[usize]) -> Option<(usize, usize)> {
         candidates
             .iter()
             .filter_map(|&slot| {
@@ -269,8 +275,19 @@ impl BatchArena {
                 (cached.len() >= Q4_BATCH_PREFIX_MIN && ids.len() > cached.len() && ids.starts_with(cached))
                     .then_some((slot, cached.len()))
             })
-            .max_by_key(|&(_, len)| len)
-            .map(|(slot, _)| slot)
+            .min_by_key(|&(slot, len)| (std::cmp::Reverse(len), slot))
+    }
+
+    /// Preferred slot for a request with no restorable prefix among `candidates`: an untouched
+    /// (empty-tag) slot first, then the least recently snapshotted slot, then the lowest slot index.
+    pub fn batched_slot_victim(&self, candidates: &[usize]) -> Option<usize> {
+        candidates.iter().copied().min_by_key(|&slot| {
+            let (occupied, tick) = self
+                .prefix_snaps
+                .get(slot)
+                .map_or((false, 0), |s| (!s.tokens.is_empty(), s.last_used_tick));
+            (occupied, tick, slot)
+        })
     }
 
     /// Snapshot `slot`'s post-prefill recurrent state and partial-pool `idx_raw` tail.
@@ -299,7 +316,10 @@ impl BatchArena {
             }
         }
         stream.synchronize()?;
+        self.prefix_tick = self.prefix_tick.wrapping_add(1);
+        let tick = self.prefix_tick;
         self.prefix_snaps[slot].tokens = ids.to_vec();
+        self.prefix_snaps[slot].last_used_tick = tick;
         Ok(())
     }
 

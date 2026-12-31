@@ -2,7 +2,7 @@
 
 First spotted 2026-12-27 at `7caa5b0`. These are static findings, not GPU reproductions. Distinguish three questions when investigating a slow return turn: did the state survive, did the scheduler choose the arena holding it, and did the server report the restore?
 
-## Issue: Metal Qwen3.5 loses track of the pinned bank — Active
+## Issue: Metal Qwen3.5 loses track of the pinned bank — Fixed in Phase 1 (offline tests; GPU proof open)
 
 **Symptom:** With banks `[A, B, C]` and `B` pinned at index 1, evicting `A` leaves `[B, C]`. The next anchor write targets `C`, not `B`.
 
@@ -12,7 +12,7 @@ First spotted 2026-12-27 at `7caa5b0`. These are static findings, not GPU reprod
 
 **Verification:** Force one and then multiple earlier evictions. Check the surviving bank identities and compare restored logits against cold evaluation for each surviving conversation.
 
-## Issue: CUDA Glimmer can bypass a warm single-stream prefix — Active
+## Issue: CUDA Glimmer can bypass a warm single-stream prefix — Fixed in Phase 1 (eligibility tests; GPU proof open)
 
 **Symptom:** A lone sampled text request with multiple slots and no drafter can enter paged prefill despite a matching single-stream anchor.
 
@@ -20,7 +20,7 @@ First spotted 2026-12-27 at `7caa5b0`. These are static findings, not GPU reprod
 
 **Proposed fix and verification:** Share the restore eligibility check with the scheduler, including image identity. With `--slots 2 --no-draft`, warm a single-stream anchor using a greedy request, then send a lone sampled extension. Compare restored tokens and first-token latency against an unrelated prompt. Confirm a changed image cannot reuse incompatible state.
 
-## Issue: CUDA Qwen3.5 can report zero cached tokens after reuse — Active
+## Issue: CUDA Qwen3.5 can report zero cached tokens after reuse — Fixed in Phase 1 (reservation tests; GPU proof open)
 
 **Symptom:** A disabled prefix report does not prove a cold prefill. The [DGX Spark recipe](../../recipes/qwen35-qwen36/qwen35-qwen36-dgx-spark.md#L214) documents per-slot reuse.
 

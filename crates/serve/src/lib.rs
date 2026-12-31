@@ -119,16 +119,61 @@ pub fn cuda_sampled_needs_batch(has_draft: bool, batched_sampling_with_draft: bo
     !has_draft || (batched_sampling_with_draft && queued_more)
 }
 
-/// Take the admission slot for the next batched request from `free_slots`: the hinted slot when the
-/// engine has a per-slot prefix hit there, else the last free slot (the pre-existing order). A stale
-/// hint (not in `free_slots`) falls back to the last free slot instead of panicking.
-pub fn pick_batched_slot(free_slots: &mut Vec<usize>, hint: Option<usize>) -> usize {
-    if let Some(s) = hint {
-        if let Some(i) = free_slots.iter().position(|&x| x == s) {
-            return free_slots.remove(i);
+/// Assign one free slot to each request of a selected batched wave, in request order.
+///
+/// `hint(i, candidates)` returns the engine's best restorable `(slot, cached_len)` for request
+/// `i` among the still-free `candidates`; `victim(candidates)` returns the engine's preferred
+/// slot for a request with no restorable prefix (empty snapshot first, then least recently
+/// snapshotted). Restorable assignments are resolved first by longest cached prefix, then queue
+/// order; after each slot is reserved every unassigned request re-queries the remaining
+/// candidates (so a conflicting request can fall back to its next-best slot). Misses then take
+/// `victim`, falling back to the last free slot (the prior `pop` order) when the engine has no
+/// policy. `free_slots` holds one entry per request in the wave on entry.
+pub fn plan_batched_slots(
+    free_slots: &mut Vec<usize>,
+    n: usize,
+    hint: impl Fn(usize, &[usize]) -> Option<(usize, usize)>,
+    victim: impl Fn(&[usize]) -> Option<usize>,
+) -> Vec<usize> {
+    assert!(n <= free_slots.len(), "wave of {n} requests exceeds {} free slots", free_slots.len());
+    let mut out = vec![usize::MAX; n];
+    loop {
+        let mut best: Option<(usize, usize, usize)> = None; // (cached_len, request_idx, slot)
+        for (i, slot_out) in out.iter().enumerate() {
+            if *slot_out != usize::MAX {
+                continue;
+            }
+            let Some((slot, len)) = hint(i, free_slots) else {
+                continue;
+            };
+            if !free_slots.contains(&slot) {
+                continue;
+            }
+            let better = match best {
+                None => true,
+                Some((bl, bi, _)) => len > bl || (len == bl && i < bi),
+            };
+            if better {
+                best = Some((len, i, slot));
+            }
         }
+        let Some((_, i, slot)) = best else {
+            break;
+        };
+        let pos = free_slots.iter().position(|&s| s == slot).expect("hinted slot is free");
+        free_slots.remove(pos);
+        out[i] = slot;
     }
-    free_slots.pop().expect("free batched slot")
+    for slot_out in &mut out {
+        if *slot_out != usize::MAX {
+            continue;
+        }
+        let pos = victim(free_slots)
+            .and_then(|s| free_slots.iter().position(|&x| x == s))
+            .unwrap_or_else(|| free_slots.len().checked_sub(1).expect("free slot for batched wave"));
+        *slot_out = free_slots.remove(pos);
+    }
+    out
 }
 
 #[cfg(feature = "cuda")]
@@ -237,9 +282,17 @@ impl CudaGraph {
             _ => false,
         }
     }
-    pub fn batched_slot_hint(&self, ids: &[u32], candidates: &[usize]) -> Option<usize> {
+    /// Best restorable slot among `candidates` with its cached prefix length.
+    pub fn batched_slot_hint(&self, ids: &[u32], candidates: &[usize]) -> Option<(usize, usize)> {
         match self {
             Self::Engine(r) => r.batched_slot_hint(ids, candidates),
+            _ => None,
+        }
+    }
+    /// Preferred slot for a request that cannot restore a prefix among `candidates`.
+    pub fn batched_slot_victim(&self, candidates: &[usize]) -> Option<usize> {
+        match self {
+            Self::Engine(r) => r.batched_slot_victim(candidates),
             _ => None,
         }
     }
@@ -421,8 +474,9 @@ impl CudaGraph {
             Self::Engine(r) => r.reusable_prefix_len(prompt),
             Self::Dory2(r) => r.reusable_prefix_len(prompt),
             Self::Neutrino(r) => r.reusable_prefix_len(prompt),
+            Self::Glimmer(r) => r.reusable_prefix_len(prompt),
             Self::Qwen4Hf(_) | Self::Qwen4HfTp2(_) => 0,
-            Self::NemoChonk(_) | Self::Glimmer(_) | Self::NemotronH { .. } | Self::NemotronDecision(_) | Self::Hunyuan(_) => 0,
+            Self::NemoChonk(_) | Self::NemotronH { .. } | Self::NemotronDecision(_) | Self::Hunyuan(_) => 0,
         }
     }
     pub fn last_prefix_hit(&self) -> usize {
@@ -444,10 +498,10 @@ impl CudaGraph {
             Self::Engine(r) => r.last_prefix_report(),
             Self::Dory2(r) => r.last_prefix_report(),
             Self::Neutrino(r) => r.last_prefix_report(prompt_tokens),
+            Self::Glimmer(r) => r.last_prefix_report().clone(),
             Self::Qwen4Hf(_)
             | Self::Qwen4HfTp2(_)
             | Self::NemoChonk(_)
-            | Self::Glimmer(_)
             | Self::NemotronH { .. }
             | Self::NemotronDecision(_)
             | Self::Hunyuan(_) => prefix_cache::PrefixReport::disabled(prompt_tokens),
@@ -573,17 +627,54 @@ impl CudaGraph {
             Self::Neutrino(_) => bail!("Neutrino-2 is text only"),
         }
     }
-    pub fn prefill_ragged_slots(
+    /// Per-request batched prefill results (first token, actual restored prefix rows and
+    /// attributed report, in request order).
+    pub fn prefill_ragged_slots_detailed(
         &mut self,
         reqs: &[(usize, &[u32], Option<(cuda::CudaSampleCfg, u64)>)],
-    ) -> Result<Vec<u32>> {
+    ) -> Result<Vec<cuda::BatchedPrefillRow>> {
         match self {
-            Self::Engine(r) => r.prefill_ragged_slots(reqs),
-            Self::Qwen4Hf(r) => r.prefill_ragged_slots(reqs),
-            Self::Glimmer(r) => r.prefill_ragged_slots(reqs),
+            Self::Engine(r) => r.prefill_ragged_slots_detailed(reqs),
+            Self::Qwen4Hf(r) => r.prefill_ragged_slots_detailed(reqs),
+            Self::Glimmer(r) => r.prefill_ragged_slots_detailed(reqs),
             Self::Qwen4HfTp2(_) | Self::NemoChonk(_) | Self::NemotronH { .. } | Self::NemotronDecision(_) | Self::Hunyuan(_) | Self::Dory2(_) | Self::Neutrino(_) => {
                 bail!("multi-slot prefill_ragged_slots not supported for this CUDA engine")
             }
+        }
+    }
+    /// Whether an idle lone sampled request can use the single-stream restore + linear prefill
+    /// and hand its prompt state to a paged decode slot (Glimmer TP=1 multi-slot, no draft).
+    pub fn supports_linear_handoff(&self) -> bool {
+        matches!(self, Self::Glimmer(r) if r.supports_linear_handoff())
+    }
+    pub fn glimmer_prefill_linear_handoff(
+        &mut self,
+        slot: usize,
+        ids: &[u32],
+        sample: Option<(cuda::CudaSampleCfg, u64)>,
+    ) -> Result<cuda::BatchedPrefillRow> {
+        match self {
+            Self::Glimmer(r) => r.prefill_linear_handoff(slot, ids, sample),
+            _ => bail!("linear handoff is only supported by the multi-slot Glimmer engine"),
+        }
+    }
+    /// Glimmer generation after the caller already ran `restore_prefix_or_reset` and published
+    /// the hit (no duplicate restore).
+    pub fn glimmer_chat_stream_with_prediction_restored(
+        &mut self,
+        ids: &[u32],
+        hit: usize,
+        max_new: usize,
+        sample: Option<(&cuda::CudaSampleCfg, u64)>,
+        prediction_tokens: Option<&[u32]>,
+        shadow_views: &[Vec<u32>],
+        sink: &mut dyn FnMut(u32) -> bool,
+    ) -> Result<cuda::CudaSpecStats> {
+        match self {
+            Self::Glimmer(r) => r
+                .chat_stream_with_prediction_restored(ids, hit, max_new, sample, prediction_tokens, shadow_views, sink)
+                .map(|(_, st)| st),
+            _ => bail!("prepared restore is only supported by the Glimmer engine"),
         }
     }
     pub fn step_batched_slots(
@@ -4652,6 +4743,7 @@ impl Engine {
                     } else {
                         None
                     };
+                    let mut glimmer_hit: Option<usize> = None;
                     match runner {
                         CudaGraph::Engine(r) => {
                             let hit = match &**r {
@@ -4666,6 +4758,7 @@ impl Engine {
                             if !ids.is_empty() {
                                 let hit = r.restore_prefix_or_reset(ids)?;
                                 publish_cached_out(cached_out, hit);
+                                glimmer_hit = Some(hit);
                             }
                         }
                         CudaGraph::NemotronH { runner: nh, use_spec } => {
@@ -4680,9 +4773,23 @@ impl Engine {
                         }
                         _ => {}
                     }
-                    runner
-                        .chat_stream_with_prediction(ids, max_new, sc_ref, eff_pred, eff_views, &mut s)?
-                        .cached_tokens
+                    match runner {
+                        CudaGraph::Glimmer(r) if glimmer_hit.is_some() => r
+                            .chat_stream_with_prediction_restored(
+                                ids,
+                                glimmer_hit.unwrap(),
+                                max_new,
+                                sc_ref,
+                                eff_pred,
+                                eff_views,
+                                &mut s,
+                            )?
+                            .1
+                            .cached_tokens,
+                        _ => runner
+                            .chat_stream_with_prediction(ids, max_new, sc_ref, eff_pred, eff_views, &mut s)?
+                            .cached_tokens,
+                    }
                 }
                 #[cfg(not(any(feature = "vulkan", feature = "cuda")))]
                 _ => unreachable!(),
@@ -6648,7 +6755,8 @@ pub fn drain_generation_queue(
                 let mut to_admit: Vec<(usize, QueuedGenReq)> = Vec::new();
                 {
                     let mut q = queue.lock().unwrap();
-                    while !free_slots.is_empty() && !q.is_empty() {
+                    let mut wave: Vec<QueuedGenReq> = Vec::new();
+                    while !free_slots.is_empty() && wave.len() < free_slots.len() && !q.is_empty() {
                         // A multimodal request needs the c=1 image path, so leave it (and everything behind it)
                         // queued; a person's chat goes before batch requests that arrived first.
                         let Some(req) = pop_admit(&mut q, |r| r.mm.is_some()) else { break; };
@@ -6667,11 +6775,78 @@ pub fn drain_generation_queue(
                             );
                             continue;
                         }
-                        publish_batched_disabled_prefix(eng_tok.as_ref(), &req);
-                        let hint = runner.batched_slot_hint(req.ids.as_slice(), &free_slots);
-                        let sl = pick_batched_slot(&mut free_slots, hint);
-                        to_admit.push((sl, req));
+                        wave.push(req);
                     }
+                    if !wave.is_empty() {
+                        // Reserve matching free slots across the whole wave before assigning misses:
+                        // restorable prefixes first (longest, then queue order, retrying remaining
+                        // candidates), then the engine's miss victim (empty snapshot before LRU).
+                        let slots = {
+                            let ids: Vec<&[u32]> = wave.iter().map(|r| r.ids.as_slice()).collect();
+                            plan_batched_slots(
+                                &mut free_slots,
+                                wave.len(),
+                                |i, cands| runner.batched_slot_hint(ids[i], cands),
+                                |cands| runner.batched_slot_victim(cands),
+                            )
+                        };
+                        for (sl, req) in slots.into_iter().zip(wave) {
+                            to_admit.push((sl, req));
+                        }
+                    }
+                }
+
+                // Idle lone sample request on a multi-slot Glimmer engine: one real single-stream
+                // restore + linear prefill (saving a prompt checkpoint even on a cold turn), then
+                // hand the prompt state to a paged slot so peers can join the reply mid-stream.
+                if to_admit.len() == 1 && active.is_empty() && runner.supports_linear_handoff() {
+                    let (sl, req) = to_admit.pop().unwrap();
+                    let cs = req.sample.as_ref().map(|(c, seed)| {
+                        (
+                            cuda::CudaSampleCfg {
+                                temp: c.temp,
+                                top_k: c.top_k as usize,
+                                top_p: c.top_p,
+                                min_p: c.min_p,
+                            },
+                            *seed,
+                        )
+                    });
+                    let res = runner
+                        .reset_seq_slot(sl)
+                        .and_then(|_| runner.glimmer_prefill_linear_handoff(sl, &req.ids, cs));
+                    match res {
+                        Ok(row) => {
+                            publish_cached_out(req.cached_out.as_deref(), row.restored_tokens);
+                            publish_prefix_report(eng_tok.as_ref(), row.prefix_report, &req.prefix_report_out);
+                            let tok0 = row.first_token;
+                            if req.stops.contains(&tok0) || req.tx.send(tok0).is_err() || req.max_new <= 1 {
+                                let _ = runner.reset_seq_slot(sl);
+                                free_slots.push(sl);
+                            } else {
+                                let next_cs = cs.map(|(cfg, s)| (cfg, s.wrapping_add(BATCH_SEED_STEP)));
+                                active.push(CudaSlotState {
+                                    slot: sl,
+                                    cur_tok: tok0,
+                                    pos: req.ids.len(),
+                                    emitted: 1,
+                                    max_new: req.max_new,
+                                    sample: next_cs,
+                                    stops: req.stops,
+                                    error_out: req.error_out,
+                                    tx: req.tx,
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            let msg = format!("{e:#}");
+                            eprintln!("cuda linear handoff failed: {msg}");
+                            set_gen_error(&req.error_out, &msg);
+                            let _ = runner.reset_seq_slot(sl);
+                            free_slots.push(sl);
+                        }
+                    }
+                    continue;
                 }
 
                 if !to_admit.is_empty() {
@@ -6713,14 +6888,14 @@ pub fn drain_generation_queue(
                                 .zip(&admit_samples)
                                 .map(|((sl, r), cs)| (*sl, r.ids.as_slice(), *cs))
                                 .collect();
-                            runner.prefill_ragged_slots(&req_views)
+                            runner.prefill_ragged_slots_detailed(&req_views)
                         };
                         match prefill_res {
-                            Ok(first_toks) => {
-                                if first_toks.len() != to_admit.len() {
+                            Ok(rows) => {
+                                if rows.len() != to_admit.len() {
                                     let msg = format!(
                                         "cuda prefill_ragged_slots returned {} token(s) for {} request(s)",
-                                        first_toks.len(),
+                                        rows.len(),
                                         to_admit.len()
                                     );
                                     for (sl, req) in &to_admit {
@@ -6728,9 +6903,18 @@ pub fn drain_generation_queue(
                                         free_slots.push(*sl);
                                     }
                                 } else {
-                                    for (((sl, req), tok0), cs) in
-                                        to_admit.into_iter().zip(first_toks).zip(admit_samples)
+                                    for (((sl, req), row), cs) in
+                                        to_admit.into_iter().zip(rows).zip(admit_samples)
                                     {
+                                        // Publish this row's actual restored length and attributed
+                                        // report before token 0 (even when it ends the reply).
+                                        publish_cached_out(req.cached_out.as_deref(), row.restored_tokens);
+                                        publish_prefix_report(
+                                            eng_tok.as_ref(),
+                                            row.prefix_report,
+                                            &req.prefix_report_out,
+                                        );
+                                        let tok0 = row.first_token;
                                         if req.stops.contains(&tok0) || req.tx.send(tok0).is_err() || req.max_new <= 1 {
                                             let _ = runner.reset_seq_slot(sl);
                                             free_slots.push(sl);

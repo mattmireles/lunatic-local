@@ -1260,6 +1260,9 @@ struct Q35BatchSlotCache {
     tokens: Vec<u32>,
     conv_copy: DeviceBuffer,
     gdn_copy: DeviceBuffer,
+    /// Engine-local tick of the most recent successful snapshot save/restore for this slot;
+    /// drives miss slot selection across waves (`empty` first, then least recently used).
+    last_used_tick: u64,
 }
 
 
@@ -1432,6 +1435,7 @@ pub struct Qwen35Cuda {
     // One prefix snapshot per batched slot (empty when `LUNATIC_NO_BATCH_PREFIX=1` or `--slots 1`).
     batch_cache: Vec<Q35BatchSlotCache>,
     last_batch_prefix_hit: usize,
+    batch_prefix_tick: u64,
     // Optional external GGUF DFlash / DFlash 2 block drafter (`0 MiB` when None!)
     dflash: Option<Q35DFlashState>,
     // Captured CUDA Graphs
@@ -1811,6 +1815,7 @@ impl Qwen35Cuda {
                     .context("multi-slot prefix cache conv snapshot")?,
                 gdn_copy: DeviceBuffer::alloc(&ctx, gdn_slot_bytes_batch)
                     .context("multi-slot prefix cache GDN snapshot")?,
+                last_used_tick: 0,
             });
         }
 
@@ -1924,6 +1929,7 @@ impl Qwen35Cuda {
             d_kv_batch,
             batch_cache,
             last_batch_prefix_hit: 0,
+            batch_prefix_tick: 0,
             dflash: None,
             graph_m1: [None, None],
             graph_verify: [None, None, None],
@@ -2152,9 +2158,10 @@ impl Qwen35Cuda {
     }
 
     /// The free slot in `candidates` whose cached prompt is the longest non-empty proper prefix of `ids`
-    /// (`>= Q35_BATCH_PREFIX_MIN` tokens), so its batched prefill can restore the snapshot and process
-    /// only the suffix. `None` when no candidate has a usable prefix.
-    pub fn batched_slot_hint(&self, ids: &[u32], candidates: &[usize]) -> Option<usize> {
+    /// (`>= Q35_BATCH_PREFIX_MIN` tokens), with that cached length, so its batched prefill can restore
+    /// the snapshot and process only the suffix. `None` when no candidate has a usable prefix.
+    /// Ties prefer the lower slot index.
+    pub fn batched_slot_hint(&self, ids: &[u32], candidates: &[usize]) -> Option<(usize, usize)> {
         candidates
             .iter()
             .filter_map(|&slot| {
@@ -2162,8 +2169,20 @@ impl Qwen35Cuda {
                 (cached.len() >= Q35_BATCH_PREFIX_MIN && ids.len() > cached.len() && ids.starts_with(cached))
                     .then_some((slot, cached.len()))
             })
-            .max_by_key(|&(_, len)| len)
-            .map(|(slot, _)| slot)
+            .min_by_key(|&(slot, len)| (std::cmp::Reverse(len), slot))
+    }
+
+    /// Preferred slot for a request with no restorable prefix among `candidates`: an untouched
+    /// (empty-tag) slot first, then the least recently snapshotted slot, then the lowest slot index.
+    /// Recency persists across batched waves even though the server rebuilds its free list per drain.
+    pub fn batched_slot_victim(&self, candidates: &[usize]) -> Option<usize> {
+        candidates.iter().copied().min_by_key(|&slot| {
+            let (occupied, tick) = self
+                .batch_cache
+                .get(slot)
+                .map_or((false, 0), |c| (!c.tokens.is_empty(), c.last_used_tick));
+            (occupied, tick, slot)
+        })
     }
 
     pub fn slot_ctx_cap(&self) -> usize {
@@ -4080,14 +4099,17 @@ impl Qwen35Cuda {
             self.stream.synchronize()?;
             off += m;
         }
-        if let Some(c) = self.batch_cache.get_mut(slot) {
-            // Save the post-prefill state so a later turn whose prompt extends `ids` reuses it. A prompt
-            // shorter than `Q35_BATCH_PREFIX_MIN` can never be reused, so skip its snapshot copy.
-            if ids.len() >= Q35_BATCH_PREFIX_MIN {
+        // Save the post-prefill state so a later turn whose prompt extends `ids` reuses it. A prompt
+        // shorter than `Q35_BATCH_PREFIX_MIN` can never be reused, so skip its snapshot copy.
+        if ids.len() >= Q35_BATCH_PREFIX_MIN {
+            self.batch_prefix_tick = self.batch_prefix_tick.wrapping_add(1);
+            let tick = self.batch_prefix_tick;
+            if let Some(c) = self.batch_cache.get_mut(slot) {
                 copy_dtod_async(c.conv_copy.ptr(), conv_base + conv_off, self.conv_slot_bytes, &self.stream)?;
                 copy_dtod_async(c.gdn_copy.ptr(), gdn_base + gdn_off, self.gdn_slot_bytes_batch, &self.stream)?;
                 self.stream.synchronize()?;
                 c.tokens = ids.to_vec();
+                c.last_used_tick = tick;
             }
         }
         let mut next_tok = 0u32;
@@ -4107,12 +4129,18 @@ impl Qwen35Cuda {
     }
 
     /// Serial per-slot prefill of the batched requests: greedy rows read `d_argmax`, sampled rows draw from
-    /// `scratch.d_logits` row 0 with `ink2_sample_rows_f32` (1 row).
-    pub fn prefill_ragged_slots(
+    /// `scratch.d_logits` row 0 with `ink2_sample_rows_f32` (1 row). Returns one row per request in
+    /// request order with its actual restored prefix length and attributed report. `prefix_report` is
+    /// `disabled` only when the per-slot prefix cache is off (`LUNATIC_NO_BATCH_PREFIX=1`).
+    pub fn prefill_ragged_slots_detailed(
         &mut self,
         reqs: &[(usize, &[u32], Option<(CudaSampleCfg, u64)>)],
-    ) -> Result<Vec<u32>> {
-        let mut first = Vec::with_capacity(reqs.len());
+    ) -> Result<Vec<crate::BatchedPrefillRow>> {
+        // Capture the pre-wave tags once so earlier rows saved in this same wave cannot inflate a
+        // later row's miss attribution (and in-wave sharing is never counted as a cache hit).
+        let cache_enabled = !self.batch_cache.is_empty();
+        let entries: Vec<Vec<u32>> = self.batch_cache.iter().map(|c| c.tokens.clone()).collect();
+        let mut rows = Vec::with_capacity(reqs.len());
         for &(slot, ids, sample) in reqs {
             let tok = match sample {
                 None => self.prefill_batched_slot(slot, ids)?,
@@ -4121,9 +4149,30 @@ impl Qwen35Cuda {
                     self.sample_logits_rows_gpu(self.scratch.d_logits.ptr(), 1, &cfg, seed, 0)?[0]
                 }
             };
-            first.push(tok);
+            let hit = self.last_batch_prefix_hit;
+            let prefix_report = if cache_enabled {
+                prefix_cache::build_simple_report(ids, hit, entries.iter().map(Vec::as_slice), false, false, false)
+            } else {
+                prefix_cache::PrefixReport::disabled(ids.len())
+            };
+            rows.push(crate::BatchedPrefillRow {
+                first_token: tok,
+                restored_tokens: hit,
+                prefix_report,
+            });
         }
-        Ok(first)
+        Ok(rows)
+    }
+
+    pub fn prefill_ragged_slots(
+        &mut self,
+        reqs: &[(usize, &[u32], Option<(CudaSampleCfg, u64)>)],
+    ) -> Result<Vec<u32>> {
+        Ok(self
+            .prefill_ragged_slots_detailed(reqs)?
+            .into_iter()
+            .map(|r| r.first_token)
+            .collect())
     }
 
     /// Upload the per-row `(slot, logical position)` rows of a batched wave into `scratch.d_row_slot` /

@@ -2518,6 +2518,22 @@ impl InklingCuda {
             .collect())
     }
 
+    /// Per-request batched prefill results. The ragged Inkling path has no cross-request
+    /// slot prefix cache, so every row reports `disabled` (in-wave duplicate prompts are
+    /// shared within the wave and are not counted as a cross-request cache hit).
+    pub fn prefill_ragged_slots_detailed(
+        &mut self,
+        reqs: &[(usize, &[u32], Option<(CudaSampleCfg, u64)>)],
+    ) -> Result<Vec<crate::BatchedPrefillRow>> {
+        let lens: Vec<usize> = reqs.iter().map(|(_, ids, _)| ids.len()).collect();
+        let first = self.prefill_ragged_slots(reqs)?;
+        Ok(first
+            .into_iter()
+            .zip(lens)
+            .map(|(t, n)| crate::BatchedPrefillRow::disabled(t, n))
+            .collect())
+    }
+
     pub fn prefill_ragged_slots(
         &mut self,
         reqs: &[(usize, &[u32], Option<(CudaSampleCfg, u64)>)],
