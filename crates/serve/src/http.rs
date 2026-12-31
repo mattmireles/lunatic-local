@@ -567,6 +567,7 @@ pub fn reasoning_effort_levels_for(dialect: ModelDialect, is_qwen4: bool, decisi
         ModelDialect::Hunyuan | ModelDialect::NemotronDecision => &[],
         // `none` turns thinking off; `low`/`medium` set the template's `medium_effort` flag.
         ModelDialect::Dory2 => &["none", "low", "medium", "high"],
+        ModelDialect::Glm5 => &["none", "low", "medium", "high", "max"],
     }
 }
 
@@ -1525,6 +1526,12 @@ impl ChatPhase {
         // (Qwen3.5/3.6/3.8 and Qwen4) may enter the streaming tool parser.
         let (id_tc_o, id_tc_c) = match tok.qwen_tool_call_ids() {
             Some((open, close)) => (Some(open), Some(close)),
+            None if tok.special_id("[gMASK]").is_some() => {
+                match (tok.special_id("<tool_call>"), tok.special_id("</tool_call>")) {
+                    (Some(open), Some(close)) => (Some(open), Some(close)),
+                    _ => (None, None),
+                }
+            }
             None => (None, None),
         };
         Self {
@@ -1673,6 +1680,7 @@ pub(crate) fn dialect_supports_tools(
                     | ModelDialect::Mistral
                     | ModelDialect::Dory2
                     | ModelDialect::Glimmer
+                    | ModelDialect::Glm5
             )
             || (dialect == ModelDialect::Qwen
                 && tok.is_qwen35()
@@ -2165,6 +2173,55 @@ pub fn prepare_prompt(
         ModelDialect::Hunyuan => crate::Engine::render_chat_hunyuan(req.system.as_deref(), &req.messages),
         ModelDialect::Flint => crate::Engine::render_chat_flint_effort(req.system.as_deref(), &req.messages, effort),
         ModelDialect::Qwen => crate::Engine::render_chat_effort(req.system.as_deref(), &req.messages, effort),
+        ModelDialect::Glm5 => {
+            let tools_slice = raw_body
+                .and_then(|v| v.get("tools"))
+                .and_then(|v| v.as_array())
+                .map(|a| a.as_slice());
+            let mut msgs: Vec<crate::glm5_chat::Glm5Message> = Vec::with_capacity(req.messages.len() + 1);
+            if let Some(sys) = req.system.as_deref() {
+                msgs.push(crate::glm5_chat::Glm5Message {
+                    role: "system".into(),
+                    content: sys.into(),
+                    reasoning: None,
+                    tool_calls: Vec::new(),
+                });
+            }
+            if let Some(raw_msgs) = raw_body.and_then(|v| v.get("messages")).and_then(|v| v.as_array()) {
+                for m in raw_msgs {
+                    let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("user").to_string();
+                    let content = m.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let mut tcs = Vec::new();
+                    if let Some(arr) = m.get("tool_calls").and_then(|v| v.as_array()) {
+                        for tc in arr {
+                            if let Some(f) = tc.get("function") {
+                                let name = f.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                let args = f.get("arguments").and_then(|v| v.as_str()).unwrap_or("{}").to_string();
+                                if !name.is_empty() {
+                                    tcs.push(crate::glm5_chat::Glm5ToolCall { name, arguments_json: args });
+                                }
+                            }
+                        }
+                    }
+                    msgs.push(crate::glm5_chat::Glm5Message {
+                        role,
+                        content,
+                        reasoning: m.get("reasoning_content").and_then(|v| v.as_str()).map(str::to_string),
+                        tool_calls: tcs,
+                    });
+                }
+            } else {
+                for (role, content) in &req.messages {
+                    msgs.push(crate::glm5_chat::Glm5Message {
+                        role: role.clone(),
+                        content: content.clone(),
+                        reasoning: None,
+                        tool_calls: Vec::new(),
+                    });
+                }
+            }
+            crate::glm5_chat::render_chat_prompt(&msgs, tools_slice, effort, true)
+        }
     };
     let (ids, mm) = if images.is_empty() {
         let ids = tok
@@ -2183,7 +2240,7 @@ pub fn prepare_prompt(
     // offset into them is valid.
     let base_text: String = {
         let sys_block = |sys: &str| match dialect {
-            ModelDialect::Flint => format!("<|system|>{sys}"),
+            ModelDialect::Flint | ModelDialect::Glm5 => format!("<|system|>{sys}"),
             _ => format!("<|im_start|>system\n{sys}<|im_end|>\n"),
         };
         match req.system.as_deref() {
@@ -2234,7 +2291,7 @@ pub fn prepare_prompt(
         }),
     };
     let mut stops = vec![tok.eos()];
-    if matches!(dialect, ModelDialect::Qwen | ModelDialect::Flint | ModelDialect::Glimmer | ModelDialect::Hunyuan) {
+    if matches!(dialect, ModelDialect::Qwen | ModelDialect::Flint | ModelDialect::Glimmer | ModelDialect::Hunyuan | ModelDialect::Glm5) {
         let skip_eom = glimmer_recipient_open.then(|| tok.special_id("<|eom|>")).flatten();
         for &st in extra_stops {
             if Some(st) != skip_eom {
@@ -2599,7 +2656,7 @@ fn enqueue_prepared(
         tok: ctx.tok.clone(),
         model: ctx.model_name.clone(),
         is_qwen4: ctx.is_qwen4,
-        split_reasoning: matches!(ctx.dialect, ModelDialect::Qwen | ModelDialect::Flint | ModelDialect::Dory2),
+        split_reasoning: matches!(ctx.dialect, ModelDialect::Qwen | ModelDialect::Flint | ModelDialect::Dory2 | ModelDialect::Glm5),
         qwen4_thinking_open: prepared.qwen4_thinking_open,
         is_inkling: ctx.dialect == ModelDialect::Inkling,
         inkling_thinking_open: prepared.inkling_thinking_open,
@@ -2990,6 +3047,8 @@ async fn drive_openai_chat_stream_core(
     let is_mistral = tok.is_tekken() && !tok.is_dory2();
     let parse_tool_call: fn(&str) -> Option<(String, serde_json::Map<String, Value>)> = if tok.is_dory2() {
         crate::dory2_chat::parse_dory2_tool_call
+    } else if tok.special_id("[gMASK]").is_some() {
+        crate::glm5_chat::parse_glm5_tool_call_inner
     } else {
         crate::qwen4_chat::parse_tool_call_markup
     };
@@ -4082,7 +4141,23 @@ async fn collect_chat_text(
         },
     )
     .await;
-    let tool_calls = assembler.finish();
+    let mut tool_calls = assembler.finish();
+    if tool_calls.is_empty()
+        && job.tok.special_id("[gMASK]").is_some()
+        && text.contains("<tool_call>")
+    {
+        let (vis, parsed) = crate::glm5_chat::parse_tool_calls(&text);
+        if !parsed.is_empty() {
+            text = vis;
+            for (idx, tc) in parsed.into_iter().enumerate() {
+                let args: Value = serde_json::from_str(&tc.arguments_json).unwrap_or_else(|_| json!({}));
+                tool_calls.push((idx, tc.name, args));
+            }
+            if matched.is_none() {
+                finish = "tool_calls";
+            }
+        }
+    }
     if tool_calls.is_empty() && finish == "tool_calls" {
         finish = if matched.is_some() {
             "stop"
