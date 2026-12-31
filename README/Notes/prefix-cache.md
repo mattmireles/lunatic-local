@@ -28,9 +28,9 @@ On Apple M4 Max with Qwen3.5-0.8B Q4_K_M, a 229-token chat (`seed=947`, `T=0.6`,
 
 The live control reproduces the split without a bank restore. This isolates a dependency on prefill boundaries at the output level. It does not identify the first differing operator. Compare the same input slices with checkpointing disabled, resident in live buffers and restored after an unrelated request. Read back all valid KV rows, convolution history and recurrent state, compare full logits and teacher-force the same continuation. Hold the output cap fixed for sampling. A shorter cap can change speculation.
 
-On the synced candidate, `metal_history_matches_split_prefill` compared a cache-off run at 197 + 28 + 4 prompt tokens to a live extension, reuse within the same bank and a bank restore after a different conversation. On M2 Ultra and M4 Max, every populated K/V, convolution and recurrent byte matched at the prompt and after 17 teacher-forced steps. All 18 full logit rows matched bit for bit.
+On the [standalone patch at `835f33a`](https://github.com/lunaroute/lunatic-local/pull/392/commits/835f33a604cb67657896b9c5d732931b1657a235), `metal_history_matches_split_prefill` compared a cache-off run at 197 + 28 + 4 prompt tokens to a live extension, reuse within the same bank and a bank restore after a different conversation. On M1, M2 Ultra and M4 Max, every populated K/V, convolution and recurrent byte matched at the prompt and after 17 teacher-forced steps. All 18 full logit rows matched bit for bit.
 
-Changing only the cold partition to 225 + 4 changed all four kinds of state by row 225. The largest absolute logit difference was 0.375585 on M2 Ultra and 0.361052 on M4 Max. The first different sampled draw was the sixth on M4 Max. On M2 Ultra none changed. The token comparison alone would have missed the M2 Ultra discrepancy.
+Changing only the cold partition to 225 + 4 changed all four kinds of state by row 225. The largest absolute logit difference was 0.375585 on M1 and M2 Ultra and 0.361052 on M4 Max. The first different sampled draw was the sixth on M4 Max. On M1 and M2 Ultra none changed. A token comparison alone would have missed the discrepancy on both chips. All three also passed the forced-eviction test.
 
 The [GLM and GDNShift checks](inference-performance.md) explain why checking the first emitted token alone misses some state errors.
 
@@ -78,7 +78,7 @@ The following inter-token gaps come from successful server sends. Each arm had 1
 
 ### Reusing recurrent buffers failed the client latency check
 
-The [history patch](https://github.com/lunaroute/lunatic-local/pull/392) already reclaims discarded recurrent and convolution buffers at capacity. A separate experiment also reused them when new allocations would have fit. M1 and M2 Ultra recovered the same handles after a conversation switch, with byte-identical state and 17 subsequent logit rows at both the 151-row prefill checkpoint and the 144-row decode checkpoint.
+The [history patch](https://github.com/lunaroute/lunatic-local/pull/392) already reclaims discarded recurrent and convolution buffers at capacity. A separate experiment also reused them when new allocations would have fit. M1, M2 Ultra and M4 Max recovered the same handles after a conversation switch, with byte-identical state and 17 subsequent logit rows at both the 151-row prefill checkpoint and the 144-row decode checkpoint.
 
 The timing control was the history patch, with its binary reproduced byte for byte in a fresh build. The trial changed only buffer selection. Repeating the five alternating pairs per chip above gave 690 more requests. All 330 complete response pairs and all 345 engine reports matched across builds.
 
