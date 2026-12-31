@@ -27,6 +27,9 @@ using namespace metal;
 #ifndef SPEC_6
 #define SPEC_6 0u
 #endif
+#ifndef SPEC_7
+#define SPEC_7 0u
+#endif
 
 constexpr constant uint FORMAT = SPEC_0;
 constexpr constant uint CB     = SPEC_1;
@@ -43,6 +46,63 @@ struct Pc {
     uint n_rows;
     uint n_blocks;
 };
+
+// `SPEC_7` = KQ_PF selects the Q4_K loop: 0 issues each block's weight loads inside
+// the iteration that consumes them; 1 and 2 issue them one or two iterations ahead.
+// Both loops evaluate KQ4_MATH with the same values in the same order, so the
+// accumulators are bit-identical.
+#if SPEC_0 == 5u
+#define KQ4_MATH(TB, PV, QW, PV1, QW1)                                                  \
+    half2 d_dm = as_type<half2>((PV).x);                                                \
+    float d = float(d_dm.x), dmin = float(d_dm.y);                                      \
+    uint scales = pair < 2u ? (PV).y : ((PV).w & 0x0f0f0f0fu) | (((PV).y >> 2u) & 0x30303030u); \
+    uint mins   = pair < 2u ? (PV).z : (((PV).w >> 4u) & 0x0f0f0f0fu) | (((PV).z >> 2u) & 0x30303030u); \
+    uint shift = (pair & 1u) * 16u;                                                     \
+    uint sc_lo = (scales >> shift) & 63u, sc_hi = (scales >> (shift + 8u)) & 63u;        \
+    uint mn_lo = (mins >> shift) & 63u, mn_hi = (mins >> (shift + 8u)) & 63u;            \
+    float dl_lo = d * float(sc_lo), ml_lo = (qlane == 0u) ? (dmin * float(mn_lo)) : 0.0f; \
+    float dl_hi = d * float(sc_hi), ml_hi = (qlane == 0u) ? (dmin * float(mn_hi)) : 0.0f; \
+    float4 wl0 = float4(as_type<uchar4>((QW).x & 0x0F0F0F0Fu));                         \
+    float4 wl1 = float4(as_type<uchar4>((QW).y & 0x0F0F0F0Fu));                         \
+    float4 wh0 = float4(as_type<uchar4>(((QW).x >> 4u) & 0x0F0F0F0Fu));                 \
+    float4 wh1 = float4(as_type<uchar4>(((QW).y >> 4u) & 0x0F0F0F0Fu));                 \
+    uint sb_lo = pair * 2u, sb_hi = sb_lo + 1u;                                          \
+    float dl1_lo = 0.0f, ml1_lo = 0.0f, dl1_hi = 0.0f, ml1_hi = 0.0f;                    \
+    float4 wl10 = float4(0.0f), wl11 = float4(0.0f), wh10 = float4(0.0f), wh11 = float4(0.0f); \
+    if (has1) {                                                                         \
+        half2 d_dm1 = as_type<half2>((PV1).x);                                          \
+        float d1 = float(d_dm1.x), dmin1 = float(d_dm1.y);                              \
+        uint scales1 = pair < 2u ? (PV1).y : ((PV1).w & 0x0f0f0f0fu) | (((PV1).y >> 2u) & 0x30303030u); \
+        uint mins1   = pair < 2u ? (PV1).z : (((PV1).w >> 4u) & 0x0f0f0f0fu) | (((PV1).z >> 2u) & 0x30303030u); \
+        dl1_lo = d1 * float((scales1 >> shift) & 63u); ml1_lo = (qlane == 0u) ? (dmin1 * float((mins1 >> shift) & 63u)) : 0.0f; \
+        dl1_hi = d1 * float((scales1 >> (shift + 8u)) & 63u); ml1_hi = (qlane == 0u) ? (dmin1 * float((mins1 >> (shift + 8u)) & 63u)) : 0.0f; \
+        wl10 = float4(as_type<uchar4>((QW1).x & 0x0F0F0F0Fu));                          \
+        wl11 = float4(as_type<uchar4>((QW1).y & 0x0F0F0F0Fu));                          \
+        wh10 = float4(as_type<uchar4>(((QW1).x >> 4u) & 0x0F0F0F0Fu));                  \
+        wh11 = float4(as_type<uchar4>(((QW1).y >> 4u) & 0x0F0F0F0Fu));                  \
+    }                                                                                   \
+    for (uint m2 = 0u; m2 < M; ++m2) {                                                  \
+        uint sb_t  = (m2 * tile_blks + TB) * 8u;                                        \
+        uint a2_lo = (sb_t + sb_lo) * SB_STRIDE + qlane * 4u;                           \
+        uint a2_hi = a2_lo + SB_STRIDE;                                                 \
+        float4 al0 = float4(half4(sh_af[a2_lo + 0u], sh_af[a2_lo + 1u]));               \
+        float4 al1 = float4(half4(sh_af[a2_lo + 2u], sh_af[a2_lo + 3u]));               \
+        float4 ah0 = float4(half4(sh_af[a2_hi + 0u], sh_af[a2_hi + 1u]));               \
+        float4 ah1 = float4(half4(sh_af[a2_hi + 2u], sh_af[a2_hi + 3u]));               \
+        float4 pl = fma(wl1, al1, wl0 * al0);                                           \
+        float4 ph = fma(wh1, ah1, wh0 * ah0);                                           \
+        float sa_lo = sh_sa[sb_t + sb_lo], sa_hi = sh_sa[sb_t + sb_hi];                 \
+        float sum_lo = sh_sum[sb_t + sb_lo], sum_hi = sh_sum[sb_t + sb_hi];             \
+        acc[m2] = fma(sa_lo, fma(dl_lo, (pl.x + pl.y) + (pl.z + pl.w), -ml_lo * sum_lo), acc[m2]); \
+        acc[m2] = fma(sa_hi, fma(dl_hi, (ph.x + ph.y) + (ph.z + ph.w), -ml_hi * sum_hi), acc[m2]); \
+        if (has1) {                                                                     \
+            float4 pl1 = fma(wl11, al1, wl10 * al0);                                    \
+            float4 ph1 = fma(wh11, ah1, wh10 * ah0);                                    \
+            acc1[m2] = fma(sa_lo, fma(dl1_lo, (pl1.x + pl1.y) + (pl1.z + pl1.w), -ml1_lo * sum_lo), acc1[m2]); \
+            acc1[m2] = fma(sa_hi, fma(dl1_hi, (ph1.x + ph1.y) + (ph1.z + ph1.w), -ml1_hi * sum_hi), acc1[m2]); \
+        }                                                                               \
+    }
+#endif
 
 inline uint p8(device const uint* params, uint off) {
     return (params[off >> 2u] >> ((off & 3u) * 8u)) & 0xFFu;
@@ -118,9 +178,7 @@ kernel void main0(
     uint AB  = nb * 64u;
     uint ABs = nb * 8u;
     float acc[M];
-#if KQ_TWO != 0u
-    float acc1[M];
-#endif
+    float acc1[M]; // unused when KQ_TWO == 0 (has1 is then constant false)
     #pragma unroll
     for (uint m0 = 0u; m0 < M; ++m0) {
         acc[m0] = 0.0f;
@@ -221,6 +279,44 @@ kernel void main0(
                     (void)b;
                 }
             }
+            #elif SPEC_0 == 5u && SPEC_7 != 0u
+            {
+                const uint n_it = (tile_blks - lb2 + 1u) >> 1u;
+                uint4 pv_c = uint4(0u), pv_n = uint4(0u), pv1_c = uint4(0u), pv1_n = uint4(0u);
+                uint2 qw_c = uint2(0u), qw_n = uint2(0u), qw1_c = uint2(0u), qw1_n = uint2(0u);
+                if (n_it > 0u) {
+                    pv_c = *reinterpret_cast<device const uint4*>(params + pbase_u32 + (k_tile + lb2) * 4u);
+                    qw_c = *reinterpret_cast<device const uint2*>(codes + cbase_u32 + (k_tile + lb2) * 32u + sub16 * 2u);
+                    if (has1) {
+                        pv1_c = *reinterpret_cast<device const uint4*>(params + pbase1_u32 + (k_tile + lb2) * 4u);
+                        qw1_c = *reinterpret_cast<device const uint2*>(codes + cbase1_u32 + (k_tile + lb2) * 32u + sub16 * 2u);
+                    }
+                }
+                if (SPEC_7 == 2u && n_it > 1u) {
+                    pv_n = *reinterpret_cast<device const uint4*>(params + pbase_u32 + (k_tile + lb2 + 2u) * 4u);
+                    qw_n = *reinterpret_cast<device const uint2*>(codes + cbase_u32 + (k_tile + lb2 + 2u) * 32u + sub16 * 2u);
+                    if (has1) {
+                        pv1_n = *reinterpret_cast<device const uint4*>(params + pbase1_u32 + (k_tile + lb2 + 2u) * 4u);
+                        qw1_n = *reinterpret_cast<device const uint2*>(codes + cbase1_u32 + (k_tile + lb2 + 2u) * 32u + sub16 * 2u);
+                    }
+                }
+                uint4 pv_m = uint4(0u), pv1_m = uint4(0u);
+                uint2 qw_m = uint2(0u), qw1_m = uint2(0u);
+                for (uint j = 0u; j < n_it; ++j) {
+                    if (j + SPEC_7 < n_it) {
+                        const uint b = k_tile + lb2 + 2u * (j + SPEC_7);
+                        pv_m = *reinterpret_cast<device const uint4*>(params + pbase_u32 + b * 4u);
+                        qw_m = *reinterpret_cast<device const uint2*>(codes + cbase_u32 + b * 32u + sub16 * 2u);
+                        if (has1) {
+                            pv1_m = *reinterpret_cast<device const uint4*>(params + pbase1_u32 + b * 4u);
+                            qw1_m = *reinterpret_cast<device const uint2*>(codes + cbase1_u32 + b * 32u + sub16 * 2u);
+                        }
+                    }
+                    KQ4_MATH(lb2 + 2u * j, pv_c, qw_c, pv1_c, qw1_c);
+                    pv_c = pv_n; qw_c = qw_n; pv1_c = pv1_n; qw1_c = qw1_n;
+                    pv_n = pv_m; qw_n = qw_m; pv1_n = pv1_m; qw1_n = qw1_m;
+                }
+            }
             #else
             for (uint lb_off = 0u; lb_off < tile_blks; lb_off += 2u) {
                 uint tb = lb_off + lb2;
@@ -240,56 +336,14 @@ kernel void main0(
                     #endif
                     uint dl_ml_r1_lo = 0u, dl_ml_r1_hi = 0u; (void)dl_ml_r1_lo; (void)dl_ml_r1_hi;
                     #if SPEC_0 == 5u
-                    float dl_lo = d * float(sc_lo), ml_lo = (qlane == 0u) ? (dmin * float(mn_lo)) : 0.0f;
-                    float dl_hi = d * float(sc_hi), ml_hi = (qlane == 0u) ? (dmin * float(mn_hi)) : 0.0f;
                     uint2 qw  = *reinterpret_cast<device const uint2*>(codes + cbase_u32 + b * 32u + sub16 * 2u);
-                    float4 wl0 = float4(as_type<uchar4>(qw.x & 0x0F0F0F0Fu));
-                    float4 wl1 = float4(as_type<uchar4>(qw.y & 0x0F0F0F0Fu));
-                    float4 wh0 = float4(as_type<uchar4>((qw.x >> 4u) & 0x0F0F0F0Fu));
-                    float4 wh1 = float4(as_type<uchar4>((qw.y >> 4u) & 0x0F0F0F0Fu));
-                    uint sb_lo = pair * 2u, sb_hi = sb_lo + 1u;
-                    #if SPEC_6 != 0u
-                    float dl1_lo = 0.0f, ml1_lo = 0.0f, dl1_hi = 0.0f, ml1_hi = 0.0f;
-                    float4 wl10 = float4(0.0f), wl11 = float4(0.0f), wh10 = float4(0.0f), wh11 = float4(0.0f);
+                    uint4 pv1 = uint4(0u);
+                    uint2 qw1 = uint2(0u);
                     if (has1) {
-                        uint4 pv1 = *reinterpret_cast<device const uint4*>(params + pbase1_u32 + b * 4u);
-                        half2 d_dm1 = as_type<half2>(pv1.x);
-                        float d1 = float(d_dm1.x), dmin1 = float(d_dm1.y);
-                        uint scales1 = pair < 2u ? pv1.y : (pv1.w & 0x0f0f0f0fu) | ((pv1.y >> 2u) & 0x30303030u);
-                        uint mins1   = pair < 2u ? pv1.z : ((pv1.w >> 4u) & 0x0f0f0f0fu) | ((pv1.z >> 2u) & 0x30303030u);
-                        dl1_lo = d1 * float((scales1 >> shift) & 63u); ml1_lo = (qlane == 0u) ? (dmin1 * float((mins1 >> shift) & 63u)) : 0.0f;
-                        dl1_hi = d1 * float((scales1 >> (shift + 8u)) & 63u); ml1_hi = (qlane == 0u) ? (dmin1 * float((mins1 >> (shift + 8u)) & 63u)) : 0.0f;
-                        uint2 qw1 = *reinterpret_cast<device const uint2*>(codes + cbase1_u32 + b * 32u + sub16 * 2u);
-                        wl10 = float4(as_type<uchar4>(qw1.x & 0x0F0F0F0Fu));
-                        wl11 = float4(as_type<uchar4>(qw1.y & 0x0F0F0F0Fu));
-                        wh10 = float4(as_type<uchar4>((qw1.x >> 4u) & 0x0F0F0F0Fu));
-                        wh11 = float4(as_type<uchar4>((qw1.y >> 4u) & 0x0F0F0F0Fu));
+                        pv1 = *reinterpret_cast<device const uint4*>(params + pbase1_u32 + b * 4u);
+                        qw1 = *reinterpret_cast<device const uint2*>(codes + cbase1_u32 + b * 32u + sub16 * 2u);
                     }
-                    #endif
-                    #pragma unroll
-                    for (uint m2 = 0u; m2 < M; ++m2) {
-                        uint sb_t  = (m2 * tile_blks + tb) * 8u;
-                        uint a2_lo = (sb_t + sb_lo) * SB_STRIDE + qlane * 4u;
-                        uint a2_hi = a2_lo + SB_STRIDE;
-                        float4 al0 = float4(half4(sh_af[a2_lo + 0u], sh_af[a2_lo + 1u]));
-                        float4 al1 = float4(half4(sh_af[a2_lo + 2u], sh_af[a2_lo + 3u]));
-                        float4 ah0 = float4(half4(sh_af[a2_hi + 0u], sh_af[a2_hi + 1u]));
-                        float4 ah1 = float4(half4(sh_af[a2_hi + 2u], sh_af[a2_hi + 3u]));
-                        float4 pl = fma(wl1, al1, wl0 * al0);
-                        float4 ph = fma(wh1, ah1, wh0 * ah0);
-                        float sa_lo = sh_sa[sb_t + sb_lo], sa_hi = sh_sa[sb_t + sb_hi];
-                        float sum_lo = sh_sum[sb_t + sb_lo], sum_hi = sh_sum[sb_t + sb_hi];
-                        acc[m2] = fma(sa_lo, fma(dl_lo, (pl.x + pl.y) + (pl.z + pl.w), -ml_lo * sum_lo), acc[m2]);
-                        acc[m2] = fma(sa_hi, fma(dl_hi, (ph.x + ph.y) + (ph.z + ph.w), -ml_hi * sum_hi), acc[m2]);
-                        #if SPEC_6 != 0u
-                        if (has1) {
-                            float4 pl1 = fma(wl11, al1, wl10 * al0);
-                            float4 ph1 = fma(wh11, ah1, wh10 * ah0);
-                            acc1[m2] = fma(sa_lo, fma(dl1_lo, (pl1.x + pl1.y) + (pl1.z + pl1.w), -ml1_lo * sum_lo), acc1[m2]);
-                            acc1[m2] = fma(sa_hi, fma(dl1_hi, (ph1.x + ph1.y) + (ph1.z + ph1.w), -ml1_hi * sum_hi), acc1[m2]);
-                        }
-                        #endif
-                    }
+                    KQ4_MATH(tb, pv, qw, pv1, qw1)
                     #elif SPEC_0 == 6u
                     float dl_lo = d * float(sc_lo), ml_lo = (qlane == 0u) ? (dmin * float(mn_lo)) : 0.0f;
                     float dl_hi = d * float(sc_hi), ml_hi = (qlane == 0u) ? (dmin * float(mn_hi)) : 0.0f;

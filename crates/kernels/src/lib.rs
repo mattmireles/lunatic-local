@@ -761,6 +761,17 @@ pub fn matvec_with_metal_tiles(
     matvec_with_metal_tiles_opts(gpu, sc, plan, x, q8, sa, out, hy_mt3, hy_mt3)
 }
 
+/// `LUNATIC_MV_PF=1|2` makes the Q4_K matvec issue each block's weight loads one or
+/// two iterations ahead of the math that consumes them (`SPEC_7` in `gemv_kq.metal`);
+/// unset or `0` keeps the stock loop. Same values in the same accumulation order.
+static MV_PF: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
+    std::env::var("LUNATIC_MV_PF")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|v| *v <= 2)
+        .unwrap_or(0)
+});
+
 #[allow(clippy::too_many_arguments)]
 pub fn matvec_with_metal_tiles_opts(
     gpu: &Gpu, sc: &Sidecar, plan: &Plan, x: &Buf, q8: &Buf, sa: &Buf, out: &Buf,
@@ -816,7 +827,7 @@ pub fn matvec_with_metal_tiles_opts(
         };
         let wg = if hy_q6_512 { 512 } else { 256 };
         let use_specs = hy_q6_512 || nb1_q6 || two_rows || spec5 > 0;
-        let specs = [(0, fmt), (1, plan.cb), (2, plan.pb), (5, spec5), (6, two_rows as u32)];
+        let specs = [(0, fmt), (1, plan.cb), (2, plan.pb), (5, spec5), (6, two_rows as u32), (7, *MV_PF)];
         if hy_q6_512 || nb1_q6 || two_rows {
             groups = plan.rows.div_ceil(16);
         }
@@ -869,7 +880,7 @@ pub fn matvec_with_metal_tiles_opts(
             if nb1_q6 || two_rows {
                 groups = plan.rows.div_ceil(16);
             }
-            let specs = [(0, fmt), (1, cb), (2, pb), (5, spec5), (6, two_rows as u32)];
+            let specs = [(0, fmt), (1, cb), (2, pb), (5, spec5), (6, two_rows as u32), (7, *MV_PF)];
             let use_specs = nb1_q6 || two_rows || spec5 > 0;
             let p = gpu.new_pipe(
                 KQ_SPV,
