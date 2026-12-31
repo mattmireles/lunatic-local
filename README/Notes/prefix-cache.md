@@ -70,6 +70,14 @@ The following inter-token gaps come from successful server sends. Each arm had 1
 | M2 Ultra | 12.996 / 13.558 / 42.627 | 12.967 / 13.565 / 49.401 | 883.781 → 880.344 |
 | M4 Max | 7.665 / 8.307 / 8.547 | 7.719 / 8.418 / 8.764 | 880.359 → 883.406 |
 
+### A penalty can leave the draft behind
+
+On a draft-loaded Qwen3.5 engine, a presence penalty sends generation through the target alone. Its 17 generated tokens extend the target state without extending the draft. A checkpoint that credits those rows on the next turn would skip the work needed to rebuild the draft.
+
+The [Metal test in PR #392](https://github.com/lunaroute/lunatic-local/pull/392/commits/edd9fe942d8db0f38f6b0d787b09cd13512a6cb5) opens the [4B Q4_K_M target](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/tree/e87f176479d0855a907a41277aca2f8ee7a09523) with the [six-layer Q4_K_M draft](https://huggingface.co/Anbeeld/Qwen3.5-4B-DFlash-GGUF/tree/a79bafa7f383f8627f925250f547fe1ebbc43ff6). It uses a 2,048-token context, full draft vocabulary, in-memory sidecar, temperature 0.6, penalty 0.75 and seed 947. After switching to a different 160-token prompt, the original conversation restored 128 of 145 rows and recomputed 17.
+
+M2 Ultra and M4 Max each matched a cache-disabled reference with the same cuts. Both matched all 3,563,520 draft KV bytes, 32,276,480 target-state bytes, 248,320 logits and the next 17 output tokens. This checks a single prompt with a full draft vocabulary. It does not establish latency or shortlist parity.
+
 ## CUDA Glimmer handoff
 
 A scheduler probe cannot warm an all-sampled conversation. On an idle no-draft TP=1 server with multiple slots, [Glimmer](../../crates/cuda/src/glimmer.rs) must reserve pages, perform the real restore once, prefill the suffix and checkpoint even a cold prompt. Transfer the valid Global positions into pages and the live SWA window by logical position. The two rings differ in length. Preserve attention precision, image digests, draft compatibility and the caller’s seed. A joining peer must be able to decode alongside the first reply.
