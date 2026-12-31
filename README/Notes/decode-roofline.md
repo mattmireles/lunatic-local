@@ -95,7 +95,21 @@ One row per simdgroup is not better for every tensor. Two further measurements o
 - **Qwen3.5-9B Q4_K_M decodes slower.** In five local pairs the token went from a median of 10.79 ms with two rows to 11.75 ms with one row (faster in 0 of 5 pairs, +8.9 percent); a second paired run of the arms gave 8.35 against 8.64 ms (+3.5 percent). Greedy output is identical. Drained one by one, the 9B matvec shapes take the same time in both tiles (16.03 against 16.08 ms per token), so the loss is outside the individual matvecs; the plausible cause is how twice as many, half as long threadgroups follow one another, which was not measured.
 - **Per tensor in the 4B** (`perf_graph --matvec-bench`, two rows then one row, microseconds per dispatch): `ffn_gate` and `ffn_up` (Q4_K, 9,216 rows, 2,560 wide) 28.4 and 27.0 against 28.2 and 25.9; `ssm_out` (Q5_K, 2,560 rows, 4,096 wide) 23.9 against 21.0; `attn_gate` (Q4_K, 4,096 rows, 2,560 wide) 23.4 against 32.8; `attn_qkv` (Q5_K, 8,192 rows, 2,560 wide) 29.8 against 50.7. In the 0.8B every shape got faster, by 6 to 46 percent.
 
-None of the 9B K-quant matvecs is narrower than 4,096. So the rule under test is one row for a matrix narrower than 4,096 and two rows from 4,096 up, which leaves the 0.8B as measured, leaves the 9B as stock, and changes only the 2,560-wide tensors of the 4B. Its per-chip result is not in yet.
+The 9B has no K-quant matrix narrower than 4,096. Two rules were measured in paired isolated jobs, five pairs per model and chip, greedy output identical in every pair.
+
+| Chip | Model | Stock in the first job | One row below a width of 4,096 | Stock in the second job | One row for a hidden size up to 2560 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| M2 Ultra | 4B | 10.21 ms | 9.74 ms, -4.6 percent, 5 of 5 | 10.16 ms | 9.31 ms, -8.4 percent, 3 of 5 |
+| | 0.8B | 3.64 ms | 3.43 ms, -5.8 percent, 5 of 5 | 3.52 ms | 3.33 ms, -5.4 percent, 4 of 5 |
+| | 9B | 15.87 to 16.21 ms | 15.87 to 16.34 ms | 15.90 to 16.01 ms | 15.88 to 15.96 ms |
+| M4 Max | 4B | 10.24 ms | 10.36 ms, +1.2 percent, 0 of 5 | 10.38 ms | 10.40 ms, +0.2 percent, 1 of 5 |
+| | 0.8B | 3.07 ms | 2.99 ms, -2.6 percent, 4 of 5 | 3.06 ms | 2.97 ms, -2.9 percent, 3 of 5 |
+| | 9B | 17.26 to 17.40 ms | 17.25 to 17.40 ms | 17.44 to 17.59 ms | 17.52 to 17.62 ms |
+| M1 | 4B | 54.73 ms | 54.30 ms, -0.8 percent, 5 of 5 | 54.65 ms | 53.50 ms, -2.1 percent, 5 of 5 |
+| | 0.8B | 12.12 ms | 11.89 ms, -1.9 percent, 5 of 5 | 12.35 ms | 11.90 ms, -3.6 percent, 5 of 5 |
+| | 9B | 97.78 to 99.21 ms | 97.68 to 103.26 ms | not run | not run |
+
+The rule by width keeps only part of the gain and was slower on the 4B on the M4 Max, so [PR 421](https://github.com/lunaroute/lunatic-local/pull/421) uses the rule by hidden size: one row when the hidden size is at most 2560, two rows above. It leaves the 9B on the stock tile, and the 9B rows above differ by less than 0.5 percent either way. The first job compared against a build with the stock tile and the unrolled residual-norm path, which changes the token by nothing measurable; the second against pure stock. The two candidate columns were not run against each other. No model with a hidden size between 2560 and 4096 has been measured.
 
 ### Matvec duration by shape
 
@@ -143,9 +157,9 @@ A 16K-token prompt into the 4B model takes 23 s on the M2 Ultra and 18 s on the 
 chain_bench --op 23 --n 2560:   generic loop 13.42 us per dispatch, fixed path 4.00 us
 ```
 
-**This path does not change the token.** Five alternating pairs on the M5 Ultra gave a median of 5.66 ms on stock and 5.61 ms with the path for the 4B model, and no change for the 0.8B. Paired isolated runs of stock against this path alone (same tile) found no difference on three chips: 4B -0.2 percent and 0.8B +0.6 percent on the M2 Ultra, +0.2 and 0.0 percent on the M4 Max, -0.6 and +0.1 percent on an M1, with a single slow pair on each side that the median ignores. The kernel's time is overlapped with the matvec before it; what stays is the launch and the barrier. The path is kept on the fork branch as a record and is not proposed upstream.
+**This path does not change the token measurably.** Five alternating pairs on the M5 Ultra gave a median of 5.66 ms on stock and 5.61 ms with the path for the 4B model, and no change for the 0.8B. On the fleet this path has only been compared with pure stock across different jobs, never paired: builds with it decoded the 4B at 10.20 against 10.16 ms without it on the M2 Ultra, 10.24 against 10.38 on the M4 Max and 54.73 against 54.65 on an M1, and the 0.8B at 3.64 against 3.52, 3.07 against 3.06 and 12.12 against 12.35 ms, so no consistent difference. (A paired run that first looked like the proof compared two builds that both contain the path.) The kernel's time is overlapped with the matvec before it; what stays is the launch and the barrier. The path is kept on the fork branch as a record and is not proposed upstream.
 
-The tile change is the result this note proposes. One row per simdgroup in the K-quant matvec is [PR 421](https://github.com/lunaroute/lunatic-local/pull/421) against LunaRoute `3e84acb`, in draft until its rule covers the 9B loss below; the two `perf_graph` modes are [PR 420](https://github.com/lunaroute/lunatic-local/pull/420). Branch `perf/decode-roofline-01a2` on the fork carries both, the norm path above, the experiment switches and the receipts.
+The tile change is the result this note proposes. One row per simdgroup in the K-quant matvec is [PR 421](https://github.com/lunaroute/lunatic-local/pull/421) against LunaRoute `3e84acb`, with the rule by hidden size below; the two `perf_graph` modes are [PR 420](https://github.com/lunaroute/lunatic-local/pull/420). Branch `perf/decode-roofline-01a2` on the fork carries both, the norm path above, the experiment switches and the receipts.
 
 ### Memory footprint of a resident server
 
