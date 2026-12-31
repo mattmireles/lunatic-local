@@ -145,7 +145,7 @@ chain_bench --op 23 --n 2560:   generic loop 13.42 us per dispatch, fixed path 4
 
 In the whole 4B token the gain is small: five alternating pairs on the M5 Ultra gave a median of 5.66 ms on stock and 5.61 ms with the fix, and the 0.8B token did not change. The kernel's time is mostly overlapped with the matvec before it; what stays is the launch and the barrier.
 
-The tile change is the larger result of this note. One row per simdgroup in the K-quant matvec is [PR 421](https://github.com/lunaroute/lunatic-local/pull/421) against LunaRoute `3e84acb`; the two `perf_graph` modes are [PR 420](https://github.com/lunaroute/lunatic-local/pull/420). Branch `perf/decode-roofline-01a2` on the fork carries both, the norm path above, the experiment switches and the receipts.
+The tile change is the result this note proposes. One row per simdgroup in the K-quant matvec is [PR 421](https://github.com/lunaroute/lunatic-local/pull/421) against LunaRoute `3e84acb`, in draft until its rule covers the 9B loss below; the two `perf_graph` modes are [PR 420](https://github.com/lunaroute/lunatic-local/pull/420). Branch `perf/decode-roofline-01a2` on the fork carries both, the norm path above, the experiment switches and the receipts.
 
 ### Memory footprint of a resident server
 
