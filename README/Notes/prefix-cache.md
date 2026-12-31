@@ -1,32 +1,86 @@
 # Prefix cache debug notes
 
-First spotted 2026-12-27 at `7caa5b0`. These are static findings, not GPU reproductions. Distinguish three questions when investigating a slow return turn: did the state survive, did the scheduler choose the arena holding it, and did the server report the restore?
+For a slow return turn, check three things independently. Did the checkpoint survive? Did the scheduler choose the arena containing it? How many rows did the engine actually skip? The original audit examined `7caa5b0`. The initial reproduction used fork `e4f6f4d`. The [build provenance check](#check-the-linked-model-before-timing) covers tests after syncing to LunaRoute `bb7b9da`.
 
-## Issue: Metal Qwen3.5 loses track of the pinned bank — Active
+## Metal Qwen3.5 bank identity
 
-**Symptom:** With banks `[A, B, C]` and `B` pinned at index 1, evicting `A` leaves `[B, C]`. The next anchor write targets `C`, not `B`.
+Evicting A from `[A, B, C]` moves pinned B from 1 to 0. Clamping 1 still selects C. In [the history cache](../../crates/model/src/qwen35_metal.rs), adjust the pin after **every** earlier removal and resolve the anchor index again after eviction. Check the minimum protected footprint before truncation, including both KV buffers during growth. An impossible save should leave every conversation intact.
 
-**Root cause:** [GpuHistoryCache::make_room](../../crates/model/src/qwen35_metal.rs#L157) removes a vector element without adjusting the pin. [sync_bank_anchor](../../crates/model/src/qwen35_metal.rs#L486) clamps the old index to the new last index. That keeps it in bounds but does not preserve identity.
+The safe copy boundary is the last row restored or successfully copied to this bank. Even an unchanged token run can produce different floating-point state after a different prefill split. If a shorter prompt recomputes the interior of a longer bank, preserve the bank and skip the interior save. Retain its identity and only the rows already proven equal. The next save must copy every row after that boundary. Combining fresh recurrent state with old KV can publish a checkpoint no evaluation produced.
 
-**Proposed fix:** Decrement the pin after each removal below it, as in the [other Qwen35 implementation](../../crates/model/src/qwen35_gpu.rs#L1297). Use the updated pin for subsequent eviction decisions and the final write.
+## Separating prefill shape from restore errors
 
-**Verification:** Force one and then multiple earlier evictions. Check the surviving bank identities and compare restored logits against cold evaluation for each surviving conversation.
+On Apple M4 Max with Qwen3.5-0.8B Q4_K_M, a 229-token chat (`seed=947`, `T=0.6`, `top_k=40`, `top_p=0.95`, 16 outputs, no draft model) produced different output hashes depending on the initial prefill boundary. The first mismatch also appeared at output cap 6. Greedy and top-1 agreed. M2 Ultra showed no output split for this prompt. Both the original and the first candidate reproduced their respective chip’s behavior in opposite arm orders.
 
-## Issue: CUDA Glimmer can bypass a warm single-stream prefix — Active
+| M4 Max path into the same request | Credited rows | Output SHA-256 prefix |
+| --- | ---: | --- |
+| Cold chat | 0 | `315ccb55` |
+| Live prefix, before or after unrelated traffic | 197 | `236a5b1e` |
+| Return to the first chat’s pre-scaffold anchor | 197 | `236a5b1e` |
+| Live through the last assistant header | 225 | `315ccb55` |
+| Exact replay | 229 | Same as the computation that saved it |
 
-**Symptom:** A lone sampled text request with multiple slots and no drafter can enter paged prefill despite a matching single-stream anchor.
+The live control reproduces the split without a bank restore. This isolates a dependency on prefill boundaries at the output level. It does not identify the first differing operator. Compare the same input slices with checkpointing disabled, resident in live buffers and restored after an unrelated request. Read back all valid KV rows, convolution history and recurrent state, compare full logits and teacher-force the same continuation. Hold the output cap fixed for sampling. A shorter cap can change speculation.
 
-**Root cause:** The [CUDA adapter](../../crates/serve/src/lib.rs#L365) reports zero reusable tokens for Glimmer. The [scheduler](../../crates/serve/src/lib.rs#L5475) uses that answer to select the batch lane. [Single-stream generation](../../crates/cuda/src/glimmer.rs#L5065) attempts a restore; [paged admission](../../crates/cuda/src/glimmer.rs#L5954) releases the prior slot pages instead.
+On the synced candidate, `metal_history_matches_split_prefill` compared a cache-off run at 197 + 28 + 4 prompt tokens to a live extension, reuse within the same bank and a bank restore after a different conversation. On M2 Ultra and M4 Max, every populated K/V, convolution and recurrent byte matched at the prompt and after 17 teacher-forced steps. All 18 full logit rows matched bit for bit.
 
-**Proposed fix and verification:** Share the restore eligibility check with the scheduler, including image identity. With `--slots 2 --no-draft`, warm a single-stream anchor using a greedy request, then send a lone sampled extension. Compare restored tokens and first-token latency against an unrelated prompt. Confirm a changed image cannot reuse incompatible state.
+Changing only the cold partition to 225 + 4 changed all four kinds of state by row 225. The largest absolute logit difference was 0.375585 on M2 Ultra and 0.361052 on M4 Max. The first different sampled draw was the sixth on M4 Max. On M2 Ultra none changed. The token comparison alone would have missed the M2 Ultra discrepancy.
 
-## Issue: CUDA Qwen3.5 can report zero cached tokens after reuse — Active
+The [GLM and GDNShift checks](inference-performance.md) explain why checking the first emitted token alone misses some state errors.
 
-**Symptom:** A disabled prefix report does not prove a cold prefill. The [DGX Spark recipe](../../recipes/qwen35-qwen36/qwen35-qwen36-dgx-spark.md#L214) documents per-slot reuse.
+## Check the linked model before timing
 
-**Root cause:** [Admission](../../crates/serve/src/lib.rs#L5991) publishes a disabled report before slot selection. [Qwen35 prefill](../../crates/cuda/src/qwen35.rs#L3709) can subsequently restore the slot’s recurrent state and skip the cached prompt. The [serial prefill loop](../../crates/cuda/src/qwen35.rs#L3780) overwrites the last-hit count for each row.
+**Reject the first two synchronized HTTP comparisons.** A release build from a Git archive reused a compiled model crate in a shared Cargo target directory. The first control contained the candidate-only assertion text `save fits without unpinned banks`. The second control and candidate had identical executable digests. Checking the archive and result checksums alone missed this. Neither run measures the effect of the cache change.
 
-**Proposed fix and verification:** Return each row’s actual restored length with its first token. In one batch, send a strict extension of a cached prompt of at least 16 tokens and an unrelated prompt. Reverse the order and verify that only the extension reports a hit. An identical prompt is not a strict extension.
+Use a separate, empty `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` for each revision. Check the model source against the intended Git blob, verify both build logs compiled that crate and compare the linked executables. The patched binary at [835f33a](https://github.com/mattmireles/lunatic-local/commit/835f33a604cb67657896b9c5d732931b1657a235) also contains `room reserved for a new checkpoint`. Neither string belongs in the control. Keep the same measurement instrumentation on both builds.
+
+The single-binary split experiment remains useful because the test varied the prefill cuts within one executable. On M1 and M2 Ultra, the [standalone patch](https://github.com/lunaroute/lunatic-local/pull/392) also passed forced eviction, interrupted extension, equal-cut state checks and 17 teacher-forced steps with the [Qwen3.5-0.8B checkpoint](https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/tree/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0), SHA-256 `bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517`. Neither machine changed a sampled draw under the 225 + 4 partition, although both had a maximum absolute logit difference of 0.375585.
+
+### Isolated control
+
+**The corrected comparison does not support a performance claim.** On M4 Max, 7 client medians exceeded the [3% regression limit](../Plans/001-inference-throughput-and-latency-plan.md#success-criteria). The greedy chat retry took 32.490 → 34.838 ms end to end (+7.23%). End-to-end sampled chat return took 78.962 → 83.509 ms (+5.76%). No M1 or M2 Ultra client median exceeded that limit. On M2 Ultra the maximum server send gap increased 15.89%, from 42.627 to 49.401 ms.
+
+- [Control bb7b9da](https://github.com/lunaroute/lunatic-local/commit/bb7b9dad412fb4887fa9b45853baa204cb2198bb) and [patch 835f33a](https://github.com/lunaroute/lunatic-local/pull/392) differ in one model file. Independent release builds produced CLI SHA-256 digests `ae0fa5f09d3be997ce36b2172240ea97589f19ebbb58112de55a15099860d396` and `b906592540606fdc72c066cae50ae3c8bf607a3625f425427da3c03a8cde5960`. Each recorded monotonic send times on the server.
+- Five pairs per chip alternated build order. Each arm ran separate cold and history processes with matching warmups on macOS 27.3.1, Metal 4, 2,048-token context, one slot, one loopback client, prebuilt file sidecar and no draft or vision projector.
+- 690 requests included buffered responses, SSE, immediate stops and 30 deliberate disconnects followed by recovery. All 345 pairs agreed on prefix reports. All 330 complete pairs agreed on output digests, counts and finish reasons. All 120 returns matched their buffered retries. Against natural cold, M1 and M2 Ultra each matched 90/90 and M4 Max matched 70/90. Both M4 builds reproduced the sampled chat split on every return and retry.
+- Each text extension hit 512/529 rows. Chat A hit 173/205 and B hit 197/229. Exact retries hit the whole prompt. A used greedy decoding, B used the sampling settings above. All returns generated 16 tokens.
+
+Times run from request send to the first nonempty generated SSE delta, in milliseconds. Brackets show the five-run range. Wins count pairs with a lower time on the patched build.
+
+| Chip | Return | Control median [range] | Patch median [range] | Change (wins) |
+| --- | --- | ---: | ---: | ---: |
+| M1 | text-A | 72.539 [69.560–79.429] | 68.433 [67.758–77.791] | -5.661% (4/5) |
+| M1 | text-B | 68.863 [67.931–71.793] | 67.806 [67.683–75.263] | -1.534% (4/5) |
+| M1 | chat-A | 127.261 [125.468–130.617] | 124.242 [123.710–125.168] | -2.372% (5/5) |
+| M1 | chat-B | 124.288 [123.204–133.310] | 126.524 [123.623–133.552] | +1.799% (2/5) |
+| M2 Ultra | text-A | 35.697 [35.463–36.331] | 35.306 [35.158–36.154] | -1.095% (3/5) |
+| M2 Ultra | text-B | 35.334 [35.292–35.589] | 35.204 [34.916–35.256] | -0.367% (5/5) |
+| M2 Ultra | chat-A | 61.105 [60.993–61.595] | 61.083 [61.006–61.250] | -0.036% (2/5) |
+| M2 Ultra | chat-B | 61.455 [61.171–61.540] | 61.657 [61.625–62.105] | +0.330% (0/5) |
+| M4 Max | text-A | 18.569 [18.281–18.821] | 18.578 [18.374–19.339] | +0.047% (2/5) |
+| M4 Max | text-B | 18.364 [18.145–18.425] | 18.333 [18.062–19.386] | -0.169% (3/5) |
+| M4 Max | chat-A | 32.255 [31.172–32.513] | 31.452 [31.082–32.906] | -2.491% (3/5) |
+| M4 Max | chat-B | 31.446 [31.172–32.796] | 31.902 [31.215–32.284] | +1.449% (3/5) |
+
+The following inter-token gaps come from successful server sends. Each arm had 1,180 non-warmup gaps per chip. The RSS column gives the highest process peak in ten starts per arm.
+
+| Chip | Control p95 / p99 / max, ms | Patch p95 / p99 / max, ms | Peak RSS in MiB |
+| --- | ---: | ---: | ---: |
+| M1 | 31.067 / 32.521 / 34.740 | 31.117 / 32.420 / 33.575 | 882.391 → 881.719 |
+| M2 Ultra | 12.996 / 13.558 / 42.627 | 12.967 / 13.565 / 49.401 | 883.781 → 880.344 |
+| M4 Max | 7.665 / 8.307 / 8.547 | 7.719 / 8.418 / 8.764 | 880.359 → 883.406 |
+
+## CUDA Glimmer handoff
+
+A scheduler probe cannot warm an all-sampled conversation. On an idle no-draft TP=1 server with multiple slots, [Glimmer](../../crates/cuda/src/glimmer.rs) must reserve pages, perform the real restore once, prefill the suffix and checkpoint even a cold prompt. Transfer the valid Global positions into pages and the live SWA window by logical position. The two rings differ in length. Preserve attention precision, image digests, draft compatibility and the caller’s seed. A joining peer must be able to decode alongside the first reply.
+
+One linear Global history cannot promise hits across alternating conversations. A genuine paged wave bypasses that history. At 255, 256 and 257 tokens, test the partially filled page and the page needed to consume the first emitted token. A capacity refusal must leave active streams intact.
+
+## CUDA slot and response accounting
+
+In [the server](../../crates/serve/src/lib.rs), reserve free slots for the longest eligible strict extensions before assigning misses. Use queue order for ties. Keep snapshot recency across idle drains. For [Qwen3.5](../../crates/cuda/src/qwen35.rs) and [Qwen4 GGUF](../../crates/cuda/src/qwen4.rs), a seeded test must span both prefill and decode. A repeated random draw can escape a one-token test.
+
+Only the row that actually performed the work knows the restored count. Publish its report before checking for an immediate stop. Test a miss and hit in both orders. An identical prompt is ineligible for strict chat restore. In-wave duplication and the Qwen4 HF multi-slot bypass get zero cross-request credit.
 
 ## Related checks
 
