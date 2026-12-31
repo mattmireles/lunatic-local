@@ -88,6 +88,15 @@ The ordering cost agrees with the Qween measurement for its own decoder: about 5
 
 The stock tile itself moves 1 to 2 percent between jobs on the M4 Max, so that chip neither gains nor loses measurably. Changing only the threadgroup size (64 to 1024 threads) moved nothing outside 1 percent on these three chips. The M6, M1 Air and M2 Air sweeps are still queued.
 
+#### Where one row loses
+
+One row per simdgroup is not better for every tensor. Two further measurements on the M5 Ultra, both with the GPU lock held:
+
+- **Qwen3.5-9B Q4_K_M decodes slower.** In five local pairs the token went from a median of 10.79 ms with two rows to 11.75 ms with one row (faster in 0 of 5 pairs, +8.9 percent); a second paired run of the arms gave 8.35 against 8.64 ms (+3.5 percent). Greedy output is identical. Drained one by one, the 9B matvec shapes take the same time in both tiles (16.03 against 16.08 ms per token), so the loss is outside the individual matvecs; the plausible cause is how twice as many, half as long threadgroups follow one another, which was not measured.
+- **Per tensor in the 4B** (`perf_graph --matvec-bench`, two rows then one row, microseconds per dispatch): `ffn_gate` and `ffn_up` (Q4_K, 9,216 rows, 2,560 wide) 28.4 and 27.0 against 28.2 and 25.9; `ssm_out` (Q5_K, 2,560 rows, 4,096 wide) 23.9 against 21.0; `attn_gate` (Q4_K, 4,096 rows, 2,560 wide) 23.4 against 32.8; `attn_qkv` (Q5_K, 8,192 rows, 2,560 wide) 29.8 against 50.7. In the 0.8B every shape got faster, by 6 to 46 percent.
+
+None of the 9B K-quant matvecs is narrower than 4,096. So the rule under test is one row for a matrix narrower than 4,096 and two rows from 4,096 up, which leaves the 0.8B as measured, leaves the 9B as stock, and changes only the 2,560-wide tensors of the 4B. Its per-chip result is not in yet.
+
 ### Matvec duration by shape
 
 `perf_graph --matvec-bench` repeats one matvec of the decode graph with the buffer barrier between repeats, so each repeat drains as it does in the graph. Stock 0.9.0 with two rows per simdgroup, isolated runs, Qwen3.5-4B:
