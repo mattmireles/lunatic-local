@@ -48,9 +48,26 @@ Format validation saw a Q4K placeholder before loading a BF16 down projection wi
 cargo test --release --locked -p serve --features metal --test moe_streaming_http -- --nocapture
 ```
 
-## Remaining failures
+## Earlier workspace run
 
 A [combined build of #388–393](https://github.com/mattmireles/lunatic-local/pull/1) on this device reported 1,427 passed, 55 failed and 155 ignored. I stopped one other stalled test binary. The four changes above were tested separately after this run.
+
+## Full run with all ten changes
+
+I applied the crate changes from PRs #388 through #397 to the same `bb7b9da` base. The resulting Git tree was `afbbaf34b88102c8a0511dfda8d72804383a7e91`. All 16 affected source files matched their PR revisions before and after the test runs. The focused regressions reported 20 passed and two ignored. The W8A8 case counted as a pass after an early return.
+
+```sh
+unset LUNATIC_FORCE_NO_GPU LUNATIC_REQUIRE_GPU
+cargo test --release --workspace --locked --features metal --no-fail-fast
+```
+
+On physical M5 Ultra, 253 test summaries reported 1,434 passed, 50 failed and 155 ignored. 5 of the 55 earlier failures passed on this run. Every remaining failure also appeared in the earlier run. The Qwen3.5 binary that previously stalled completed. The compact LM head rejected 59.7% of tiles against a 70% target.
+
+Forcing GPU initialization off is a different test. Thirty Glimmer tests then reported a disabled device, and a subprocess returned without the message its parent checked for. Those 31 tests all passed with the device enabled.
+
+The 50 remaining failures split across the compact LM head (1), Dory2 (2), Qwen4 lanes (2), Qwen4 Q4_K_M (24), Qwen multislot (1) and server lanes (20). The earlier six-PR run is a comparison point. Reproduction on a clean upstream tree is separate evidence and covers only selected failures.
+
+## Unresolved issues
 
 The server lane suite failed 20 of 33 tests even on the original revision. The fixture requested six slots, selecting another mode. Matching the server’s lane count got past initialization but four token checks still failed. An experimental single-slot history fixture also left seven Qwen4 tests failing. Neither fixture change is part of the upstream contributions. Dory2 parity and a compact LM head rejection threshold also failed on the original revision. Preserve the existing thresholds when investigating these failures.
 
