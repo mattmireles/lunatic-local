@@ -10486,6 +10486,7 @@ fn dispatch_cluster_worker(
         ClusterEngineKind::Flint => run_flint_worker(hs, &mut conn, device),
         ClusterEngineKind::Inkling => run_inkling_worker(hs, &mut conn, device),
         ClusterEngineKind::NemoChonk => crate::nemochonk_tp::run_nemochonk_worker(hs, &mut conn, device),
+        ClusterEngineKind::Glm5 => crate::glm5_runner::run_glm5_worker(hs, &mut conn, device),
         ClusterEngineKind::GlimmerQ4k => crate::glimmer_q4k::run_glimmer_q4k_worker(hs, conn, device),
         ClusterEngineKind::GlimmerGeneral => crate::glimmer::run_glimmer_general_worker(hs, conn, device),
         ClusterEngineKind::NemotronH => crate::nemotron_h_runner::run_nemotron_h_worker(hs, conn, device),
