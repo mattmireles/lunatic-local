@@ -4,15 +4,106 @@ For a slow return turn, check three things independently. Did the checkpoint sur
 
 ## Metal Qwen3.5 bank identity
 
-Evicting A from `[A, B, C]` moves pinned B from 1 to 0. Clamping 1 still selects C. In [the history cache](../../crates/model/src/qwen35_metal.rs), adjust the pin after **every** earlier removal and resolve the anchor index again after eviction. Check the minimum protected footprint before truncation, including both KV buffers during growth. An impossible save should leave every conversation intact.
+[PR #392 at `e5e8b03`](https://github.com/lunaroute/lunatic-local/pull/392/commits/e5e8b0365caa923b4caeaa4f2e88429d17df5d54) changes one thing. Evicting A from `[A, B, C]` moves pinned B from 1 to 0. Clamping 1 still selects C. If the next eviction protects C, it can remove B itself. The fix moves the index after each earlier removal and returns the final index for the save. It leaves the allocation and checkpoint policies alone.
+
+### Reproduce the eviction
+
+From a checkout of this notes branch with Git, Python 3 and Rust 2024 available, run
+
+```sh
+git fetch https://github.com/lunaroute/lunatic-local.git refs/pull/392/head
+python3 README/Notes/fixtures/check_pin.py
+```
+
+[check_pin.py](fixtures/check_pin.py) extracts the actual cache methods from upstream `bb7b9da` and the PR. The [oracle](fixtures/pin_cases.rs) removes the oldest eligible IDs with the original pin protected and compares the entire ordered survivor list and index. Try every distinct LRU order, pin and feasible number of evictions for one to eight equal-sized banks. The most-recent subset models a pin that has just been touched. Both rows use unit buffers with no interior anchors. They measure correctness under synthetic eviction orders. They do not estimate failure rates in production.
+
+| Cases | Count | Upstream lost pin | Upstream kept pin but chose another bank | Fix errors |
+| --- | ---: | ---: | ---: | ---: |
+| All | 2,856,807 | 958,767 | 620,637 | 0 |
+| Pinned bank most recent | 362,879 | 5,039 | 131,893 | 0 |
+
+To run the [device test](fixtures/pin_metal.rs) on Apple Silicon, set `QWEN35_GGUF` to the absolute path of Qwen3.5-0.8B Q4_K_M (SHA-256 `bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517`). Use an empty source and build directory per revision. Substitute `bb7b9da` for `e5e8b03` to exercise the upstream failure.
+
+```sh
+set -eu
+dest=$(mktemp -d)
+git archive e5e8b03 | tar -xf - -C "$dest"
+cat README/Notes/fixtures/pin_metal.rs >> "$dest/crates/model/src/qwen35_metal.rs"
+(
+    cd "$dest"
+    export CARGO_TARGET_DIR="$dest/target" CARGO_BUILD_BUILD_DIR="$dest/build"
+    export LUNATIC_SIDECAR=memory LUNATIC_SINGLE_BANK=0 RUST_MIN_STACK=33554432
+    cargo test --release --locked --features metal -p model --lib \
+        qwen35_metal::pin_bank_hardware_regression -- --ignored --exact --nocapture
+)
+```
+
+The test opens one to three older conversations before B and C, caps the cache at the size of three initial banks and extends B from 128 to 145 tokens. It checks bank identity, both surviving prompts and five restores after clearing the live cursor. It then extends B again by 17 rows. Each comparison checks all 248,320 finite logits in the final row against a reference with matching prompt boundaries.
+
+On an M4 Max with upstream `bb7b9da`, the first case failed with two banks left and active index 1 instead of 0. On M2 Ultra and M4 Max, `e5e8b03` passed all three cases per device. The first B extension reused 128 tokens. Subsequent hits were 128, 145, 128, 128, 128 and 145 rows.
+
+### Long prompts on the reduced patch
+
+On each chip, the fixed and growing shapes below each used five pairs of fresh servers in alternating order, preceded by separate warmup servers. See the four-prompt procedure under “Returning to a long prompt with the default budget”. The growing shape shortens only the initial D to 8,192 tokens. All 200 measured prompt pairs matched by decoded output hash, completion length and finish reason. Across both builds, all 220 exact returns hit 15,872 rows, and all 20 extensions hit 8,192. Engine, response header and usage counts agreed.
+
+Each cell is the median client time in milliseconds over five process medians with their range. Cold covers the first four requests. ABC covers three exact returns to the other conversations. D covers three exact returns for the fixed shape and two after extension for the growing shape. Wins count faster paired runs. RSS is maximum process memory across the five runs. None of 14 group medians exceeded a 3% slowdown. The largest increase was 1.62%. The test checks for replay of previously saved rows. It cannot establish a throughput gain.
+
+| Chip | Shape | Group | Upstream ms | Corrected ms | Change | Wins | Peak RSS MiB |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| M2 Ultra | fixed | cold | 7,264.650 (7,258.966–7,267.938) | 7,259.045 (7,250.632–7,265.903) | -0.08% | 4/5 | 1,240.8 → 1,241.9 |
+| M2 Ultra | fixed | ABC | 2.406 (2.372–2.704) | 2.419 (2.254–2.714) | +0.56% | 2/5 | 1,240.8 → 1,241.9 |
+| M2 Ultra | fixed | D | 2.414 (2.354–2.482) | 2.453 (2.311–2.667) | +1.62% | 3/5 | 1,240.8 → 1,241.9 |
+| M2 Ultra | grow | cold | 7,258.005 (7,255.225–7,265.846) | 7,259.114 (7,252.426–7,259.753) | +0.02% | 2/5 | 1,240.5 → 1,241.0 |
+| M2 Ultra | grow | ABC | 2.654 (2.601–2.717) | 2.588 (2.482–2.668) | -2.49% | 3/5 | 1,240.5 → 1,241.0 |
+| M2 Ultra | grow | D | 2.443 (2.331–2.524) | 2.332 (2.139–2.394) | -4.56% | 4/5 | 1,240.5 → 1,241.0 |
+| M2 Ultra | grow | extension | 4,594.349 (4,590.424–4,614.486) | 4,597.496 (4,589.377–4,597.879) | +0.07% | 2/5 | 1,240.5 → 1,241.0 |
+| M4 Max | fixed | cold | 4,290.864 (4,289.356–4,294.394) | 4,288.727 (4,287.771–4,297.063) | -0.05% | 4/5 | 1,235.3 → 1,229.1 |
+| M4 Max | fixed | ABC | 2.083 (2.055–2.121) | 2.105 (2.006–3.123) | +1.05% | 2/5 | 1,235.3 → 1,229.1 |
+| M4 Max | fixed | D | 2.054 (2.011–2.082) | 2.082 (1.984–2.964) | +1.37% | 2/5 | 1,235.3 → 1,229.1 |
+| M4 Max | grow | cold | 4,287.694 (4,281.001–4,290.451) | 4,285.839 (4,282.841–4,288.789) | -0.04% | 3/5 | 1,232.1 → 1,229.2 |
+| M4 Max | grow | ABC | 2.204 (2.147–2.290) | 2.206 (2.136–2.273) | +0.09% | 3/5 | 1,232.1 → 1,229.2 |
+| M4 Max | grow | D | 2.115 (2.046–2.457) | 2.110 (2.004–2.712) | -0.25% | 3/5 | 1,232.1 → 1,229.2 |
+| M4 Max | grow | extension | 2,603.304 (2,601.302–2,615.059) | 2,605.960 (2,603.732–2,609.805) | +0.10% | 1/5 | 1,232.1 → 1,229.2 |
+
+### Other cache issues outside this change
+
+When changing eviction policy, recheck the anchor index after eviction. Account for both KV buffers while they coexist during growth. An impossible save should leave every conversation intact.
 
 The safe copy boundary is the last row restored or successfully copied to this bank. Even an unchanged token run can produce different floating-point state after a different prefill split. If a shorter prompt recomputes the interior of a longer bank, preserve the bank and skip the interior save. Retain its identity and only the rows already proven equal. The next save must copy every row after that boundary. Combining fresh recurrent state with old KV can publish a checkpoint no evaluation produced.
 
-### Growth under pressure
+### Growth under pressure in the withdrawn draft
 
-[PR #392](https://github.com/lunaroute/lunatic-local/pull/392) still has a growth problem. A test using the host cache fixtures at `edd9fe9` kept two 192-byte banks in a 576-byte budget. Adding token 17 required doubling the pinned bank’s KV capacity. The reservation refused before the first allocator call because the two old banks and a new 256-byte KV block total 640 bytes. Removing the unpinned LRU first made the same reservation succeed at a peak of 512 bytes. That includes the old pinned bank (192), new KV (256) and new recurrent pair (64).
+A test using the [original draft’s host cache fixtures at `edd9fe9`](https://github.com/lunaroute/lunatic-local/pull/392/commits/edd9fe942d8db0f38f6b0d787b09cd13512a6cb5) kept two 192-byte banks in a 576-byte budget. Adding token 17 required doubling the pinned bank’s KV capacity. The reservation refused before the first allocator call because the two old banks and a new 256-byte KV block total 640 bytes. Removing the unpinned LRU first made the same reservation succeed at a peak of 512 bytes. That includes the old pinned bank (192), new KV (256) and new recurrent pair (64).
 
 Test the complete reservation path. A test that calls the eviction loop directly misses the earlier refusal. A fix also has to handle a failed allocation after reclaiming space, when evicting the only recoverable copy of another conversation may be irreversible. Count old KV, new KV and fresh recurrent storage together while they coexist.
+
+### Returning to a long prompt with the default budget
+
+On M2 Ultra and M4 Max the [withdrawn history draft](https://github.com/lunaroute/lunatic-local/pull/392/commits/835f33a604cb67657896b9c5d732931b1657a235) at `835f33a` replayed **3,072 rows** on each return to the fourth conversation. Upstream `bb7b9da` restored every row. Use Qwen3.5-0.8B Q4_K_M, Metal, one slot, context 16,384, no drafter or projector, an in-memory sidecar and the default cache budget. Send ten sequential `/v1/completions` requests in order A B C D A D B D C D with temperature zero and a one-token output limit. For A through D, use offsets 0 through 3 and token IDs `[15 + (offset + j) % 10 for j in range(15872)]`.
+
+| Chip | D hit on all three returns, upstream → draft | Median client latency on those returns |
+| --- | ---: | ---: |
+| M2 Ultra | 15,872 → 12,800 | 2.35 → 2,060.06 ms |
+| M4 Max | 15,872 → 12,800 | 2.08 → 1,143.54 ms |
+
+A, B and C returned in full on both builds. All 20 paired replies matched. Engine reports agreed with response headers and usage. This diagnostic used one server lifetime per build per chip with opposite build orders and identical timing hooks. It isolates a missed checkpoint and does not measure the average effect across workloads.
+
+A host replay with 12,288 KV bytes per row, 10,764,288 recurrent bytes per checkpoint and 993,280 bytes per final logit row puts resident storage at 917,600,256 bytes when D reaches 12,800. Allocating the next 13,312-row KV block exceeds 1 GiB by 7,436,288 bytes. The four complete banks and sixteen checkpoints would fit in 956,342,272 bytes after publication. The temporary copy is what prevents growth.
+
+A shorter growth step can lose more than it saves. On both chips an isolated two-bank diagnostic set the budget **below the automatic minimum** at 48,676,864 bytes, 4,096 bytes short of fitting two old banks plus a 1,024-row replacement. The unchanged allocator retained A and B at 512 rows each. Reopening B at 529 rows and then A at 512 replayed 17 and zero rows. Requesting 768 rows for the replacement retained B at 529 but took A’s recurrent buffers, so the same revisits replayed zero and 512. Raising the original cap by 4,096 bytes had the same eviction effect. All 248,320 logit values matched bit for bit within each device. Measure both returns.
+
+### Why preallocating the first prompt did not solve growth
+
+A separate experiment reserved KV for a new bank’s known length when the budget could also hold two checkpoints and the last logit row. The table shows client milliseconds for exact returns to D after it reached 15,872 rows. The first two rows used five alternating sets of three fresh servers per chip, with three exact D returns per server. The last two used one set per chip as a counterexample. Only the first D was shorter, and its extension restored 8,192 rows before two exact returns.
+
+| Chip | Initial D | Upstream | Withdrawn draft | Reserve new banks |
+| --- | ---: | ---: | ---: | ---: |
+| M2 Ultra | 15,872 | 2.402 | 2,060.012 | 2.413 |
+| M4 Max | 15,872 | 2.121 | 1,140.284 | 2.108 |
+| M2 Ultra | 8,192 | 2.331 | 2,049.438 | 2,046.806 |
+| M4 Max | 8,192 | 2.089 | 1,139.377 | 1,136.631 |
+
+The experiment restored all fixed-length prompts. After an extension it again replayed 3,072 rows on each exact D return. All 360 measured responses matched across builds by decoded output hash and finish reason. A separate CPU simulation interrupted publication at 512, 1,024, 8,192 and 15,360 rows. The reservation cleanup discarded the entire incomplete bank each time. The original draft retained all published rows. Both allocation changes were dropped.
 
 ## Separating prefill shape from restore errors
 
@@ -42,26 +133,11 @@ Use a separate, empty `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` for each re
 
 The single-binary split experiment remains useful because the test varied the prefill cuts within one executable. On M1 and M2 Ultra, the [standalone patch](https://github.com/lunaroute/lunatic-local/pull/392) also passed forced eviction, interrupted extension, equal-cut state checks and 17 teacher-forced steps with the [Qwen3.5-0.8B checkpoint](https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/tree/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0), SHA-256 `bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517`. Neither machine changed a sampled draw under the 225 + 4 partition, although both had a maximum absolute logit difference of 0.375585.
 
-### Returning to a long prompt with the default budget
-
-On M2 Ultra and M4 Max the [history draft](https://github.com/lunaroute/lunatic-local/pull/392) at `835f33a` replayed **3,072 rows** on each return to the fourth conversation. Upstream `bb7b9da` restored every row. Use Qwen3.5-0.8B Q4_K_M, Metal, one slot, context 16,384, no drafter or projector, an in-memory sidecar and the default cache budget. Send ten sequential `/v1/completions` requests in order A B C D A D B D C D with temperature zero and a one-token output limit. For A through D, use offsets 0 through 3 and token IDs `[15 + (offset + j) % 10 for j in range(15872)]`.
-
-| Chip | D hit on all three returns, upstream → draft | Median client latency on those returns |
-| --- | ---: | ---: |
-| M2 Ultra | 15,872 → 12,800 | 2.35 → 2,060.06 ms |
-| M4 Max | 15,872 → 12,800 | 2.08 → 1,143.54 ms |
-
-A, B and C returned in full on both builds. All 20 paired replies matched. Engine reports agreed with response headers and usage. This diagnostic used one server lifetime per build per chip with opposite build orders and identical timing hooks. It isolates a missed checkpoint and does not measure the average effect across workloads.
-
-A host replay with 12,288 KV bytes per row, 10,764,288 recurrent bytes per checkpoint and 993,280 bytes per final logit row puts resident storage at 917,600,256 bytes when D reaches 12,800. Allocating the next 13,312-row KV block exceeds 1 GiB by 7,436,288 bytes. The four complete banks and sixteen checkpoints would fit in 956,342,272 bytes after publication. The temporary copy is what prevents growth.
-
-A shorter growth step can lose more than it saves. On both chips an isolated two-bank diagnostic set the budget **below the automatic minimum** at 48,676,864 bytes, 4,096 bytes short of fitting two old banks plus a 1,024-row replacement. The unchanged allocator retained A and B at 512 rows each. Reopening B at 529 rows and then A at 512 replayed 17 and zero rows. Requesting 768 rows for the replacement retained B at 529 but took A’s recurrent buffers, so the same revisits replayed zero and 512. Raising the original cap by 4,096 bytes had the same eviction effect. All 248,320 logit values matched bit for bit within each device. Measure both returns.
-
-### Isolated control
+### Isolated control for the original draft
 
 **The corrected comparison does not support a performance claim.** On M4 Max, 7 client medians exceeded the [3% regression limit](../Plans/001-inference-throughput-and-latency-plan.md#success-criteria). The greedy chat retry took 32.490 → 34.838 ms end to end (+7.23%). End-to-end sampled chat return took 78.962 → 83.509 ms (+5.76%). No M1 or M2 Ultra client median exceeded that limit. On M2 Ultra the maximum server send gap increased 15.89%, from 42.627 to 49.401 ms.
 
-- [Control bb7b9da](https://github.com/lunaroute/lunatic-local/commit/bb7b9dad412fb4887fa9b45853baa204cb2198bb) and [patch 835f33a](https://github.com/lunaroute/lunatic-local/pull/392) differ in one model file. Independent release builds produced CLI SHA-256 digests `ae0fa5f09d3be997ce36b2172240ea97589f19ebbb58112de55a15099860d396` and `b906592540606fdc72c066cae50ae3c8bf607a3625f425427da3c03a8cde5960`. Each recorded monotonic send times on the server.
+- [Control bb7b9da](https://github.com/lunaroute/lunatic-local/commit/bb7b9dad412fb4887fa9b45853baa204cb2198bb) and [patch 835f33a](https://github.com/lunaroute/lunatic-local/pull/392/commits/835f33a604cb67657896b9c5d732931b1657a235) differ in one model file. Independent release builds produced CLI SHA-256 digests `ae0fa5f09d3be997ce36b2172240ea97589f19ebbb58112de55a15099860d396` and `b906592540606fdc72c066cae50ae3c8bf607a3625f425427da3c03a8cde5960`. Each recorded monotonic send times on the server.
 - Five pairs per chip alternated build order. Each arm ran separate cold and history processes with matching warmups on macOS 27.3.1, Metal 4, 2,048-token context, one slot, one loopback client, prebuilt file sidecar and no draft or vision projector.
 - 690 requests included buffered responses, SSE, immediate stops and 30 deliberate disconnects followed by recovery. All 345 pairs agreed on prefix reports. All 330 complete pairs agreed on output digests, counts and finish reasons. All 120 returns matched their buffered retries. Against natural cold, M1 and M2 Ultra each matched 90/90 and M4 Max matched 70/90. Both M4 builds reproduced the sampled chat split on every return and retry.
 - Each text extension hit 512/529 rows. Chat A hit 173/205 and B hit 197/229. Exact retries hit the whole prompt. A used greedy decoding, B used the sampling settings above. All returns generated 16 tokens.
@@ -109,7 +185,7 @@ The residual subtracts elapsed time to the last server send from total client ti
 
 On a draft-loaded Qwen3.5 engine, a presence penalty sends generation through the target alone. Its 17 generated tokens extend the target state without extending the draft. A checkpoint that credits those rows on the next turn would skip the work needed to rebuild the draft.
 
-The [Metal test in PR #392](https://github.com/lunaroute/lunatic-local/pull/392/commits/edd9fe942d8db0f38f6b0d787b09cd13512a6cb5) opens the [4B Q4_K_M target](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/tree/e87f176479d0855a907a41277aca2f8ee7a09523) with the [six-layer Q4_K_M draft](https://huggingface.co/Anbeeld/Qwen3.5-4B-DFlash-GGUF/tree/a79bafa7f383f8627f925250f547fe1ebbc43ff6). It uses a 2,048-token context, full draft vocabulary, in-memory sidecar, temperature 0.6, penalty 0.75 and seed 947. After switching to a different 160-token prompt, the original conversation restored 128 of 145 rows and recomputed 17.
+The [Metal test in the earlier draft of PR #392](https://github.com/lunaroute/lunatic-local/pull/392/commits/edd9fe942d8db0f38f6b0d787b09cd13512a6cb5) opens the [4B Q4_K_M target](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/tree/e87f176479d0855a907a41277aca2f8ee7a09523) with the [six-layer Q4_K_M draft](https://huggingface.co/Anbeeld/Qwen3.5-4B-DFlash-GGUF/tree/a79bafa7f383f8627f925250f547fe1ebbc43ff6). It uses a 2,048-token context, full draft vocabulary, in-memory sidecar, temperature 0.6, penalty 0.75 and seed 947. After switching to a different 160-token prompt, the original conversation restored 128 of 145 rows and recomputed 17.
 
 M2 Ultra and M4 Max each matched a cache-disabled reference with the same cuts. Both matched all 3,563,520 draft KV bytes, 32,276,480 target-state bytes, 248,320 logits and the next 17 output tokens. This checks a single prompt with a full draft vocabulary. It does not establish latency or shortlist parity.
 
