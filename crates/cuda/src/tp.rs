@@ -4,8 +4,16 @@
 use crate::params::{
     PpPleGatherArgs, PpTransferArgs, Tp2AllReduceArgs, Tp2StepArgs, Tp2VocabRedArgs,
 };
+use crate::rdma::{discover_roce_rails, IbvLib, RdmaHostBuffer, RdmaMr, RdmaRail};
+use crate::rdma_proxy::{
+    rdma_dual_rail_threshold, RdmaMailbox, RdmaProxy, RdmaRailExchange, RdmaRingHandshake,
+    RdmaRingLayout, RdmaSlotFlags, RdmaSlotRegion, RDMA_MAILBOX_BUF_BYTES, RDMA_MAX_RAILS,
+    RDMA_MAX_REGIONS, RDMA_MAX_SLOTS,
+};
 use crate::runtime::{Context, Device, DeviceBuffer, Event, HostMappedBuffer, Kernels, LaunchConfig, Stream};
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context as _, Result};
+use std::net::Ipv4Addr;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -18,6 +26,8 @@ pub enum TpTransportMode {
     PeerBarPush,
     /// Universal PCIe fallback via cacheline-aligned pinned system RAM (`CU_MEMHOSTALLOC_DEVICEMAP | PORTABLE`).
     HostMappedPush,
+    /// Two-node dual-rail RoCEv2 RDMA ring mirrored by a pinned CPU `RdmaProxy` thread.
+    RdmaProxy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +91,7 @@ pub fn pick_bulk_mode(
                 pick_peer_bulk_mode(false, false, direct_push_us, None, peer_dma_us)
             }
         }
+        TpTransportMode::RdmaProxy => TpBulkMode::DirectPush,
     }
 }
 
@@ -402,6 +413,7 @@ pub struct TpRankEndpoints {
     pub local_pkt_base: u64,
     pub slot_stride_elems: usize,
     pub syncs_per_step: i32,
+    pub rdma_fp8: bool,
 }
 
 impl TpRankEndpoints {
@@ -788,15 +800,27 @@ impl TpRankEndpoints {
             }
         }
 
-        // Optional SM-polled block-scaled FP8 E4M3 PCIe AllReduce (`LUNATIC_TP_FP8_AR=1`).
+        let max_bulk_ctas = if self.mode == TpTransportMode::RdmaProxy {
+            std::env::var("LUNATIC_RDMA_MAX_CTAS")
+                .ok()
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or((kernels.sm_count / 2).clamp(1, 24))
+                .max(1)
+        } else {
+            64u32
+        };
+
+        // Optional SM-polled block-scaled FP8 E4M3 PCIe/RDMA AllReduce (`LUNATIC_TP_FP8_AR=1`,
+        // or `LUNATIC_RDMA_FP8=1` synchronized across ranks via `RdmaRingHandshake`).
         let use_fp8 = norm_w == 0
             && eps >= 0.0
             && (total & 31) == 0
             && total >= 16_384
-            && std::env::var("LUNATIC_TP_FP8_AR").ok().as_deref() == Some("1");
+            && (self.rdma_fp8
+                || std::env::var("LUNATIC_TP_FP8_AR").ok().as_deref() == Some("1"));
         if use_fp8 {
             let n_b32 = (total / 32) as u32;
-            let ctas = n_b32.div_ceil(8 * 4).clamp(1, 64);
+            let ctas = n_b32.div_ceil(8 * 4).clamp(1, max_bulk_ctas);
             return unsafe {
                 kernels.launch("tp2_push_sum_fp8", &LaunchConfig::new([ctas, 1, 1], [256, 1, 1], stream), &mut a)
             };
@@ -815,7 +839,7 @@ impl TpRankEndpoints {
         } else if norm_w != 0 || eps < 0.0 || total <= 65_536 {
             1u32
         } else {
-            (total as u32).div_ceil(8 * 256 * 2).clamp(1, 64)
+            (total as u32).div_ceil(8 * 256 * 2).clamp(1, max_bulk_ctas)
         };
         let tpb = if ctas == 1 && rows == 1 && hidden >= 4096 { 512u32 } else { 256u32 };
         let kname = if (ctas == 1 || multi_push)
@@ -1163,6 +1187,19 @@ enum TransportStorage {
         _dma0: DeviceBuffer,
         _dma1: DeviceBuffer,
     },
+    Rdma {
+        // IMPORTANT: `proxy` MUST be dropped first (joining the background thread) before
+        // `_mrs` are deregistered and before the backing `RdmaHostBuffer`s are freed!
+        proxy: RdmaProxy,
+        _mrs: Vec<RdmaMr>,
+        _tx_inbox: RdmaHostBuffer,
+        _rx_inbox: RdmaHostBuffer,
+        _tx_pkt: RdmaHostBuffer,
+        _rx_pkt: RdmaHostBuffer,
+        _tx_flags: RdmaHostBuffer,
+        _rx_flags: RdmaHostBuffer,
+        _rx_rail_flags: RdmaHostBuffer,
+    },
 }
 
 /// Owns the shared `TP=2` communication rings across `(ctx0, ctx1)`.
@@ -1253,6 +1290,7 @@ impl Tp2Comm {
             local_pkt_base: pkts1.device_ptr_for(ctx0)?,
             slot_stride_elems,
             syncs_per_step,
+            rdma_fp8: false,
         };
         let ep1 = TpRankEndpoints {
             rank: 1,
@@ -1278,6 +1316,7 @@ impl Tp2Comm {
             local_pkt_base: pkts0.device_ptr_for(ctx1)?,
             slot_stride_elems,
             syncs_per_step,
+            rdma_fp8: false,
         };
         Ok((
             TpTransportMode::HostMappedPush,
@@ -1351,6 +1390,7 @@ impl Tp2Comm {
             local_pkt_base: pkts0.ptr(),
             slot_stride_elems,
             syncs_per_step,
+            rdma_fp8: false,
         };
         let ep1 = TpRankEndpoints {
             rank: 1,
@@ -1376,6 +1416,7 @@ impl Tp2Comm {
             local_pkt_base: pkts1.ptr(),
             slot_stride_elems,
             syncs_per_step,
+            rdma_fp8: false,
         };
         Ok((
             TpTransportMode::PeerBarPush,
@@ -1484,6 +1525,21 @@ impl Tp2Comm {
         Ok(Self { mode, bulk_mode, endpoints, _states, _storage })
     }
 
+    /// Construct a `HostMappedPush` communicator with an explicit `TpBulkMode` (for parity & regression tests).
+    pub fn open_host_for_test(
+        ctx0: &Context,
+        ctx1: &Context,
+        max_rows: usize,
+        max_hidden: usize,
+        syncs_per_step: i32,
+        bulk_mode: TpBulkMode,
+    ) -> Result<Self> {
+        let slot_stride_elems = (max_rows.max(16) * max_hidden.max(256)).next_multiple_of(128);
+        let (mode, endpoints, _states, _storage) =
+            Self::build_host_mapped(ctx0, ctx1, slot_stride_elems, syncs_per_step, bulk_mode)?;
+        Ok(Self { mode, bulk_mode, endpoints, _states, _storage })
+    }
+
     fn tune_peer_bulk_mode(
         ctx0: &Context,
         ctx1: &Context,
@@ -1582,6 +1638,481 @@ impl Tp2Comm {
         let (mode, endpoints, _states, _storage) =
             Self::build_peer_vram(ctx0, ctx1, slot_stride_elems, syncs_per_step, bulk_mode)?;
         Ok(Self { mode, bulk_mode, endpoints, _states, _storage })
+    }
+
+    /// Open a single-rank two-node RDMA `TP=2` communicator (`TpTransportMode::RdmaProxy`) plus
+    /// its dedicated 16 KiB inline [`RdmaMailbox`] on Rail 0.
+    ///
+    /// Returns `(comm, mailbox)` where `comm.endpoints[rank]` points at local coherent UMA TX/RX
+    /// buffers mirrored to the peer node by the background [`RdmaProxy`] thread.
+    pub fn open_rdma(
+        ctx: &Context,
+        rank: usize,
+        slot_stride_elems: usize,
+        syncs_per_step: i32,
+        exchange: impl FnOnce(RdmaRingHandshake) -> Result<RdmaRingHandshake>,
+    ) -> Result<(Self, Arc<RdmaMailbox>)> {
+        Self::open_rdma_with_peer_ip(ctx, rank, slot_stride_elems, syncs_per_step, None, exchange)
+    }
+
+    /// Like [`Self::open_rdma`], optionally preferring active RoCEv2 rails matching `peer_ip`'s `/24`.
+    pub fn open_rdma_with_peer_ip(
+        ctx: &Context,
+        rank: usize,
+        slot_stride_elems: usize,
+        syncs_per_step: i32,
+        peer_ip: Option<Ipv4Addr>,
+        exchange: impl FnOnce(RdmaRingHandshake) -> Result<RdmaRingHandshake>,
+    ) -> Result<(Self, Arc<RdmaMailbox>)> {
+        ensure!(rank < 2, "Tp2Comm::open_rdma requires rank 0 or 1, got {rank}");
+        let slot_stride_elems = slot_stride_elems.max(256).next_multiple_of(128);
+
+        let lib = IbvLib::load()?;
+        let rail_infos = discover_roce_rails(peer_ip)?;
+        ensure!(
+            !rail_infos.is_empty(),
+            "Tp2Comm::open_rdma: no active RoCEv2 RDMA rails discovered"
+        );
+        let n_local_rails = rail_infos.len().min(RDMA_MAX_RAILS);
+        let mut rails = Vec::with_capacity(n_local_rails);
+        for info in &rail_infos[..n_local_rails] {
+            rails.push(RdmaRail::open(&lib, info)?);
+        }
+
+        let inbox_slot_bytes = slot_stride_elems * 2;
+        let inbox_bytes = TP2_RING_SLOTS * inbox_slot_bytes;
+        let pkt_slot_bytes = 64 * 16;
+        let pkt_bytes = TP2_RING_SLOTS * pkt_slot_bytes;
+        let flag_bytes = TP2_RING_SLOTS * 128;
+        let rail_flag_bytes = RDMA_MAX_RAILS * TP2_RING_SLOTS * 128;
+
+        let tx_inbox = RdmaHostBuffer::alloc_zeroed(ctx, inbox_bytes)?;
+        let rx_inbox = RdmaHostBuffer::alloc_zeroed(ctx, inbox_bytes)?;
+        let tx_pkt = RdmaHostBuffer::alloc_zeroed(ctx, pkt_bytes)?;
+        let rx_pkt = RdmaHostBuffer::alloc_zeroed(ctx, pkt_bytes)?;
+        let tx_flags = RdmaHostBuffer::alloc_zeroed(ctx, flag_bytes)?;
+        let rx_flags = RdmaHostBuffer::alloc_zeroed(ctx, flag_bytes)?;
+        let rx_rail_flags = RdmaHostBuffer::alloc_zeroed(ctx, rail_flag_bytes)?;
+
+        let mb_tx_buf = RdmaHostBuffer::alloc_zeroed(ctx, RDMA_MAILBOX_BUF_BYTES)?;
+        let mb_rx_buf = RdmaHostBuffer::alloc_zeroed(ctx, RDMA_MAILBOX_BUF_BYTES)?;
+        let mut mb_tx_mrs = Vec::with_capacity(n_local_rails);
+        let mut mb_rx_mrs = Vec::with_capacity(n_local_rails);
+        let mut mb_qps = Vec::with_capacity(n_local_rails);
+
+        let mut data_qps = Vec::with_capacity(n_local_rails);
+        let mut tx_inbox_lkey = [0u32; RDMA_MAX_RAILS];
+        let mut tx_pkt_lkey = [0u32; RDMA_MAX_RAILS];
+        let mut mrs: Vec<RdmaMr> = Vec::with_capacity(n_local_rails * 6);
+        let mut local_rail_exchanges = Vec::with_capacity(n_local_rails);
+
+        for (ri, rail) in rails.iter().enumerate() {
+            let m_tx_inbox = rail.reg_mr(&tx_inbox)?;
+            let m_rx_inbox = rail.reg_mr(&rx_inbox)?;
+            let m_tx_pkt = rail.reg_mr(&tx_pkt)?;
+            let m_rx_pkt = rail.reg_mr(&rx_pkt)?;
+            let m_rx_flags = rail.reg_mr(&rx_flags)?;
+            let m_rx_rail_flags = rail.reg_mr(&rx_rail_flags)?;
+            let qp = rail.create_qp(128, 256)?;
+
+            let m_mb_tx = rail.reg_mr(&mb_tx_buf)?;
+            let m_mb_rx = rail.reg_mr(&mb_rx_buf)?;
+            let mb_qp = rail.create_qp(128, 256)?;
+
+            tx_inbox_lkey[ri] = m_tx_inbox.lkey();
+            tx_pkt_lkey[ri] = m_tx_pkt.lkey();
+
+            local_rail_exchanges.push(RdmaRailExchange {
+                dev_name: rail.info().dev_name.clone(),
+                data_qp: qp.local_info(),
+                mailbox_qp: Some(mb_qp.local_info()),
+                rx_inbox: m_rx_inbox.remote_info(),
+                rx_pkt: Some(m_rx_pkt.remote_info()),
+                rx_bulk: None,
+                rx_flags: m_rx_flags.remote_info(),
+                rx_rail_flags: m_rx_rail_flags.remote_info(),
+                mailbox_rx: Some(m_mb_rx.remote_info()),
+            });
+
+            data_qps.push(qp);
+            mb_tx_mrs.push(m_mb_tx);
+            mb_rx_mrs.push(m_mb_rx);
+            mb_qps.push(mb_qp);
+            mrs.push(m_tx_inbox);
+            mrs.push(m_rx_inbox);
+            mrs.push(m_tx_pkt);
+            mrs.push(m_rx_pkt);
+            mrs.push(m_rx_flags);
+            mrs.push(m_rx_rail_flags);
+        }
+
+        let local_gids: Vec<[u8; 16]> = local_rail_exchanges
+            .iter()
+            .map(|r| r.data_qp.gid)
+            .collect();
+        let local_fp8 = std::env::var("LUNATIC_RDMA_FP8").ok().as_deref() == Some("1");
+        let peer_hs = exchange(RdmaRingHandshake {
+            rails: local_rail_exchanges,
+            rdma_fp8: local_fp8,
+        })?;
+        let rdma_fp8 = local_fp8 || peer_hs.rdma_fp8;
+        ensure!(
+            !peer_hs.rails.is_empty(),
+            "Tp2Comm::open_rdma: peer handshake reported 0 RDMA rails"
+        );
+        let peer_gids: Vec<[u8; 16]> = peer_hs.rails.iter().map(|r| r.data_qp.gid).collect();
+        let rail_pairs = match_peer_rail_pairs(&local_gids, &peer_gids);
+        let n_rails = rail_pairs.len();
+        ensure!(
+            n_rails >= 1,
+            "Tp2Comm::open_rdma: no matching RDMA rails between peers"
+        );
+
+        // Select local rail resources in matched pair order (preserving asymmetric 1-rail vs 2-rail matches).
+        let mut rails_opt: Vec<Option<_>> = rails.into_iter().map(Some).collect();
+        let mut qps_opt: Vec<Option<_>> = data_qps.into_iter().map(Some).collect();
+        let mut mb_tx_opt: Vec<Option<_>> = mb_tx_mrs.into_iter().map(Some).collect();
+        let mut mb_rx_opt: Vec<Option<_>> = mb_rx_mrs.into_iter().map(Some).collect();
+        let mut mb_qp_opt: Vec<Option<_>> = mb_qps.into_iter().map(Some).collect();
+
+        let mut rails = Vec::with_capacity(n_rails);
+        let mut data_qps = Vec::with_capacity(n_rails);
+        let mut mb_tx_mrs = Vec::with_capacity(n_rails);
+        let mut mb_rx_mrs = Vec::with_capacity(n_rails);
+        let mut mb_qps = Vec::with_capacity(n_rails);
+        let mut sel_local_gids = Vec::with_capacity(n_rails);
+        let mut sel_tx_inbox_lkey = [0u32; RDMA_MAX_RAILS];
+        let mut sel_tx_pkt_lkey = [0u32; RDMA_MAX_RAILS];
+        let mut peer_idx = Vec::with_capacity(n_rails);
+
+        for (ri, &(li, pi)) in rail_pairs.iter().enumerate() {
+            ensure!(
+                pi < RDMA_MAX_RAILS && pi < peer_hs.rails.len(),
+                "Tp2Comm::open_rdma: matched peer rail index {pi} out of bounds (max={RDMA_MAX_RAILS}, peer_rails={})",
+                peer_hs.rails.len()
+            );
+            rails.push(rails_opt[li].take().context("duplicate matched local rail")?);
+            data_qps.push(qps_opt[li].take().context("duplicate matched local QP")?);
+            mb_tx_mrs.push(mb_tx_opt[li].take().context("duplicate matched mailbox TX MR")?);
+            mb_rx_mrs.push(mb_rx_opt[li].take().context("duplicate matched mailbox RX MR")?);
+            mb_qps.push(mb_qp_opt[li].take().context("duplicate matched mailbox QP")?);
+            sel_local_gids.push(local_gids[li]);
+            sel_tx_inbox_lkey[ri] = tx_inbox_lkey[li];
+            sel_tx_pkt_lkey[ri] = tx_pkt_lkey[li];
+            peer_idx.push(pi);
+        }
+        drop(mb_qp_opt);
+        drop(mb_tx_opt);
+        drop(mb_rx_opt);
+        drop(qps_opt);
+        drop(rails_opt);
+        let tx_inbox_lkey = sel_tx_inbox_lkey;
+        let tx_pkt_lkey = sel_tx_pkt_lkey;
+        let local_gids = sel_local_gids;
+
+        // Validate peer MR sizes, non-zero base addresses, and cross-rail base address equality
+        // before connecting QPs or launching RdmaProxy.
+        let mut peer_inbox_rkey = [0u32; RDMA_MAX_RAILS];
+        let mut peer_pkt_rkey = [0u32; RDMA_MAX_RAILS];
+        let mut peer_flags_rkey = [0u32; RDMA_MAX_RAILS];
+        let mut peer_rail_flags_rkey = [0u32; RDMA_MAX_RAILS];
+
+        let p0 = &peer_hs.rails[peer_idx[0]];
+        let peer_inbox_base = p0.rx_inbox.addr;
+        let peer_pkt_base = p0
+            .rx_pkt
+            .context("peer RDMA handshake missing rx_pkt MR")?
+            .addr;
+        let peer_flags_base = p0.rx_flags.addr;
+        let peer_rail_flags_base = p0.rx_rail_flags.addr;
+
+        for ri in 0..n_rails {
+            let pi = peer_idx[ri];
+            let pr = &peer_hs.rails[pi];
+            let pr_pkt = pr
+                .rx_pkt
+                .with_context(|| format!("peer RDMA rail {} missing rx_pkt MR", pr.dev_name))?;
+            let need_rail_flag_bytes = rail_flag_bytes.max((pi + 1) * TP2_RING_SLOTS * 128);
+
+            ensure!(
+                pr.rx_inbox.addr != 0 && pr.rx_inbox.len as usize >= inbox_bytes,
+                "peer RDMA rail {} rx_inbox MR invalid (addr=0x{:x}, len={}, need>={inbox_bytes})",
+                pr.dev_name,
+                pr.rx_inbox.addr,
+                pr.rx_inbox.len
+            );
+            ensure!(
+                pr_pkt.addr != 0 && pr_pkt.len as usize >= pkt_bytes,
+                "peer RDMA rail {} rx_pkt MR invalid (addr=0x{:x}, len={}, need>={pkt_bytes})",
+                pr.dev_name,
+                pr_pkt.addr,
+                pr_pkt.len
+            );
+            ensure!(
+                pr.rx_flags.addr != 0 && pr.rx_flags.len as usize >= flag_bytes,
+                "peer RDMA rail {} rx_flags MR invalid (addr=0x{:x}, len={}, need>={flag_bytes})",
+                pr.dev_name,
+                pr.rx_flags.addr,
+                pr.rx_flags.len
+            );
+            ensure!(
+                pr.rx_rail_flags.addr != 0 && pr.rx_rail_flags.len as usize >= need_rail_flag_bytes,
+                "peer RDMA rail {} rx_rail_flags MR invalid (addr=0x{:x}, len={}, need>={need_rail_flag_bytes})",
+                pr.dev_name,
+                pr.rx_rail_flags.addr,
+                pr.rx_rail_flags.len
+            );
+            ensure!(
+                pr.rx_inbox.addr == peer_inbox_base,
+                "peer RDMA rail {} rx_inbox base mismatch (0x{:x} != 0x{:x})",
+                pr.dev_name,
+                pr.rx_inbox.addr,
+                peer_inbox_base
+            );
+            ensure!(
+                pr_pkt.addr == peer_pkt_base,
+                "peer RDMA rail {} rx_pkt base mismatch (0x{:x} != 0x{:x})",
+                pr.dev_name,
+                pr_pkt.addr,
+                peer_pkt_base
+            );
+            ensure!(
+                pr.rx_flags.addr == peer_flags_base,
+                "peer RDMA rail {} rx_flags base mismatch (0x{:x} != 0x{:x})",
+                pr.dev_name,
+                pr.rx_flags.addr,
+                peer_flags_base
+            );
+            ensure!(
+                pr.rx_rail_flags.addr == peer_rail_flags_base,
+                "peer RDMA rail {} rx_rail_flags base mismatch (0x{:x} != 0x{:x})",
+                pr.dev_name,
+                pr.rx_rail_flags.addr,
+                peer_rail_flags_base
+            );
+
+            peer_inbox_rkey[ri] = pr.rx_inbox.rkey;
+            peer_pkt_rkey[ri] = pr_pkt.rkey;
+            peer_flags_rkey[ri] = pr.rx_flags.rkey;
+            peer_rail_flags_rkey[ri] = pr.rx_rail_flags.rkey;
+        }
+
+        for ri in 0..n_rails {
+            rails[ri].connect_qp(&data_qps[ri], &peer_hs.rails[peer_idx[ri]].data_qp)?;
+        }
+
+        // Symmetrically choose the mailbox rail pair across both nodes using `min(local_gid, peer_gid)`
+        // so both peers connect the same rail even if they discovered interfaces in opposite order.
+        let mb_local_ri = (0..n_rails)
+            .filter(|&ri| {
+                let pr = &peer_hs.rails[peer_idx[ri]];
+                pr.mailbox_qp.is_some() && pr.mailbox_rx.is_some()
+            })
+            .min_by_key(|&ri| {
+                let lg = local_gids[ri];
+                let pg = peer_hs.rails[peer_idx[ri]].data_qp.gid;
+                lg.min(pg)
+            })
+            .context("peer RDMA handshake missing mailbox_qp/mailbox_rx on any matched rail")?;
+        let pr_mb = &peer_hs.rails[peer_idx[mb_local_ri]];
+        let peer_mb_qp = pr_mb
+            .mailbox_qp
+            .as_ref()
+            .context("peer RDMA handshake missing mailbox_qp")?;
+        let peer_mb_rx = pr_mb
+            .mailbox_rx
+            .context("peer RDMA handshake missing mailbox_rx")?;
+        ensure!(
+            peer_mb_rx.addr != 0 && peer_mb_rx.len as usize >= RDMA_MAILBOX_BUF_BYTES,
+            "peer RDMA mailbox_rx MR invalid (addr=0x{:x}, len={}, need>={RDMA_MAILBOX_BUF_BYTES})",
+            peer_mb_rx.addr,
+            peer_mb_rx.len
+        );
+
+        let mb_qp = mb_qps.swap_remove(mb_local_ri);
+        let mb_tx_mr = mb_tx_mrs.swap_remove(mb_local_ri);
+        let mb_rx_mr = mb_rx_mrs.swap_remove(mb_local_ri);
+        drop(mb_qps);
+        drop(mb_tx_mrs);
+        drop(mb_rx_mrs);
+        rails[mb_local_ri].connect_qp(&mb_qp, peer_mb_qp)?;
+
+        // Build per-slot region & flag mapping for RdmaProxy
+        let mut flags = [RdmaSlotFlags::default(); RDMA_MAX_SLOTS];
+        let mut regions: [[Option<RdmaSlotRegion>; RDMA_MAX_SLOTS]; RDMA_MAX_REGIONS] =
+            [[None; RDMA_MAX_SLOTS]; RDMA_MAX_REGIONS];
+
+        for slot in 0..TP2_RING_SLOTS {
+            let slot_flag_off = (slot * 128) as u64;
+            let mut rf_host = [0u64; RDMA_MAX_RAILS];
+            let mut rf_rem = [0u64; RDMA_MAX_RAILS];
+            for ri in 0..n_rails {
+                let off_loc = ((ri * TP2_RING_SLOTS + slot) * 128) as u64;
+                let off_rem = ((peer_idx[ri] * TP2_RING_SLOTS + slot) * 128) as u64;
+                rf_host[ri] = rx_rail_flags.host_ptr() as u64 + off_loc;
+                rf_rem[ri] = peer_rail_flags_base + off_rem;
+            }
+            flags[slot] = RdmaSlotFlags {
+                tx_flag_host: tx_flags.host_ptr() as u64 + slot_flag_off,
+                rx_flag_host: rx_flags.host_ptr() as u64 + slot_flag_off,
+                rx_flag_remote: peer_flags_base + slot_flag_off,
+                rx_flag_rkey: peer_flags_rkey,
+                rx_rail_flag_host: rf_host,
+                rx_rail_flag_remote: rf_rem,
+                rx_rail_flag_rkey: peer_rail_flags_rkey,
+            };
+
+            let inbox_off = (slot * inbox_slot_bytes) as u64;
+            regions[0][slot] = Some(RdmaSlotRegion {
+                tx_host_base: tx_inbox.host_ptr() as u64 + inbox_off,
+                tx_lkey: tx_inbox_lkey,
+                rx_remote_base: peer_inbox_base + inbox_off,
+                rx_rkey: peer_inbox_rkey,
+                capacity: inbox_slot_bytes,
+            });
+
+            let pkt_off = (slot * pkt_slot_bytes) as u64;
+            regions[1][slot] = Some(RdmaSlotRegion {
+                tx_host_base: tx_pkt.host_ptr() as u64 + pkt_off,
+                tx_lkey: tx_pkt_lkey,
+                rx_remote_base: peer_pkt_base + pkt_off,
+                rx_rkey: peer_pkt_rkey,
+                capacity: pkt_slot_bytes,
+            });
+        }
+
+        let ncpus = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+        let pin_cpu = if ncpus >= 4 {
+            Some((ncpus as usize) - 1 - (rank & 1))
+        } else {
+            None
+        };
+
+        let shared_abort = Arc::new(AtomicBool::new(false));
+        let layout = RdmaRingLayout {
+            n_slots: TP2_RING_SLOTS,
+            flags,
+            regions,
+            dual_rail_threshold: rdma_dual_rail_threshold(),
+            pin_cpu,
+            external_abort: Some(Arc::clone(&shared_abort)),
+        };
+
+        let mb_rail = rails[mb_local_ri].clone();
+        let proxy = RdmaProxy::start(rails, data_qps, layout)?;
+        let mailbox = Arc::new(RdmaMailbox::new(
+            mb_rail,
+            mb_qp,
+            mb_tx_buf,
+            mb_rx_buf,
+            mb_tx_mr,
+            mb_rx_mr,
+            peer_mb_rx,
+            shared_abort,
+        )?);
+
+        let st_active = init_tp2_state(ctx)?;
+        let st_dummy = init_tp2_state(ctx)?;
+        let active_ep = TpRankEndpoints {
+            rank,
+            n_ranks: 2,
+            mode: TpTransportMode::RdmaProxy,
+            bulk_mode: TpBulkMode::DirectPush,
+            dma_min_elems: usize::MAX,
+            local_ctx_raw: 0,
+            peer_ctx_raw: 0,
+            state_ptr: st_active.ptr(),
+            remote_inbox_base: tx_inbox.dev_ptr(),
+            local_inbox_base: rx_inbox.dev_ptr(),
+            remote_inbox_host: 0,
+            local_inbox_host: 0,
+            dma_stage_ptr: 0,
+            dma_stage_bytes: 0,
+            dma_rx_stream: None,
+            dma_ev_start: None,
+            dma_ev_done: None,
+            remote_flags: tx_flags.dev_ptr(),
+            local_flags: rx_flags.dev_ptr(),
+            remote_pkt_base: tx_pkt.dev_ptr(),
+            local_pkt_base: rx_pkt.dev_ptr(),
+            slot_stride_elems,
+            syncs_per_step,
+            rdma_fp8,
+        };
+        let dummy_ep = TpRankEndpoints {
+            rank: 1 - rank,
+            n_ranks: 2,
+            mode: TpTransportMode::RdmaProxy,
+            bulk_mode: TpBulkMode::DirectPush,
+            dma_min_elems: usize::MAX,
+            local_ctx_raw: 0,
+            peer_ctx_raw: 0,
+            state_ptr: 0,
+            remote_inbox_base: 0,
+            local_inbox_base: 0,
+            remote_inbox_host: 0,
+            local_inbox_host: 0,
+            dma_stage_ptr: 0,
+            dma_stage_bytes: 0,
+            dma_rx_stream: None,
+            dma_ev_start: None,
+            dma_ev_done: None,
+            remote_flags: 0,
+            local_flags: 0,
+            remote_pkt_base: 0,
+            local_pkt_base: 0,
+            slot_stride_elems,
+            syncs_per_step,
+            rdma_fp8: false,
+        };
+
+        let (endpoints, states) = if rank == 0 {
+            ([active_ep, dummy_ep], [st_active, st_dummy])
+        } else {
+            ([dummy_ep, active_ep], [st_dummy, st_active])
+        };
+
+        let comm = Self {
+            mode: TpTransportMode::RdmaProxy,
+            bulk_mode: TpBulkMode::DirectPush,
+            endpoints,
+            _states: states,
+            _storage: TransportStorage::Rdma {
+                proxy,
+                _mrs: mrs,
+                _tx_inbox: tx_inbox,
+                _rx_inbox: rx_inbox,
+                _tx_pkt: tx_pkt,
+                _rx_pkt: rx_pkt,
+                _tx_flags: tx_flags,
+                _rx_flags: rx_flags,
+                _rx_rail_flags: rx_rail_flags,
+            },
+        };
+        Ok((comm, mailbox))
+    }
+
+    /// Returns a reference to the active [`RdmaProxy`] when running in [`TpTransportMode::RdmaProxy`].
+    pub fn rdma_proxy(&self) -> Option<&RdmaProxy> {
+        match &self._storage {
+            TransportStorage::Rdma { proxy, .. } => Some(proxy),
+            _ => None,
+        }
+    }
+
+    /// Wakes the background [`RdmaProxy`] thread if running in RDMA mode (no-op otherwise).
+    pub fn wake_rdma(&self) {
+        if let Some(p) = self.rdma_proxy() {
+            p.wake();
+        }
+    }
+
+    /// Aborts the background [`RdmaProxy`] and poisons local GPU `rx_flags` with `u64::MAX`
+    /// so any spinning collective kernel exits immediately (no-op for non-RDMA modes).
+    pub fn abort_rdma(&self) {
+        if let Some(p) = self.rdma_proxy() {
+            p.abort();
+        }
     }
 }
 
@@ -2021,6 +2552,7 @@ impl Tp4Comm {
                 local_pkt_base: 0,
                 slot_stride_elems,
                 syncs_per_step,
+                rdma_fp8: false,
             })
         };
 
@@ -2039,5 +2571,99 @@ impl Tp4Comm {
             _pkts: pkts,
             _dmas: [dma0, dma1, dma2, dma3],
         })
+    }
+}
+
+/// Extracts the `/24` IPv4 subnet `[a, b, c]` from an IPv4-mapped RoCEv2 GID (`::ffff:a.b.c.d`).
+fn gid_ipv4_subnet24(gid: &[u8; 16]) -> Option<[u8; 3]> {
+    if gid[..10] == [0u8; 10]
+        && gid[10] == 0xff
+        && gid[11] == 0xff
+        && gid[12..16] != [0, 0, 0, 0]
+    {
+        Some([gid[12], gid[13], gid[14]])
+    } else {
+        None
+    }
+}
+
+/// Symmetrically matches local RDMA rails (`0..local_gids.len().min(RDMA_MAX_RAILS)`) against
+/// peer RDMA rails (`0..peer_gids.len().min(RDMA_MAX_RAILS)`) by `/24` IPv4 subnet whenever both
+/// sides have distinct IPv4 `/24` subnets and share at least one `/24` match; otherwise falls back
+/// to positional pairs `(0..n).map(|i| (i, i))`.
+pub(crate) fn match_peer_rail_pairs(
+    local_gids: &[[u8; 16]],
+    peer_gids: &[[u8; 16]],
+) -> Vec<(usize, usize)> {
+    let n_loc = local_gids.len().min(RDMA_MAX_RAILS);
+    let n_peer = peer_gids.len().min(RDMA_MAX_RAILS);
+    let n_min = n_loc.min(n_peer);
+    if n_min == 0 {
+        return Vec::new();
+    }
+    let local_subs: Vec<Option<[u8; 3]>> = local_gids[..n_loc].iter().map(gid_ipv4_subnet24).collect();
+    let peer_subs: Vec<Option<[u8; 3]>> = peer_gids[..n_peer].iter().map(gid_ipv4_subnet24).collect();
+
+    let all_local_distinct = local_subs.iter().all(Option::is_some)
+        && (0..n_loc).all(|i| ((i + 1)..n_loc).all(|j| local_subs[i] != local_subs[j]));
+    let all_peer_distinct = peer_subs.iter().all(Option::is_some)
+        && (0..n_peer).all(|i| ((i + 1)..n_peer).all(|j| peer_subs[i] != peer_subs[j]));
+
+    if all_local_distinct && all_peer_distinct {
+        let mut matched = Vec::with_capacity(n_min);
+        for (li, ls) in local_subs.iter().enumerate() {
+            if let Some(pi) = peer_subs.iter().position(|ps| ps == ls) {
+                matched.push((li, pi));
+            }
+        }
+        if !matched.is_empty() {
+            return matched;
+        }
+    }
+    (0..n_min).map(|i| (i, i)).collect()
+}
+
+#[cfg(test)]
+mod rdma_rail_match_tests {
+    use super::*;
+
+    fn v4_gid(a: u8, b: u8, c: u8, d: u8) -> [u8; 16] {
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, a, b, c, d]
+    }
+
+    #[test]
+    fn subnet24_matching_handles_swapped_rails_asymmetric_1v2_and_cap() {
+        let l = [v4_gid(192, 168, 100, 10), v4_gid(192, 168, 101, 10)];
+        // Swapped peer order -> pairs 100.x with 100.x and 101.x with 101.x
+        let p_swapped = [v4_gid(192, 168, 101, 11), v4_gid(192, 168, 100, 11)];
+        assert_eq!(match_peer_rail_pairs(&l, &p_swapped), vec![(0, 1), (1, 0)]);
+
+        // Symmetric 1-rail vs 2-rail: [101.10] <-> [100.11, 101.11] in BOTH directions!
+        let single_101 = [v4_gid(192, 168, 101, 10)];
+        let dual_100_101 = [v4_gid(192, 168, 100, 11), v4_gid(192, 168, 101, 11)];
+        assert_eq!(match_peer_rail_pairs(&single_101, &dual_100_101), vec![(0, 1)]);
+        assert_eq!(match_peer_rail_pairs(&dual_100_101, &single_101), vec![(1, 0)]);
+
+        // Peer reporting > RDMA_MAX_RAILS (3 rails): index 2 is ignored so peer_idx < RDMA_MAX_RAILS
+        let peer_three = [
+            v4_gid(192, 168, 100, 11),
+            v4_gid(192, 168, 102, 11),
+            v4_gid(192, 168, 101, 11),
+        ];
+        let pairs_capped = match_peer_rail_pairs(&l, &peer_three);
+        assert_eq!(pairs_capped, vec![(0, 0)]);
+        assert!(pairs_capped.iter().all(|&(_, pi)| pi < RDMA_MAX_RAILS));
+
+        // Loopback -> identical order [(0, 0), (1, 1)]
+        assert_eq!(match_peer_rail_pairs(&l, &l), vec![(0, 0), (1, 1)]);
+
+        // Same subnet on both local rails -> positional fallback [(0, 0), (1, 1)]
+        let l_same = [v4_gid(10, 0, 0, 1), v4_gid(10, 0, 0, 2)];
+        let p_same = [v4_gid(10, 0, 0, 3), v4_gid(10, 0, 0, 4)];
+        assert_eq!(match_peer_rail_pairs(&l_same, &p_same), vec![(0, 0), (1, 1)]);
+
+        // Non-IPv4 (link-local) GIDs -> positional fallback [(0, 0), (1, 1)]
+        let ll = [[0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]; 2];
+        assert_eq!(match_peer_rail_pairs(&ll, &ll), vec![(0, 0), (1, 1)]);
     }
 }

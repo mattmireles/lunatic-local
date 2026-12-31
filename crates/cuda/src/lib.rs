@@ -15,6 +15,8 @@ pub mod toy_ckpt;
 #[cfg(feature = "cuda")]
 pub mod caramel;
 #[cfg(feature = "cuda")]
+pub mod cluster;
+#[cfg(feature = "cuda")]
 pub mod cohere_asr;
 #[cfg(feature = "cuda")]
 pub mod dflash;
@@ -82,6 +84,10 @@ pub mod qwen4_dflash2;
 pub mod qwen4_runner;
 #[cfg(feature = "cuda")]
 pub mod qwen4_weights;
+#[cfg(feature = "cuda")]
+pub mod rdma;
+#[cfg(feature = "cuda")]
+pub mod rdma_proxy;
 #[cfg(feature = "cuda")]
 pub mod runner;
 #[cfg(feature = "cuda")]

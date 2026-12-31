@@ -384,7 +384,7 @@ fn check_qwen35(head: Head) -> Result<Vec<f32>> {
 
     let chunk = eng_tp1_plain.chunk();
     let history: Vec<u32> = prompt.iter().copied().cycle().take(2 * chunk + 3).collect();
-    let sample = cuda::CudaSampleCfg { temp: 0.7, top_k: 8, top_p: 0.95, min_p: 0.0 };
+    let sample = cuda::CudaSampleCfg { temp: 0.7, top_k: 8, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 };
     let mut changed = history.clone();
     changed[2 * chunk] += 1;
     changed.extend_from_slice(&turn2);
@@ -684,4 +684,307 @@ fn qwen35_calibrated_dflash_tree_matches_plain_m1_exact() -> Result<()> {
         std::env::remove_var("LUNATIC_Q35_TREE_PMIN");
     }
     res
+}
+
+#[test]
+fn tp2_qwen35_burst_edit_matches_plain_greedy() -> Result<()> {
+    if !cuda::runtime::has_cuda_gpu() {
+        return Ok(());
+    }
+    init()?;
+    let tmp = tempfile::tempdir()?;
+    let gguf_path = tmp.path().join("toy_qwen35_tp2_burst.gguf");
+    let sc_path = gguf_path.with_extension("qsc");
+    build_toy_qwen35(&gguf_path, Head::Separate)?;
+    let g = gguf::Gguf::open(&gguf_path)?;
+    sidecar::build(&g, &sc_path, 4096)?;
+    let sc = sidecar::Sidecar::open(&sc_path)?;
+
+    let n_dev = Device::count()?;
+    let prompt: Vec<u32> = vec![3, 7, 11, 19, 23, 29, 31, 37];
+    let mut eng = if n_dev >= 2 {
+        CudaEngine::open_qwen35_from_loaded(&g, &sc, 128, 32, 0, 2, Some("0,1"))?
+    } else {
+        CudaEngine::open_qwen35_tp2_simulated_on_single_gpu(&g, &sc, Device::get(0)?, 128, 32, 0)?
+    };
+    let (plain_out, plain_st) = eng.generate_stream(&prompt, 24, None, &mut |_| true)?;
+    assert_eq!(plain_out.len(), 24);
+
+    eng.reset()?;
+    let (burst_out, burst_st) =
+        eng.chat_stream_with_prediction(&prompt, 24, None, Some(&plain_out), &[], &mut |_| true)?;
+    assert_eq!(burst_out, plain_out, "Qwen35 TP=2 BurstEdit diverged from plain TP=2");
+    assert!(burst_st.accepted > 0, "expected Qwen35 TP=2 BurstEdit to accept drafted tokens");
+    assert!(burst_st.rounds < plain_st.rounds);
+
+    // Partial mismatch + early disconnect must not deadlock rank 1.
+    let mut partial = plain_out.clone();
+    partial[6] = (partial[6] + 1) % 256;
+    eng.reset()?;
+    let mut seen = 0usize;
+    let (short_out, _) = eng.chat_stream_with_prediction(&prompt, 24, None, Some(&partial), &[], &mut |_| {
+        seen += 1;
+        seen < 12
+    })?;
+    assert_eq!(short_out, plain_out[..12]);
+    Ok(())
+}
+
+#[test]
+fn tp2_qwen35_batched_slots_parity() -> Result<()> {
+    if init().is_err() || Device::count().unwrap_or(0) == 0 {
+        eprintln!("skipping tp2_qwen35_batched_slots_parity: no CUDA GPU");
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("routed_tp2_slots.gguf");
+    build_toy_qwen35(&path, Head::Routed { fused: true })?;
+    let g = gguf::Gguf::open(&path)?;
+    let sc_path = path.with_extension("qsc");
+    sidecar::build(&g, &sc_path, 4096)?;
+    let sc = sidecar::Sidecar::open(&sc_path)?;
+
+    let n_dev = Device::count()?;
+    // Test with 18 slots (> 16 so slab-16 TP vocab argmax is exercised!)
+    unsafe { std::env::set_var("LUNATIC_SLOTS", "18") };
+    let eng_res = if n_dev >= 2 {
+        CudaEngine::open_qwen35_from_loaded(&g, &sc, 128, 32, 0, 2, Some("0,1"))
+    } else {
+        CudaEngine::open_qwen35_tp2_simulated_on_single_gpu(&g, &sc, Device::get(0)?, 128, 32, 0)
+    };
+    unsafe { std::env::remove_var("LUNATIC_SLOTS") };
+    let mut eng = eng_res?;
+    assert_eq!(eng.num_slots(), 18, "expected 18 batched slots on Qwen35 TP=2");
+
+    // 1. Greedy B=18 wave (exercises 2 slabs of TP vocab argmax: 16 + 2) must match
+    //    exact B=18 AllLogits + host argmax bit-for-bit across all 18 slots!
+    let prompts: Vec<Vec<u32>> = (0..18u32)
+        .map(|s| (0..12 + (s % 5)).map(|i| 1 + ((s * 17 + i * 7) % 110)).collect())
+        .collect();
+    for s in 0..18 {
+        eng.reset_seq_slot(s)?;
+    }
+    let reqs: Vec<(usize, &[u32], Option<(cuda::CudaSampleCfg, u64)>)> =
+        prompts.iter().enumerate().map(|(s, p)| (s, p.as_slice(), None)).collect();
+    let first = eng.prefill_ragged_slots(&reqs)?;
+    let mut got_b18: Vec<Vec<u32>> = first.iter().map(|&t| vec![t]).collect();
+    let slots_all: Vec<usize> = (0..18).collect();
+    let mut cur_toks = first.clone();
+    let mut cur_pos: Vec<usize> = prompts.iter().map(|p| p.len()).collect();
+    let greedy_none = vec![None; 18];
+    for _ in 1..5 {
+        let next = eng.step_batched_slots(&slots_all, &cur_toks, &cur_pos, &greedy_none)?;
+        for s in 0..18 {
+            got_b18[s].push(next[s]);
+            cur_pos[s] += 1;
+        }
+        cur_toks = next;
+    }
+
+    // Re-run B=18 forcing Head::AllLogits + TP gather (via temp=1e-7 on row 0, None on rows 1..18)
+    // to verify slab-16 TP vocab argmax matches full-vocab host argmax on all 18 rows (incl. slab 2: rows 16..18)!
+    let near_greedy = cuda::CudaSampleCfg {
+        temp: 1e-6,
+        top_k: 1,
+        top_p: 1.0,
+        min_p: 0.0,
+        presence_penalty: 0.0,
+    };
+    for s in 0..18 {
+        eng.reset_seq_slot(s)?;
+    }
+    let first_lg = eng.prefill_ragged_slots(&reqs)?;
+    assert_eq!(first_lg, first);
+    let mut cur_toks = first_lg;
+    let mut cur_pos: Vec<usize> = prompts.iter().map(|p| p.len()).collect();
+    let mut force_logits = vec![None; 18];
+    force_logits[0] = Some((near_greedy, 1));
+    for step in 1..5 {
+        let next = eng.step_batched_slots(&slots_all, &cur_toks, &cur_pos, &force_logits)?;
+        for s in 0..18 {
+            assert_eq!(
+                next[s], got_b18[s][step],
+                "TP=2 Qwen35 B=18 slab-16 TP argmax vs AllLogits host argmax mismatch at slot {s} step {step}"
+            );
+            cur_pos[s] += 1;
+        }
+        cur_toks = next;
+    }
+
+    // 2. Mixed greedy + sampled B=4 wave (exercises Head::AllLogits + TP gather + host sampling + CUDA graphs)
+    let scfg = cuda::CudaSampleCfg {
+        temp: 0.7,
+        top_k: 16,
+        top_p: 0.95,
+        min_p: 0.0,
+        presence_penalty: 0.0,
+    };
+    let mut single_ref = Vec::with_capacity(4);
+    for s in 0..4 {
+        eng.reset()?;
+        let (toks, _) = eng.generate_stream(&prompts[s], 4, None, &mut |_| true)?;
+        single_ref.push(toks);
+    }
+    for s in 0..4 {
+        eng.reset_seq_slot(s)?;
+    }
+    let samp_reqs: Vec<(usize, &[u32], Option<(cuda::CudaSampleCfg, u64)>)> = vec![
+        (0, &prompts[0], None),
+        (1, &prompts[1], Some((scfg, 42))),
+        (2, &prompts[2], None),
+        (3, &prompts[3], Some((scfg, 99))),
+    ];
+    let f_mix = eng.prefill_ragged_slots(&samp_reqs)?;
+    assert_eq!(f_mix[0], single_ref[0][0]);
+    assert_eq!(f_mix[2], single_ref[2][0]);
+    let mut pos_mix: Vec<usize> = (0..4).map(|s| prompts[s].len()).collect();
+    let mut tok_mix = f_mix;
+    for step in 1..4 {
+        let row_samp = [None, Some((scfg, 42 + step as u64)), None, Some((scfg, 99 + step as u64))];
+        tok_mix = eng.step_batched_slots(&[0, 1, 2, 3], &tok_mix, &pos_mix, &row_samp)?;
+        assert_eq!(tok_mix.len(), 4);
+        for p in &mut pos_mix {
+            *p += 1;
+        }
+    }
+
+    // 3. Per-slot prefix snapshot reuse (`batched_slot_hint` + `last_batch_prefix_hits`)
+    let long_p: Vec<u32> = (0..24u32).map(|i| 1 + (i * 11) % 110).collect();
+    eng.reset_seq_slot(0)?;
+    let _ = eng.prefill_ragged_slots(&[(0, &long_p, None)])?;
+    let mut ext_p = long_p.clone();
+    ext_p.extend_from_slice(&[5, 6, 7, 8]);
+    assert_eq!(eng.batched_slot_hint(&ext_p, &[0, 1]), Some(0));
+    eng.reset_seq_slot(0)?;
+    let _ = eng.prefill_ragged_slots(&[(0, &ext_p, None)])?;
+    assert_eq!(eng.last_batch_prefix_hits(), &[long_p.len()]);
+    eprintln!("Qwen35 TP=2 multi-slot (B=18 greedy + B=4 mixed sampled + prefix snapshot) PASSED!");
+    Ok(())
+}
+
+#[test]
+fn tp2_qwen35_sampled_dflash_reproducible_and_early_stop() -> Result<()> {
+    if init().is_err() || Device::count().unwrap_or(0) == 0 {
+        eprintln!("skipping tp2_qwen35_sampled_dflash_reproducible_and_early_stop: no CUDA GPU");
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("dense_tp2_df_samp.gguf");
+    build_toy_qwen35(&path, Head::Tied)?;
+    let g = gguf::Gguf::open(&path)?;
+    let sc_path = path.with_extension("qsc");
+    sidecar::build(&g, &sc_path, 4096)?;
+    let sc = sidecar::Sidecar::open(&sc_path)?;
+
+    let df_path = dir.path().join("dflash-q35-tp2-samp.gguf");
+    build_toy_dflash_for_q35(&df_path, 128, &[0, 2], 8)?;
+
+    let n_dev = Device::count()?;
+    let mut eng = if n_dev >= 2 {
+        CudaEngine::open_qwen35_from_loaded(&g, &sc, 128, 32, 0, 2, Some("0,1"))?
+    } else {
+        CudaEngine::open_qwen35_tp2_simulated_on_single_gpu(&g, &sc, Device::get(0)?, 128, 32, 0)?
+    };
+    assert!(eng.attach_dflash(&df_path, &g, &sc)?);
+    let prompt: Vec<u32> = (0..12).map(|i| 1 + ((i * 7 + 3) % 110) as u32).collect();
+
+    let (greedy_out, _) = eng.chat_stream_with_prediction(&prompt, 16, None, None, &[], &mut |_| true)?;
+    let near_greedy = cuda::CudaSampleCfg { temp: 1e-5, top_k: 1, top_p: 1.0, min_p: 0.0, presence_penalty: 0.0 };
+    eng.reset()?;
+    let (ng_out, ng_st) = eng.chat_stream_with_prediction(&prompt, 16, Some((&near_greedy, 7)), None, &[], &mut |_| true)?;
+    assert_eq!(ng_out, greedy_out, "Qwen35 TP=2 sampled (top_k=1) DFlash diverged from greedy");
+    assert!(ng_st.drafted > 0, "expected Qwen35 TP=2 sampled DFlash to draft tokens");
+
+    let scfg = cuda::CudaSampleCfg { temp: 0.6, top_k: 20, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 };
+    eng.reset()?;
+    let (s1, s1_st) = eng.chat_stream_with_prediction(&prompt, 16, Some((&scfg, 42)), None, &[], &mut |_| true)?;
+    eng.reset()?;
+    let (s2, _) = eng.chat_stream_with_prediction(&prompt, 16, Some((&scfg, 42)), None, &[], &mut |_| true)?;
+    assert_eq!(s1, s2, "Qwen35 TP=2 sampled DFlash must be seeded-reproducible");
+    assert!(s1_st.drafted > 0);
+
+    eng.reset()?;
+    let mut seen = 0usize;
+    let (short_out, _) = eng.chat_stream_with_prediction(&prompt, 16, Some((&scfg, 42)), None, &[], &mut |_| {
+        seen += 1;
+        seen < 6
+    })?;
+    assert_eq!(short_out, s1[..6]);
+    eprintln!("Qwen35 TP=2 sampled DFlash-2 (top_k=1 exact + T=0.6 seeded + early stop) PASSED!");
+    Ok(())
+}
+
+#[test]
+fn qwen35_cuda_kv_snapshot_round_trip() -> Result<()> {
+    if init().is_err() || Device::count().unwrap_or(0) == 0 {
+        eprintln!("skipping qwen35_cuda_kv_snapshot_round_trip: no CUDA GPU");
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("q35_snap.gguf");
+    build_toy_qwen35(&path, Head::Routed { fused: true })?;
+    let g = gguf::Gguf::open(&path)?;
+    let sc_path = path.with_extension("qsc");
+    sidecar::build(&g, &sc_path, 4096)?;
+    let sc = sidecar::Sidecar::open(&sc_path)?;
+    let snap_path = dir.path().join("q35.kv");
+
+    let turn1: Vec<u32> = (0..24).map(|i| 1 + ((i * 11 + 5) % 110) as u32).collect();
+    let mut turn2 = turn1.clone();
+
+    // 1. Uninterrupted reference: Turn 1 -> Turn 2 in one live engine
+    let mut ref_eng = cuda::qwen35::Qwen35Cuda::open_on_device(Device::get(0)?, &g, &sc, 128, 32, false)?;
+    let mut t1_out = Vec::new();
+    ref_eng.generate_stream(&turn1, 8, None, &mut |t| {
+        t1_out.push(t);
+        true
+    })?;
+    turn2.extend_from_slice(&t1_out);
+    turn2.extend_from_slice(&[7, 13, 19, 23]);
+    let mut t2_ref = Vec::new();
+    let ref_hit = ref_eng.restore_prefix_or_reset(&turn2, false)?;
+    assert!(ref_hit >= turn1.len());
+    ref_eng.generate_stream(&turn2[ref_hit..], 10, None, &mut |t| {
+        t2_ref.push(t);
+        true
+    })?;
+
+    // 2. Save snapshot after Turn 1, restore into a brand-new engine, and run Turn 2
+    let mut eng_a = cuda::qwen35::Qwen35Cuda::open_on_device(Device::get(0)?, &g, &sc, 128, 32, false)?;
+    eng_a.set_kv_snapshot_path(Some(snap_path.clone()), &path);
+    let mut a_t1 = Vec::new();
+    eng_a.generate_stream(&turn1, 8, None, &mut |t| {
+        a_t1.push(t);
+        true
+    })?;
+    assert_eq!(a_t1, t1_out);
+    assert!(eng_a.save_kv_snapshot()?, "expected save_kv_snapshot to write file");
+    assert!(snap_path.exists());
+    drop(eng_a);
+
+    let mut eng_b = cuda::qwen35::Qwen35Cuda::open_on_device(Device::get(0)?, &g, &sc, 128, 32, false)?;
+    eng_b.set_kv_snapshot_path(Some(snap_path.clone()), &path);
+    assert!(eng_b.restore_kv_snapshot()?, "expected restore_kv_snapshot to succeed");
+    let b_hit = eng_b.restore_prefix_or_reset(&turn2, false)?;
+    assert_eq!(b_hit, ref_hit, "restored prefix hit mismatch ({b_hit} vs {ref_hit})");
+    let mut t2_restored = Vec::new();
+    eng_b.generate_stream(&turn2[b_hit..], 10, None, &mut |t| {
+        t2_restored.push(t);
+        true
+    })?;
+    assert_eq!(t2_restored, t2_ref, "Turn-2 output after KV snapshot restore diverged from uninterrupted run");
+
+    // 3. Mismatched ctx_cap -> ignored cleanly (returns Ok(false))
+    let mut eng_ctx = cuda::qwen35::Qwen35Cuda::open_on_device(Device::get(0)?, &g, &sc, 256, 32, false)?;
+    eng_ctx.set_kv_snapshot_path(Some(snap_path.clone()), &path);
+    assert!(!eng_ctx.restore_kv_snapshot()?, "mismatched ctx snapshot must be ignored");
+
+    // 4. Truncated/corrupt snapshot -> ignored cleanly (returns Ok(false))
+    std::fs::write(&snap_path, b"QKC1truncated")?;
+    let mut eng_bad = cuda::qwen35::Qwen35Cuda::open_on_device(Device::get(0)?, &g, &sc, 128, 32, false)?;
+    eng_bad.set_kv_snapshot_path(Some(snap_path.clone()), &path);
+    assert!(!eng_bad.restore_kv_snapshot()?, "corrupt snapshot must be ignored");
+
+    eprintln!("Qwen35Cuda KV snapshot round-trip (hit={b_hit}, 10/10 bit-exact + mismatch/corrupt guards) PASSED!");
+    Ok(())
 }

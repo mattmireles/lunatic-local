@@ -35,10 +35,13 @@ fn main() {
 fn main() {
     println!("cargo:rerun-if-changed=objc/metal_rt.h");
     println!("cargo:rerun-if-changed=objc/metal_rt.mm");
+    println!("cargo:rerun-if-changed=objc/ane_rt.h");
+    println!("cargo:rerun-if-changed=objc/ane_rt.mm");
 
     cc::Build::new()
         .cpp(true)
         .file("objc/metal_rt.mm")
+        .file("objc/ane_rt.mm")
         .flag("-fobjc-arc")
         .flag("-std=c++20")
         .flag("-O3")
@@ -47,6 +50,7 @@ fn main() {
 
     println!("cargo:rustc-link-lib=framework=Metal");
     println!("cargo:rustc-link-lib=framework=Foundation");
+    println!("cargo:rustc-link-lib=framework=IOSurface");
 
     let out_dir = std::env::var("OUT_DIR").unwrap();
     for stem in ["bw_read", "flag"] {

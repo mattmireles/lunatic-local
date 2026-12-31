@@ -11,7 +11,7 @@
 //! - Inline & external `mtp-*.gguf` (`nextn`) lossless speculative decoding + `ShadowBurstDrafter` (`M=2..4`)
 //! - GPU `PrefixSlot` recurrent+KV prefix caching, `eval_logits_batch` segmented suffix scoring, and CUDA Graphs.
 
-use anyhow::{ensure, Context as _, Result};
+use anyhow::{bail, ensure, Context as _, Result};
 use gguf::Gguf;
 use model::nemotron_h::{NemotronHConfig, NemotronHLayerKind};
 use quant::{dequant_row, Canonical};
@@ -19,10 +19,11 @@ use sidecar::{canonical_id, Sidecar};
 use std::time::Instant;
 
 use crate::cohere_asr::resolve_asr_device;
-use crate::glimmer_q4k::GlimmerTpEndpoints;
+use crate::cluster::{ClusterAck, ClusterCmd, ClusterConn, ClusterMaster, ClusterPeerLost};
+use crate::glimmer_q4k::{GlimmerTpComm, GlimmerTpEndpoints};
 use crate::params::{AsrOpArgs, FlintElemArgs, Q4ArgmaxArgs, QscMoeArgs};
 use crate::qsc_cuda::QscLinear;
-use crate::runner::{env_flag, sample_host_logits, CudaSampleCfg, CudaSpecStats};
+use crate::runner::{env_flag, sample_host_logits_with_presence, CudaSampleCfg, CudaSpecStats};
 use crate::runtime::{
     copy_dtod_async, Context, Device, DeviceBuffer, Graph, GraphExec, Kernels, LaunchConfig,
     MemBuffer, Sm, Stream,
@@ -70,28 +71,165 @@ impl NhLocal {
     }
 }
 
-pub struct SharedVocabGather {
-    buf: std::sync::Mutex<Vec<f32>>,
-    bar: std::sync::Barrier,
+pub enum SharedVocabGather {
+    Local {
+        buf: std::sync::Mutex<Vec<f32>>,
+        bar: std::sync::Barrier,
+    },
+    ClusterMaster {
+        master: std::sync::Arc<std::sync::Mutex<ClusterMaster>>,
+        comm: std::sync::Arc<GlimmerTpComm>,
+        full_vocab: usize,
+    },
+    ClusterWorker {
+        conn: std::sync::Arc<std::sync::Mutex<ClusterConn>>,
+        comm: std::sync::Arc<GlimmerTpComm>,
+        full_vocab: usize,
+    },
 }
 
 impl SharedVocabGather {
     pub fn new(n_ranks: usize, full_vocab: usize) -> std::sync::Arc<Self> {
-        std::sync::Arc::new(Self {
+        std::sync::Arc::new(Self::Local {
             buf: std::sync::Mutex::new(vec![0.0f32; full_vocab]),
             bar: std::sync::Barrier::new(n_ranks),
         })
     }
 
-    fn gather(&self, off: usize, local_slice: &[f32]) -> Vec<f32> {
-        {
-            let mut g = self.buf.lock().unwrap();
-            g[off..off + local_slice.len()].copy_from_slice(local_slice);
+    pub fn new_cluster_master(
+        master: std::sync::Arc<std::sync::Mutex<ClusterMaster>>,
+        comm: std::sync::Arc<GlimmerTpComm>,
+        full_vocab: usize,
+    ) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self::ClusterMaster {
+            master,
+            comm,
+            full_vocab,
+        })
+    }
+
+    pub fn new_cluster_worker(
+        conn: std::sync::Arc<std::sync::Mutex<ClusterConn>>,
+        comm: std::sync::Arc<GlimmerTpComm>,
+        full_vocab: usize,
+    ) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self::ClusterWorker {
+            conn,
+            comm,
+            full_vocab,
+        })
+    }
+
+    pub(crate) fn is_rdma_aborted(&self) -> bool {
+        match self {
+            Self::Local { .. } => false,
+            Self::ClusterMaster { comm, .. } | Self::ClusterWorker { comm, .. } => {
+                comm.is_rdma_aborted()
+            }
         }
-        self.bar.wait();
-        let out = self.buf.lock().unwrap().clone();
-        self.bar.wait();
-        out
+    }
+
+    fn rdma_lost_err(&self) -> anyhow::Error {
+        let msg = match self {
+            Self::Local { .. } => "Nemotron-H RDMA aborted".to_string(),
+            Self::ClusterMaster { comm, .. } | Self::ClusterWorker { comm, .. } => comm
+                .rdma_last_error()
+                .unwrap_or_else(|| "Nemotron-H RDMA proxy aborted".to_string()),
+        };
+        anyhow::Error::new(ClusterPeerLost(msg))
+    }
+
+    fn gather(&self, off: usize, local_slice: &[f32]) -> Result<Vec<f32>> {
+        match self {
+            Self::Local { buf, bar } => {
+                {
+                    let mut g = buf.lock().unwrap();
+                    g[off..off + local_slice.len()].copy_from_slice(local_slice);
+                }
+                bar.wait();
+                let out = buf.lock().unwrap().clone();
+                bar.wait();
+                Ok(out)
+            }
+            Self::ClusterMaster {
+                master,
+                comm,
+                full_vocab,
+            } => {
+                if comm.is_rdma_aborted() {
+                    return Err(self.rdma_lost_err());
+                }
+                let mut m = master
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Nemotron-H master mutex poisoned"))?;
+                m.conn_mut().send_frame(
+                    &ClusterCmd::Rpc {
+                        op: "nh_vocab".into(),
+                        payload_json: String::new(),
+                    },
+                    bytemuck::cast_slice(local_slice),
+                )?;
+                let (ack, peer_blob): (ClusterAck, Vec<u8>) = m.conn_mut().recv_frame()?;
+                if comm.is_rdma_aborted() {
+                    return Err(self.rdma_lost_err());
+                }
+                match ack {
+                    ClusterAck::Ok { .. } => {
+                        let v_peer = full_vocab.saturating_sub(local_slice.len());
+                        ensure!(
+                            peer_blob.len() == v_peer * 4,
+                            "Nemotron-H vocab gather size mismatch ({} != {})",
+                            peer_blob.len(),
+                            v_peer * 4
+                        );
+                        let mut out = vec![0.0f32; *full_vocab];
+                        out[off..off + local_slice.len()].copy_from_slice(local_slice);
+                        bytemuck::cast_slice_mut::<f32, u8>(&mut out[local_slice.len()..*full_vocab])
+                            .copy_from_slice(&peer_blob);
+                        Ok(out)
+                    }
+                    ClusterAck::Err { message } => {
+                        bail!("Nemotron-H cluster rank 1 vocab gather error: {message}")
+                    }
+                    other => bail!("unexpected Nemotron-H vocab gather ack: {other:?}"),
+                }
+            }
+            Self::ClusterWorker {
+                conn,
+                comm,
+                full_vocab,
+            } => {
+                if comm.is_rdma_aborted() {
+                    return Err(self.rdma_lost_err());
+                }
+                let mut c = conn
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Nemotron-H worker conn mutex poisoned"))?;
+                let (cmd, peer_blob): (ClusterCmd, Vec<u8>) = c.recv_frame()?;
+                match cmd {
+                    ClusterCmd::Rpc { op, .. } if op == "nh_vocab" => {
+                        c.send_frame(
+                            &ClusterAck::Ok {
+                                payload_json: String::new(),
+                            },
+                            bytemuck::cast_slice(local_slice),
+                        )?;
+                        ensure!(
+                            peer_blob.len() == off * 4,
+                            "Nemotron-H worker vocab gather size mismatch ({} != {})",
+                            peer_blob.len(),
+                            off * 4
+                        );
+                        let mut out = vec![0.0f32; *full_vocab];
+                        bytemuck::cast_slice_mut::<f32, u8>(&mut out[0..off])
+                            .copy_from_slice(&peer_blob);
+                        out[off..off + local_slice.len()].copy_from_slice(local_slice);
+                        Ok(out)
+                    }
+                    other => bail!("Nemotron-H worker expected nh_vocab, got {other:?}"),
+                }
+            }
+        }
     }
 }
 
@@ -102,6 +240,9 @@ pub struct NhTpConfig {
     pub ep: GlimmerTpEndpoints,
     pub syncs_per_step: i32,
     pub vocab_gather: std::sync::Arc<SharedVocabGather>,
+    pub force_f32_ar: bool,
+    pub allow_mtp: bool,
+    pub allow_burst: bool,
 }
 
 struct NhTpState {
@@ -109,6 +250,9 @@ struct NhTpState {
     ep: GlimmerTpEndpoints,
     syncs_per_step: i32,
     vocab_gather: std::sync::Arc<SharedVocabGather>,
+    force_f32_ar: bool,
+    allow_mtp: bool,
+    allow_burst: bool,
 }
 
 fn align256(n: usize) -> usize {
@@ -586,7 +730,7 @@ impl NemotronHCuda {
     }
 
     fn tp_use_bf16_ar(&self) -> bool {
-        self.tp.is_some() && !env_flag("NH_TP_F32")
+        self.tp.as_ref().is_some_and(|t| !t.force_f32_ar)
     }
 
     fn tp_allreduce_sub(&self, sync_idx: i32, rows: usize, sub_is_bf16: bool) -> Result<()> {
@@ -1053,6 +1197,9 @@ impl NemotronHCuda {
                 ep: t.ep,
                 syncs_per_step: t.syncs_per_step,
                 vocab_gather: t.vocab_gather,
+                force_f32_ar: t.force_f32_ar,
+                allow_mtp: t.allow_mtp,
+                allow_burst: t.allow_burst,
             }),
         })
     }
@@ -2121,7 +2268,7 @@ impl NemotronHCuda {
         if !want_logits {
             return Ok(0);
         }
-        self.stream.synchronize()?;
+        self.sync_stream_checked()?;
         let mut out = 0i32;
         self.scratch.d_mtp_argmax.read(0, bytemuck::bytes_of_mut(&mut out))?;
         Ok(out as u32)
@@ -2162,7 +2309,7 @@ impl NemotronHCuda {
                     let _ = self.run_mtp_step(ids[off + m], hp, pos0 + m - 1, false)?;
                 }
             }
-            self.stream.synchronize()?;
+            self.sync_stream_checked()?;
             self.record_kv_written(pos0, slice);
             self.tok_hist.extend_from_slice(slice);
             off += m;
@@ -2190,7 +2337,7 @@ impl NemotronHCuda {
             self.launch_trunk_body(1, head, save_mtp || self.has_mtp, None)?;
             self.m1_warmed[slot] = true;
         }
-        self.stream.synchronize()?;
+        self.sync_stream_checked()?;
         self.last_head_row0 = 0;
         self.record_kv_written(pos, &[tok]);
         if self.tok_hist.len() == pos {
@@ -2227,21 +2374,31 @@ impl NemotronHCuda {
             self.launch_trunk_body(m, HeadMode::VerifyAll, save_mtp, None)?;
             self.verify_warmed[slot] = true;
         }
-        self.stream.synchronize()?;
+        self.sync_stream_checked()?;
         let mut out = vec![0i32; m];
         self.scratch.d_argmax.read(0, bytemuck::cast_slice_mut(&mut out))?;
         Ok(out.into_iter().map(|x| x as u32).collect())
     }
 
+    fn sync_stream_checked(&self) -> Result<()> {
+        self.stream.synchronize()?;
+        if let Some(tp) = &self.tp {
+            if tp.vocab_gather.is_rdma_aborted() {
+                return Err(tp.vocab_gather.rdma_lost_err());
+            }
+        }
+        Ok(())
+    }
+
     fn read_vocab_buf(&self, buf: &DeviceBuffer) -> Result<Vec<f32>> {
         self.ctx.bind()?;
-        self.stream.synchronize()?;
+        self.sync_stream_checked()?;
         let local = self.local();
         let (v_off, v_local) = local.vocab_range(&self.cfg);
         let mut part = vec![0.0f32; v_local];
         buf.read(0, bytemuck::cast_slice_mut(&mut part))?;
         if let Some(tp) = &self.tp && local.can_shard_vocab(&self.cfg) {
-            Ok(tp.vocab_gather.gather(v_off, &part))
+            tp.vocab_gather.gather(v_off, &part)
         } else {
             Ok(part)
         }
@@ -2394,16 +2551,53 @@ impl NemotronHCuda {
         shadow_views: &[Vec<u32>],
         sink: &mut dyn FnMut(u32) -> bool,
     ) -> Result<(Vec<u32>, CudaSpecStats)> {
+        let (allow_mtp, allow_burst) = match &self.tp {
+            Some(t) => (t.allow_mtp, t.allow_burst),
+            None => (
+                !env_flag("NH_NO_MTP"),
+                !env_flag("LUNATIC_NO_BURST") && model::suffix::suffix_enabled(),
+            ),
+        };
+        self.generate_stream_with_burst_flags(
+            prompt,
+            max_new,
+            sample,
+            use_spec,
+            allow_mtp,
+            allow_burst,
+            prediction_tokens,
+            shadow_views,
+            sink,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn generate_stream_with_burst_flags(
+        &mut self,
+        prompt: &[u32],
+        max_new: usize,
+        sample: Option<(&CudaSampleCfg, u64)>,
+        use_spec: bool,
+        allow_mtp: bool,
+        allow_burst: bool,
+        prediction_tokens: Option<&[u32]>,
+        shadow_views: &[Vec<u32>],
+        sink: &mut dyn FnMut(u32) -> bool,
+    ) -> Result<(Vec<u32>, CudaSpecStats)> {
         let mut stats = CudaSpecStats::default();
         let mut out = Vec::with_capacity(max_new.min(256));
         if prompt.is_empty() || max_new == 0 {
             return Ok((out, stats));
         }
 
-        let sampling = sample.filter(|(c, _)| c.temp > 0.0);
+        let sampling = sample.filter(|(c, _)| !c.is_greedy());
         let greedy = sampling.is_none();
-        let use_mtp = greedy && use_spec && self.has_mtp && !env_flag("NH_NO_MTP");
-        let use_burst = greedy && use_spec && !env_flag("LUNATIC_NO_BURST") && model::suffix::suffix_enabled();
+        let use_mtp = greedy && use_spec && self.has_mtp && allow_mtp;
+        let use_burst = greedy && use_spec && allow_burst;
+        let mut pp = model::sample::PresencePenalty::new(
+            sampling.map_or(0.0, |(c, _)| c.presence_penalty),
+            self.cfg.vocab_size as usize,
+        );
 
         let t0 = Instant::now();
         let hit = self.restore_prefix_or_reset(prompt, false, use_mtp)?;
@@ -2413,8 +2607,9 @@ impl NemotronHCuda {
         let mut logits = Vec::new();
         if let Some((cfg, _)) = sampling {
             logits = self.read_logits()?;
-            next_tok = sample_host_logits(&logits, cfg, &mut rng);
+            next_tok = sample_host_logits_with_presence(&mut logits, cfg, &mut rng, &pp);
         }
+        pp.record(next_tok);
         let _ = self.save_prefix_ckpt();
         stats.cached_tokens = hit;
         stats.prefill_secs = t0.elapsed().as_secs_f64();
@@ -2438,10 +2633,11 @@ impl NemotronHCuda {
             while out.len() < max_new && pos < self.ctx_cap {
                 let cap = crate::host::max_burst_draft_tokens(out.len(), max_new, pos, self.ctx_cap);
                 // Prefer ShadowBurst when it proposes >= 2 confident tokens; otherwise use MTP 1-token draft!
+                // Gate wall-clock SpecGovernor pausing to TP=1 so TP=2 ranks never diverge on local jitter.
                 let burst_prop = drafter
                     .as_mut()
                     .and_then(|d| (cap >= 2).then(|| d.propose(next_tok, cap)).flatten())
-                    .filter(|p| p.tokens.len() >= 2 && gov.allow_spec(p));
+                    .filter(|p| p.tokens.len() >= 2 && (self.tp.is_some() || gov.allow_spec(p)));
 
                 let (batch, is_burst, prop_opt) = if let Some(prop) = burst_prop {
                     let mut b = Vec::with_capacity(1 + prop.tokens.len());
@@ -2543,7 +2739,7 @@ impl NemotronHCuda {
                 if let Some(prop) = (cap > 0)
                     .then(|| drafter.propose(next_tok, cap))
                     .flatten()
-                    .filter(|p| gov.allow_spec(p))
+                    .filter(|p| self.tp.is_some() || gov.allow_spec(p))
                 {
                     let n_draft = prop.tokens.len();
                     let mut batch = Vec::with_capacity(1 + n_draft);
@@ -2611,10 +2807,11 @@ impl NemotronHCuda {
             if let Some((cfg, _)) = sampling {
                 self.advance_m1(next_tok, pos, HeadMode::LastLogits, false)?;
                 self.scratch.d_logits.read(0, bytemuck::cast_slice_mut(&mut logits))?;
-                next_tok = sample_host_logits(&logits, cfg, &mut rng);
+                next_tok = sample_host_logits_with_presence(&mut logits, cfg, &mut rng, &pp);
             } else {
                 next_tok = self.step_m1(next_tok, pos)?;
             }
+            pp.record(next_tok);
             stats.verify_secs += tv.elapsed().as_secs_f64();
             stats.rounds += 1;
             pos += 1;

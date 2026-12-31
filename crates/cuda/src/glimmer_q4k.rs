@@ -10,7 +10,12 @@
 //! - gated attention (`attn_out * sigmoid(attn_gate @ attn_inp)`), post-norm before residual add
 //! - SwiGLU FFN, final `output_norm -> output.weight * logit_scale -> softcap * tanh(x / softcap)`
 
+use crate::cluster::{
+    ClusterAck, ClusterCmd, ClusterConn, ClusterEngineKind, ClusterHandshake, ClusterMaster,
+    ClusterPeerLost, PeerSpec, DEFAULT_SHUTDOWN_TIMEOUT,
+};
 use crate::dflash::DFlashCuda;
+use crate::engine::{resolve_cluster_path, ClusterPeerWatch};
 use crate::host::{clamp_gpu_sample_top_k_f32, inkling_sample_seed};
 use crate::params::{
     GlimmerEmbArgs, GlimmerGemmArgs, GlimmerGemmGroup, GlimmerHeadArgs, GlimmerPostArgs,
@@ -18,6 +23,12 @@ use crate::params::{
     QscLinearArgs, QscSplitKReduceArgs, Tp2StepArgs,
 };
 use crate::qsc_cuda::{pdl_cfg, QscLinear};
+use crate::rdma::{discover_roce_rails, IbvLib, RdmaHostBuffer, RdmaMr, RdmaRail};
+use crate::rdma_proxy::{
+    rdma_dual_rail_threshold, RdmaMailbox, RdmaProxy, RdmaRailExchange, RdmaRingHandshake,
+    RdmaRingLayout, RdmaSlotFlags, RdmaSlotRegion, RDMA_MAILBOX_BUF_BYTES, RDMA_MAX_RAILS,
+    RDMA_MAX_REGIONS, RDMA_MAX_SLOTS,
+};
 use crate::runner::{sample_host_logits, try_capture_graph, CudaSampleCfg, CudaSpecStats};
 use crate::runtime::{
     Context, Device, DeviceBuffer, Event, GraphExec, HostMappedBuffer, Kernels, LaunchConfig, Sm, Stream,
@@ -47,7 +58,7 @@ pub fn prefer_q4k(g: &Gguf, tp: usize, devices: Option<&str>) -> Result<bool> {
         ensure!(matches!(tp, 2 | 4) && !q8, "Glimmer TP=2/4 requires FP16 KV (unset LUNATIC_GLIMMER_KV_Q8)");
         return Ok(true);
     }
-    Ok(q4k && !q8 && crate::tp::resolve_tp_devices(1, devices)?[0].sm()?.cc_num() == 86)
+    Ok(q4k && !q8 && matches!(crate::tp::resolve_tp_devices(1, devices)?[0].sm()?.cc_num(), 86 | 89))
 }
 
 pub const GLIMMER_MAX_SMALL_M: usize = 16;
@@ -360,6 +371,7 @@ impl GlimmerTpEndpoints {
             };
             let mut ra = fa;
             ra.sum_out = sum_out_f32;
+            ra.local_vocab = packed_len as i32;
             k.launch("tpn_bulk_release_wait", &LaunchConfig::new([1, 1, 1], [n as u32, 1, 1], s), &mut ra)?;
             let mut pi = 0usize;
             for src in 0..n {
@@ -516,18 +528,31 @@ impl GlimmerTpEndpoints {
     }
 }
 
-/// Shared N-rank (`N = 2 | 4`) host-mapped posted-write ring transport.
+struct GlimmerRdmaBacking {
+    // Drop order: join proxy thread first, then deregister MRs, then free backing buffers.
+    proxy: RdmaProxy,
+    _mrs: Vec<RdmaMr>,
+    _inbox: RdmaHostBuffer,
+    _bulk_dma: RdmaHostBuffer,
+    _flags: RdmaHostBuffer,
+    _rx_rail_flags: RdmaHostBuffer,
+    _pkts: RdmaHostBuffer,
+}
+
+/// Shared N-rank (`N = 2 | 4`) host-mapped posted-write (or 2-node RoCEv2 RDMA) ring transport.
 pub struct GlimmerTpComm {
     pub n_ranks: usize,
+    pub is_rdma: bool,
     pub endpoints: Vec<GlimmerTpEndpoints>,
     _states: Vec<DeviceBuffer>,
-    _inboxes: HostMappedBuffer,
-    _bulk: HostMappedBuffer,
-    _bulk_dma: HostMappedBuffer,
+    _inboxes: Option<HostMappedBuffer>,
+    _bulk: Option<HostMappedBuffer>,
+    _bulk_dma: Option<HostMappedBuffer>,
     _bulk_staging: Vec<DeviceBuffer>,
     _bulk_pack: Vec<DeviceBuffer>,
-    _flags: HostMappedBuffer,
-    _pkts: HostMappedBuffer,
+    _flags: Option<HostMappedBuffer>,
+    _pkts: Option<HostMappedBuffer>,
+    rdma: Option<GlimmerRdmaBacking>,
 }
 
 impl GlimmerTpComm {
@@ -594,16 +619,538 @@ impl GlimmerTpComm {
         }
         Ok(Self {
             n_ranks: n,
+            is_rdma: false,
             endpoints,
             _states: states,
-            _inboxes: inboxes,
-            _bulk: bulk,
-            _bulk_dma: bulk_dma,
+            _inboxes: Some(inboxes),
+            _bulk: Some(bulk),
+            _bulk_dma: Some(bulk_dma),
             _bulk_staging: staging,
             _bulk_pack: packs,
-            _flags: flags,
-            _pkts: pkts,
+            _flags: Some(flags),
+            _pkts: Some(pkts),
+            rdma: None,
         })
+    }
+
+    /// Opens a single-rank `TP=2` RoCEv2 RDMA ring + inline [`RdmaMailbox`] matching
+    /// [`GlimmerTpEndpoints`]'s `[slot * 2 + rank]` layout.
+    pub fn open_rdma(
+        ctx: &Context,
+        rank: usize,
+        small_slot_elems: usize,
+        bulk_slot_elems: usize,
+        syncs_per_step: i32,
+        exchange: impl FnOnce(RdmaRingHandshake) -> Result<RdmaRingHandshake>,
+    ) -> Result<(Self, Arc<RdmaMailbox>)> {
+        Self::open_rdma_with_peer_ip(
+            ctx,
+            rank,
+            small_slot_elems,
+            bulk_slot_elems,
+            syncs_per_step,
+            None,
+            exchange,
+        )
+    }
+
+    /// Like [`Self::open_rdma`], optionally preferring active RoCEv2 rails matching `peer_ip`'s `/24`.
+    pub fn open_rdma_with_peer_ip(
+        ctx: &Context,
+        rank: usize,
+        small_slot_elems: usize,
+        bulk_slot_elems: usize,
+        syncs_per_step: i32,
+        peer_ip: Option<std::net::Ipv4Addr>,
+        exchange: impl FnOnce(RdmaRingHandshake) -> Result<RdmaRingHandshake>,
+    ) -> Result<(Self, Arc<RdmaMailbox>)> {
+        ensure!(
+            rank < 2,
+            "GlimmerTpComm::open_rdma requires rank 0 or 1, got {rank}"
+        );
+        let slots = GLIMMER_TP_RING_SLOTS;
+        let small_slot = small_slot_elems.max(128).next_multiple_of(128);
+        let bulk_slot = bulk_slot_elems.max(128).next_multiple_of(128);
+
+        let lib = IbvLib::load()?;
+        let rail_infos = discover_roce_rails(peer_ip)?;
+        ensure!(
+            !rail_infos.is_empty(),
+            "GlimmerTpComm::open_rdma: no active RoCEv2 RDMA rails discovered"
+        );
+        let n_local_rails = rail_infos.len().min(RDMA_MAX_RAILS);
+        let mut rails = Vec::with_capacity(n_local_rails);
+        for info in &rail_infos[..n_local_rails] {
+            rails.push(RdmaRail::open(&lib, info)?);
+        }
+
+        // Region 0 (`inbox`): shared by `tpn_push_sum_f32` (`small_slot` f32 elems) and
+        // `tpn_push_sum_bf16` (`small_slot * 2` bf16 elems) — identical byte stride `small_slot * 4`.
+        let inbox_slot_bytes = small_slot * 4;
+        let inbox_bytes = slots * 2 * inbox_slot_bytes;
+        // Region 1 (`pkts`): 64 x 16B `GlimmerPkt` per `(slot, rank)`.
+        let pkt_slot_bytes = 64 * 16;
+        let pkt_bytes = slots * 2 * pkt_slot_bytes;
+        // Region 2 (`bulk_dma`): FP8-packed or BF16 bulk prefill DMA payloads (`bulk_slot * 2` bytes).
+        let dma_slot_bytes = bulk_slot * 2;
+        let bulk_dma_bytes = slots * 2 * dma_slot_bytes;
+        let flag_bytes = slots * 2 * 16 * 8;
+        let rail_flag_bytes = RDMA_MAX_RAILS * slots * 128;
+
+        let inbox = RdmaHostBuffer::alloc_zeroed(ctx, inbox_bytes)?;
+        let pkts = RdmaHostBuffer::alloc_zeroed(ctx, pkt_bytes)?;
+        let bulk_dma = RdmaHostBuffer::alloc_zeroed(ctx, bulk_dma_bytes)?;
+        let flags = RdmaHostBuffer::alloc_zeroed(ctx, flag_bytes)?;
+        let rx_rail_flags = RdmaHostBuffer::alloc_zeroed(ctx, rail_flag_bytes)?;
+
+        let mb_tx_buf = RdmaHostBuffer::alloc_zeroed(ctx, RDMA_MAILBOX_BUF_BYTES)?;
+        let mb_rx_buf = RdmaHostBuffer::alloc_zeroed(ctx, RDMA_MAILBOX_BUF_BYTES)?;
+        let mut mb_tx_mrs = Vec::with_capacity(n_local_rails);
+        let mut mb_rx_mrs = Vec::with_capacity(n_local_rails);
+        let mut mb_qps = Vec::with_capacity(n_local_rails);
+
+        let mut data_qps = Vec::with_capacity(n_local_rails);
+        let mut inbox_lkey = [0u32; RDMA_MAX_RAILS];
+        let mut pkts_lkey = [0u32; RDMA_MAX_RAILS];
+        let mut bulk_lkey = [0u32; RDMA_MAX_RAILS];
+        let mut mrs: Vec<RdmaMr> = Vec::with_capacity(n_local_rails * 5);
+        let mut local_rail_exchanges = Vec::with_capacity(n_local_rails);
+
+        for (ri, rail) in rails.iter().enumerate() {
+            let m_inbox = rail.reg_mr(&inbox)?;
+            let m_pkts = rail.reg_mr(&pkts)?;
+            let m_bulk = rail.reg_mr(&bulk_dma)?;
+            let m_flags = rail.reg_mr(&flags)?;
+            let m_rail_flags = rail.reg_mr(&rx_rail_flags)?;
+            let qp = rail.create_qp(128, 256)?;
+
+            let m_mb_tx = rail.reg_mr(&mb_tx_buf)?;
+            let m_mb_rx = rail.reg_mr(&mb_rx_buf)?;
+            let mb_qp = rail.create_qp(128, 256)?;
+
+            inbox_lkey[ri] = m_inbox.lkey();
+            pkts_lkey[ri] = m_pkts.lkey();
+            bulk_lkey[ri] = m_bulk.lkey();
+
+            local_rail_exchanges.push(RdmaRailExchange {
+                dev_name: rail.info().dev_name.clone(),
+                data_qp: qp.local_info(),
+                mailbox_qp: Some(mb_qp.local_info()),
+                rx_inbox: m_inbox.remote_info(),
+                rx_pkt: Some(m_pkts.remote_info()),
+                rx_bulk: Some(m_bulk.remote_info()),
+                rx_flags: m_flags.remote_info(),
+                rx_rail_flags: m_rail_flags.remote_info(),
+                mailbox_rx: Some(m_mb_rx.remote_info()),
+            });
+
+            data_qps.push(qp);
+            mb_tx_mrs.push(m_mb_tx);
+            mb_rx_mrs.push(m_mb_rx);
+            mb_qps.push(mb_qp);
+            mrs.push(m_inbox);
+            mrs.push(m_pkts);
+            mrs.push(m_bulk);
+            mrs.push(m_flags);
+            mrs.push(m_rail_flags);
+        }
+
+        let local_gids: Vec<[u8; 16]> = local_rail_exchanges
+            .iter()
+            .map(|r| r.data_qp.gid)
+            .collect();
+        let peer_hs = exchange(RdmaRingHandshake {
+            rails: local_rail_exchanges,
+            rdma_fp8: false,
+        })?;
+        ensure!(
+            !peer_hs.rails.is_empty(),
+            "GlimmerTpComm::open_rdma: peer handshake reported 0 RDMA rails"
+        );
+        let peer_gids: Vec<[u8; 16]> = peer_hs.rails.iter().map(|r| r.data_qp.gid).collect();
+        let rail_pairs = crate::tp::match_peer_rail_pairs(&local_gids, &peer_gids);
+        let n_rails = rail_pairs.len();
+        ensure!(
+            n_rails >= 1,
+            "GlimmerTpComm::open_rdma: no matching RDMA rails between peers"
+        );
+
+        let mut rails_opt: Vec<Option<_>> = rails.into_iter().map(Some).collect();
+        let mut qps_opt: Vec<Option<_>> = data_qps.into_iter().map(Some).collect();
+        let mut mb_tx_opt: Vec<Option<_>> = mb_tx_mrs.into_iter().map(Some).collect();
+        let mut mb_rx_opt: Vec<Option<_>> = mb_rx_mrs.into_iter().map(Some).collect();
+        let mut mb_qp_opt: Vec<Option<_>> = mb_qps.into_iter().map(Some).collect();
+
+        let mut rails = Vec::with_capacity(n_rails);
+        let mut data_qps = Vec::with_capacity(n_rails);
+        let mut mb_tx_mrs = Vec::with_capacity(n_rails);
+        let mut mb_rx_mrs = Vec::with_capacity(n_rails);
+        let mut mb_qps = Vec::with_capacity(n_rails);
+        let mut sel_local_gids = Vec::with_capacity(n_rails);
+        let mut sel_inbox_lkey = [0u32; RDMA_MAX_RAILS];
+        let mut sel_pkts_lkey = [0u32; RDMA_MAX_RAILS];
+        let mut sel_bulk_lkey = [0u32; RDMA_MAX_RAILS];
+        let mut peer_idx = Vec::with_capacity(n_rails);
+
+        for (ri, &(li, pi)) in rail_pairs.iter().enumerate() {
+            ensure!(
+                pi < RDMA_MAX_RAILS && pi < peer_hs.rails.len(),
+                "GlimmerTpComm::open_rdma: matched peer rail index {pi} out of bounds (max={RDMA_MAX_RAILS}, peer_rails={})",
+                peer_hs.rails.len()
+            );
+            rails.push(rails_opt[li].take().context("duplicate matched local rail")?);
+            data_qps.push(qps_opt[li].take().context("duplicate matched local QP")?);
+            mb_tx_mrs.push(mb_tx_opt[li].take().context("duplicate matched mailbox TX MR")?);
+            mb_rx_mrs.push(mb_rx_opt[li].take().context("duplicate matched mailbox RX MR")?);
+            mb_qps.push(mb_qp_opt[li].take().context("duplicate matched mailbox QP")?);
+            sel_local_gids.push(local_gids[li]);
+            sel_inbox_lkey[ri] = inbox_lkey[li];
+            sel_pkts_lkey[ri] = pkts_lkey[li];
+            sel_bulk_lkey[ri] = bulk_lkey[li];
+            peer_idx.push(pi);
+        }
+        drop(mb_qp_opt);
+        drop(mb_tx_opt);
+        drop(mb_rx_opt);
+        drop(qps_opt);
+        drop(rails_opt);
+        let inbox_lkey = sel_inbox_lkey;
+        let pkts_lkey = sel_pkts_lkey;
+        let bulk_lkey = sel_bulk_lkey;
+        let local_gids = sel_local_gids;
+
+        let mut peer_inbox_rkey = [0u32; RDMA_MAX_RAILS];
+        let mut peer_pkts_rkey = [0u32; RDMA_MAX_RAILS];
+        let mut peer_bulk_rkey = [0u32; RDMA_MAX_RAILS];
+        let mut peer_flags_rkey = [0u32; RDMA_MAX_RAILS];
+        let mut peer_rail_flags_rkey = [0u32; RDMA_MAX_RAILS];
+
+        let p0 = &peer_hs.rails[peer_idx[0]];
+        let peer_inbox_base = p0.rx_inbox.addr;
+        let peer_pkts_base = p0
+            .rx_pkt
+            .context("peer Glimmer RDMA handshake missing rx_pkt MR")?
+            .addr;
+        let peer_bulk_base = p0
+            .rx_bulk
+            .context("peer Glimmer RDMA handshake missing rx_bulk MR")?
+            .addr;
+        let peer_flags_base = p0.rx_flags.addr;
+        let peer_rail_flags_base = p0.rx_rail_flags.addr;
+
+        for ri in 0..n_rails {
+            let pi = peer_idx[ri];
+            let pr = &peer_hs.rails[pi];
+            let pr_pkt = pr
+                .rx_pkt
+                .with_context(|| format!("peer RDMA rail {} missing rx_pkt MR", pr.dev_name))?;
+            let pr_bulk = pr
+                .rx_bulk
+                .with_context(|| format!("peer RDMA rail {} missing rx_bulk MR", pr.dev_name))?;
+            let need_rail_flag_bytes = rail_flag_bytes.max((pi + 1) * slots * 128);
+
+            ensure!(
+                pr.rx_inbox.addr != 0 && pr.rx_inbox.len as usize >= inbox_bytes,
+                "peer RDMA rail {} rx_inbox MR invalid (addr=0x{:x}, len={}, need>={inbox_bytes})",
+                pr.dev_name,
+                pr.rx_inbox.addr,
+                pr.rx_inbox.len
+            );
+            ensure!(
+                pr_pkt.addr != 0 && pr_pkt.len as usize >= pkt_bytes,
+                "peer RDMA rail {} rx_pkt MR invalid (addr=0x{:x}, len={}, need>={pkt_bytes})",
+                pr.dev_name,
+                pr_pkt.addr,
+                pr_pkt.len
+            );
+            ensure!(
+                pr_bulk.addr != 0 && pr_bulk.len as usize >= bulk_dma_bytes,
+                "peer RDMA rail {} rx_bulk MR invalid (addr=0x{:x}, len={}, need>={bulk_dma_bytes})",
+                pr.dev_name,
+                pr_bulk.addr,
+                pr_bulk.len
+            );
+            ensure!(
+                pr.rx_flags.addr != 0 && pr.rx_flags.len as usize >= flag_bytes,
+                "peer RDMA rail {} rx_flags MR invalid (addr=0x{:x}, len={}, need>={flag_bytes})",
+                pr.dev_name,
+                pr.rx_flags.addr,
+                pr.rx_flags.len
+            );
+            ensure!(
+                pr.rx_rail_flags.addr != 0 && pr.rx_rail_flags.len as usize >= need_rail_flag_bytes,
+                "peer RDMA rail {} rx_rail_flags MR invalid (addr=0x{:x}, len={}, need>={need_rail_flag_bytes})",
+                pr.dev_name,
+                pr.rx_rail_flags.addr,
+                pr.rx_rail_flags.len
+            );
+            ensure!(
+                pr.rx_inbox.addr == peer_inbox_base,
+                "peer RDMA rail {} rx_inbox base mismatch (0x{:x} != 0x{:x})",
+                pr.dev_name,
+                pr.rx_inbox.addr,
+                peer_inbox_base
+            );
+            ensure!(
+                pr_pkt.addr == peer_pkts_base,
+                "peer RDMA rail {} rx_pkt base mismatch (0x{:x} != 0x{:x})",
+                pr.dev_name,
+                pr_pkt.addr,
+                peer_pkts_base
+            );
+            ensure!(
+                pr_bulk.addr == peer_bulk_base,
+                "peer RDMA rail {} rx_bulk base mismatch (0x{:x} != 0x{:x})",
+                pr.dev_name,
+                pr_bulk.addr,
+                peer_bulk_base
+            );
+            ensure!(
+                pr.rx_flags.addr == peer_flags_base,
+                "peer RDMA rail {} rx_flags base mismatch (0x{:x} != 0x{:x})",
+                pr.dev_name,
+                pr.rx_flags.addr,
+                peer_flags_base
+            );
+            ensure!(
+                pr.rx_rail_flags.addr == peer_rail_flags_base,
+                "peer RDMA rail {} rx_rail_flags base mismatch (0x{:x} != 0x{:x})",
+                pr.dev_name,
+                pr.rx_rail_flags.addr,
+                peer_rail_flags_base
+            );
+
+            peer_inbox_rkey[ri] = pr.rx_inbox.rkey;
+            peer_pkts_rkey[ri] = pr_pkt.rkey;
+            peer_bulk_rkey[ri] = pr_bulk.rkey;
+            peer_flags_rkey[ri] = pr.rx_flags.rkey;
+            peer_rail_flags_rkey[ri] = pr.rx_rail_flags.rkey;
+        }
+
+        for ri in 0..n_rails {
+            rails[ri].connect_qp(&data_qps[ri], &peer_hs.rails[peer_idx[ri]].data_qp)?;
+        }
+
+        let mb_local_ri = (0..n_rails)
+            .filter(|&ri| {
+                let pr = &peer_hs.rails[peer_idx[ri]];
+                pr.mailbox_qp.is_some() && pr.mailbox_rx.is_some()
+            })
+            .min_by_key(|&ri| {
+                let lg = local_gids[ri];
+                let pg = peer_hs.rails[peer_idx[ri]].data_qp.gid;
+                lg.min(pg)
+            })
+            .context("peer Glimmer RDMA handshake missing mailbox_qp/mailbox_rx on any matched rail")?;
+        let pr_mb = &peer_hs.rails[peer_idx[mb_local_ri]];
+        let peer_mb_qp = pr_mb
+            .mailbox_qp
+            .as_ref()
+            .context("peer Glimmer RDMA handshake missing mailbox_qp")?;
+        let peer_mb_rx = pr_mb
+            .mailbox_rx
+            .context("peer Glimmer RDMA handshake missing mailbox_rx")?;
+        ensure!(
+            peer_mb_rx.addr != 0 && peer_mb_rx.len as usize >= RDMA_MAILBOX_BUF_BYTES,
+            "peer RDMA mailbox_rx MR invalid (addr=0x{:x}, len={}, need>={RDMA_MAILBOX_BUF_BYTES})",
+            peer_mb_rx.addr,
+            peer_mb_rx.len
+        );
+
+        let mb_qp = mb_qps.swap_remove(mb_local_ri);
+        let mb_tx_mr = mb_tx_mrs.swap_remove(mb_local_ri);
+        let mb_rx_mr = mb_rx_mrs.swap_remove(mb_local_ri);
+        drop(mb_qps);
+        drop(mb_tx_mrs);
+        drop(mb_rx_mrs);
+        rails[mb_local_ri].connect_qp(&mb_qp, peer_mb_qp)?;
+
+        // Map `[slot * 2 + rank]` (local TX -> peer RX at same index) and `[slot * 2 + (1 - rank)]`
+        // (local RX polled by local GPU).
+        let mut slot_flags = [RdmaSlotFlags::default(); RDMA_MAX_SLOTS];
+        let mut regions: [[Option<RdmaSlotRegion>; RDMA_MAX_SLOTS]; RDMA_MAX_REGIONS] =
+            [[None; RDMA_MAX_SLOTS]; RDMA_MAX_REGIONS];
+
+        for slot in 0..slots {
+            let own_idx = slot * 2 + rank;
+            let peer_slot_idx = slot * 2 + (1 - rank);
+            let tx_flag_off = (own_idx * 128) as u64;
+            let rx_flag_off = (peer_slot_idx * 128) as u64;
+
+            let mut rf_host = [0u64; RDMA_MAX_RAILS];
+            let mut rf_rem = [0u64; RDMA_MAX_RAILS];
+            for ri in 0..n_rails {
+                let off_loc = ((ri * slots + slot) * 128) as u64;
+                let off_rem = ((peer_idx[ri] * slots + slot) * 128) as u64;
+                rf_host[ri] = rx_rail_flags.host_ptr() as u64 + off_loc;
+                rf_rem[ri] = peer_rail_flags_base + off_rem;
+            }
+            slot_flags[slot] = RdmaSlotFlags {
+                tx_flag_host: flags.host_ptr() as u64 + tx_flag_off,
+                rx_flag_host: flags.host_ptr() as u64 + rx_flag_off,
+                rx_flag_remote: peer_flags_base + tx_flag_off,
+                rx_flag_rkey: peer_flags_rkey,
+                rx_rail_flag_host: rf_host,
+                rx_rail_flag_remote: rf_rem,
+                rx_rail_flag_rkey: peer_rail_flags_rkey,
+            };
+
+            let inbox_off = (own_idx * inbox_slot_bytes) as u64;
+            regions[0][slot] = Some(RdmaSlotRegion {
+                tx_host_base: inbox.host_ptr() as u64 + inbox_off,
+                tx_lkey: inbox_lkey,
+                rx_remote_base: peer_inbox_base + inbox_off,
+                rx_rkey: peer_inbox_rkey,
+                capacity: inbox_slot_bytes,
+            });
+
+            let pkt_off = (own_idx * pkt_slot_bytes) as u64;
+            regions[1][slot] = Some(RdmaSlotRegion {
+                tx_host_base: pkts.host_ptr() as u64 + pkt_off,
+                tx_lkey: pkts_lkey,
+                rx_remote_base: peer_pkts_base + pkt_off,
+                rx_rkey: peer_pkts_rkey,
+                capacity: pkt_slot_bytes,
+            });
+
+            let bulk_off = (own_idx * dma_slot_bytes) as u64;
+            regions[2][slot] = Some(RdmaSlotRegion {
+                tx_host_base: bulk_dma.host_ptr() as u64 + bulk_off,
+                tx_lkey: bulk_lkey,
+                rx_remote_base: peer_bulk_base + bulk_off,
+                rx_rkey: peer_bulk_rkey,
+                capacity: dma_slot_bytes,
+            });
+        }
+
+        let ncpus = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+        let pin_cpu = if ncpus >= 4 {
+            Some((ncpus as usize) - 1 - (rank & 1))
+        } else {
+            None
+        };
+        let shared_abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let layout = RdmaRingLayout {
+            n_slots: slots,
+            flags: slot_flags,
+            regions,
+            dual_rail_threshold: rdma_dual_rail_threshold(),
+            pin_cpu,
+            external_abort: Some(Arc::clone(&shared_abort)),
+        };
+
+        let mb_rail = rails[mb_local_ri].clone();
+        let proxy = RdmaProxy::start(rails, data_qps, layout)?;
+        let mailbox = Arc::new(RdmaMailbox::new(
+            mb_rail,
+            mb_qp,
+            mb_tx_buf,
+            mb_rx_buf,
+            mb_tx_mr,
+            mb_rx_mr,
+            peer_mb_rx,
+            shared_abort,
+        )?);
+
+        let st = DeviceBuffer::alloc(ctx, 512)?;
+        st.zero()?;
+        let state_ptr = st.ptr();
+        let stg = DeviceBuffer::alloc(ctx, dma_slot_bytes.max(256))?;
+        let dma_staging_ptr = stg.ptr();
+        let pk = DeviceBuffer::alloc(ctx, dma_slot_bytes.max(256))?;
+        let dma_pack_ptr = pk.ptr();
+        let dma_min_bytes: usize = std::env::var("LUNATIC_GLIMMER_DMA_MIN")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(96 * 1024);
+
+        let active_ep = GlimmerTpEndpoints {
+            rank,
+            n_ranks: 2,
+            state_ptr,
+            inbox_ptr: inbox.dev_ptr(),
+            bulk_inbox_ptr: inbox.dev_ptr(),
+            flags_ptr: flags.dev_ptr(),
+            pkts_ptr: pkts.dev_ptr(),
+            slot_stride_elems: small_slot,
+            bulk_slot_stride_elems: small_slot * 2,
+            syncs_per_step,
+            dma_host_base: bulk_dma.host_ptr() as usize,
+            dma_slot_bytes,
+            dma_slot_elems: bulk_slot,
+            dma_staging_ptr,
+            dma_pack_ptr,
+            dma_min_bytes,
+        };
+        let dummy_ep = GlimmerTpEndpoints {
+            rank: 1 - rank,
+            n_ranks: 2,
+            state_ptr: 0,
+            inbox_ptr: 0,
+            bulk_inbox_ptr: 0,
+            flags_ptr: 0,
+            pkts_ptr: 0,
+            slot_stride_elems: small_slot,
+            bulk_slot_stride_elems: small_slot * 2,
+            syncs_per_step,
+            dma_host_base: 0,
+            dma_slot_bytes,
+            dma_slot_elems: bulk_slot,
+            dma_staging_ptr: 0,
+            dma_pack_ptr: 0,
+            dma_min_bytes,
+        };
+        let endpoints = if rank == 0 {
+            vec![active_ep, dummy_ep]
+        } else {
+            vec![dummy_ep, active_ep]
+        };
+
+        Ok((
+            Self {
+                n_ranks: 2,
+                is_rdma: true,
+                endpoints,
+                _states: vec![st],
+                _inboxes: None,
+                _bulk: None,
+                _bulk_dma: None,
+                _bulk_staging: vec![stg],
+                _bulk_pack: vec![pk],
+                _flags: None,
+                _pkts: None,
+                rdma: Some(GlimmerRdmaBacking {
+                    proxy,
+                    _mrs: mrs,
+                    _inbox: inbox,
+                    _bulk_dma: bulk_dma,
+                    _flags: flags,
+                    _rx_rail_flags: rx_rail_flags,
+                    _pkts: pkts,
+                }),
+            },
+            mailbox,
+        ))
+    }
+
+    pub fn wake_rdma(&self) {
+        if let Some(r) = &self.rdma {
+            r.proxy.wake();
+        }
+    }
+
+    pub fn abort_rdma(&self) {
+        if let Some(r) = &self.rdma {
+            r.proxy.abort();
+        }
+    }
+
+    pub fn is_rdma_aborted(&self) -> bool {
+        self.rdma.as_ref().is_some_and(|r| r.proxy.is_aborted())
+    }
+
+    pub fn rdma_last_error(&self) -> Option<String> {
+        self.rdma.as_ref().and_then(|r| r.proxy.last_error())
     }
 }
 
@@ -1200,7 +1747,7 @@ impl GlimmerRank {
             sample_temps: alloc(GLIMMER_MAX_SMALL_M * 4 * 4)?,
             sample_seeds: alloc(GLIMMER_MAX_SMALL_M * 8)?,
             sample_ids: alloc(GLIMMER_MAX_SMALL_M * 4)?,
-            frame: alloc(19 * 4)?,
+            frame: alloc((4 + chunk + 2 * GLIMMER_MAX_SMALL_M).max(19) * 4)?,
         };
 
         let no_graph = std::env::var("LUNATIC_GLIMMER_NO_GRAPH").ok().as_deref() == Some("1");
@@ -1395,6 +1942,25 @@ impl GlimmerRank {
 
     fn write_frame(&self, pos: usize, m: usize) -> Result<()> {
         let fr = [pos as i32, m as i32, 0i32, 0i32, 0, 0, 0, 0];
+        self.scratch.frame.write_async(0, bytemuck::cast_slice(&fr), &self.stream)
+    }
+
+    fn write_seg_frame(&self, pos0: usize, packed_m: usize, segs: &[(usize, usize)]) -> Result<()> {
+        let stab = 4 + packed_m;
+        let mut fr = Vec::with_capacity(stab + 2 * segs.len());
+        fr.push(pos0 as u32);
+        fr.push(packed_m as u32);
+        fr.push(2u32); // segmented batch mode
+        fr.push(stab as u32);
+        for &(_off, len) in segs {
+            for lt in 0..len {
+                fr.push((pos0 + lt) as u32);
+            }
+        }
+        for &(off, len) in segs {
+            fr.push(off as u32);
+            fr.push(len as u32);
+        }
         self.scratch.frame.write_async(0, bytemuck::cast_slice(&fr), &self.stream)
     }
 
@@ -2120,6 +2686,17 @@ impl GlimmerRank {
         capture_taps: bool,
         mm_overrides: &[(usize, &[f32])],
     ) -> Result<()> {
+        self.launch_trunk_inner(m, head, capture_taps, mm_overrides, None)
+    }
+
+    fn launch_trunk_inner(
+        &self,
+        m: usize,
+        head: GlimmerHead,
+        capture_taps: bool,
+        mm_overrides: &[(usize, &[f32])],
+        seg_info: Option<(usize, usize)>,
+    ) -> Result<()> {
         ensure!(m >= 1 && m <= self.chunk, "launch_trunk m={m} out of 1..={}", self.chunk);
         let cfg = &self.full_cfg;
         let sh = self.shard;
@@ -2200,7 +2777,15 @@ impl GlimmerRank {
                 (&lw.wk, tl.and_then(|t| t.wk.as_ref()), self.scratch.k_raw.ptr()),
                 (&lw.wv, tl.and_then(|t| t.wv.as_ref()), self.scratch.v_raw.ptr()),
             ];
-            let split_k = if m == 1 { 32 } else if m <= GLIMMER_MAX_SMALL_M { 16 } else { 1 };
+            let split_k = if seg_info.is_some() {
+                1
+            } else if m == 1 {
+                32
+            } else if m <= GLIMMER_MAX_SMALL_M {
+                16
+            } else {
+                1
+            };
             let mut aa = self.gl_attn_common(l, m, split_k);
             let [q, gate, k, v] = self.launch_projections(m, inputs)?;
             (aa.q_src, aa.q_split) = q;
@@ -2215,7 +2800,18 @@ impl GlimmerRank {
                     &pdl_cfg([(sh.n_head + sh.n_kv) as u32, m as u32, 1], [128, 1, 1], &self.stream, use_pdl),
                     &mut aa,
                 )?;
-                if m == 1 {
+                if let Some((n_segs, max_seg_len)) = seg_info {
+                    let toks_per_cta = (128 / sh.gqa).max(1);
+                    self.kernels.launch(
+                        "gl_q4k_attn_prefill_tc",
+                        &LaunchConfig::new(
+                            [max_seg_len.div_ceil(toks_per_cta) as u32, sh.n_kv as u32, n_segs as u32],
+                            [256, 1, 1],
+                            &self.stream,
+                        ),
+                        &mut aa,
+                    )?;
+                } else if m == 1 {
                     self.kernels.launch(
                         "gl_attn_decode_gqa",
                         &pdl_cfg([sh.n_kv as u32, split_k as u32, 1], [sh.gqa.max(8) as u32 * 32, 1, 1], &self.stream, true),
@@ -2688,6 +3284,73 @@ impl GlimmerRank {
         self.stream.synchronize()?;
         Ok(())
     }
+
+    /// Run a segmented read-only suffix batch starting at logical prefix length `pos0`,
+    /// writing suffix KVs into disjoint physical slots `[pos0 .. pos0 + m)` and returning
+    /// `[segs.len() * local_vocab]` raw local logits for each segment's final token.
+    pub fn prefill_segmented(
+        &mut self,
+        packed_toks: &[u32],
+        pos0: usize,
+        segs: &[(usize, usize)],
+    ) -> Result<Vec<f32>> {
+        let m = packed_toks.len();
+        let n_segs = segs.len();
+        ensure!(
+            n_segs >= 1 && n_segs <= GLIMMER_MAX_SMALL_M,
+            "prefill_segmented n_segs={n_segs} out of 1..={GLIMMER_MAX_SMALL_M}"
+        );
+        ensure!(m >= 1 && m <= self.chunk, "prefill_segmented m={m} out of 1..={}", self.chunk);
+        ensure!(pos0 + m <= self.ctx_cap, "prefill_segmented exceeds ctx");
+        let max_seg_len = segs.iter().map(|&(_, l)| l).max().unwrap_or(0);
+        ensure!(max_seg_len >= 1, "empty segment in prefill_segmented");
+        self.ctx.bind()?;
+        self.upload_embeds(packed_toks)?;
+        self.write_seg_frame(pos0, m, segs)?;
+        self.launch_trunk_inner(m, GlimmerHead::Skip, false, &[], Some((n_segs, max_seg_len)))?;
+        // Gather the `n_segs` tail rows `seg_off + seg_len - 1` into rows `0..n_segs`.
+        // Because `segs` are strictly increasing, `s <= tail` for every segment so in-place copy is safe.
+        let h = self.full_cfg.n_embd as usize;
+        let bf16_bytes = h * 2;
+        let q8_bytes = h;
+        let ds_bytes = (h / 16) * 8;
+        for (s, &(seg_off, seg_len)) in segs.iter().enumerate() {
+            let tail = seg_off + seg_len - 1;
+            if tail != s {
+                crate::runtime::copy_dtod_async(
+                    self.scratch.xn_bf16.ptr() + (s * bf16_bytes) as u64,
+                    self.scratch.xn_bf16.ptr() + (tail * bf16_bytes) as u64,
+                    bf16_bytes,
+                    &self.stream,
+                )?;
+                crate::runtime::copy_dtod_async(
+                    self.scratch.xn_q8.ptr() + (s * q8_bytes) as u64,
+                    self.scratch.xn_q8.ptr() + (tail * q8_bytes) as u64,
+                    q8_bytes,
+                    &self.stream,
+                )?;
+                crate::runtime::copy_dtod_async(
+                    self.scratch.xn_ds.ptr() + (s * ds_bytes) as u64,
+                    self.scratch.xn_ds.ptr() + (tail * ds_bytes) as u64,
+                    ds_bytes,
+                    &self.stream,
+                )?;
+            }
+        }
+        self.launch_linear_auto(
+            &self.w_output,
+            self.tiled_output.as_ref(),
+            n_segs,
+            self.scratch.logits.ptr(),
+            self.scratch.xn_bf16.ptr(),
+            self.scratch.xn_q8.ptr(),
+            self.scratch.xn_ds.ptr(),
+            1,
+            false,
+        )?;
+        self.stream.synchronize()?;
+        self.read_local_logits(n_segs)
+    }
 }
 
 /// Launch the dedicated Q4_K M<=16 verify GEMM with split-K into an f32 output buffer.
@@ -2962,6 +3625,7 @@ pub struct GlimmerQ4kCuda {
     pub mm_hist: Vec<u64>,
     dflash_valid_len: usize,
     pub last_prefix_hit: usize,
+    kv_snapshot: Option<(std::path::PathBuf, [u64; 3])>,
 }
 
 impl GlimmerQ4kCuda {
@@ -2983,6 +3647,7 @@ impl GlimmerQ4kCuda {
         let h = cfg.n_embd as usize;
         let anchor_emb = DeviceBuffer::alloc(&rank.ctx, align_bytes(h * 2))?;
         let anchor_host = vec![0.0f32; h];
+        let kv_snapshot = crate::kv_snapshot::env_path(&g.path);
         let mut me = Self {
             rank,
             cfg,
@@ -2994,6 +3659,7 @@ impl GlimmerQ4kCuda {
             mm_hist: Vec::new(),
             dflash_valid_len: 0,
             last_prefix_hit: 0,
+            kv_snapshot,
         };
         if let Some(dp) = draft_path {
             me.attach_dflash(dp)?;
@@ -3055,6 +3721,176 @@ impl GlimmerQ4kCuda {
         })
     }
 
+    pub fn tok_hist(&self) -> &[u32] {
+        &self.tok_hist
+    }
+
+    pub fn set_kv_snapshot_path(&mut self, path: Option<std::path::PathBuf>) -> Result<()> {
+        self.kv_snapshot = path.map(|p| (p, crate::kv_snapshot::ident(&self.rank.g.path)));
+        Ok(())
+    }
+
+    fn kv_snapshot_header(&self, ident: [u64; 3]) -> crate::kv_snapshot::Header {
+        let kv_tok_bytes = 2 * self.rank.shard.n_kv * 64 * 4;
+        crate::kv_snapshot::Header {
+            engine: crate::kv_snapshot::Engine::GlimmerQ4k,
+            ident,
+            ctx_cap: self.rank.ctx_cap,
+            kv_q8: false,
+            n_layers: self.cfg.n_swa_layers() + self.cfg.n_global_layers(),
+            kv_tok_bytes,
+            mtp: self.dflash.is_some(),
+        }
+    }
+
+    /// `serve --kv-snapshot`: dump the live SWA/Global KV (and optional DFlash-2 KV) atomically.
+    pub fn save_kv_snapshot(&self) -> Result<bool> {
+        let Some((ref path, ident)) = self.kv_snapshot else {
+            return Ok(false);
+        };
+        let len = self.tok_hist.len();
+        if len == 0 {
+            return Ok(false);
+        }
+        let t0 = std::time::Instant::now();
+        self.rank.ctx.bind()?;
+        self.rank.stream.synchronize()?;
+
+        let kv_tok_bytes = 2 * self.rank.shard.n_kv * 64 * 4;
+        let swa_bytes = self.cfg.n_swa_layers() * self.rank.swa_ring_len * kv_tok_bytes;
+        let glob_row_bytes = len * kv_tok_bytes;
+        let glob_layer_stride = self.rank.ctx_cap * kv_tok_bytes;
+        let n_glob = self.cfg.n_global_layers();
+
+        let mut w = crate::kv_snapshot::Writer::new(&self.kv_snapshot_header(ident));
+        w.usize(self.rank.swa_ring_len);
+        w.usize(len);
+        w.usize(self.dflash_valid_len);
+        w.tokens(&self.tok_hist);
+        for &d in &self.mm_hist {
+            w.u64(d);
+        }
+        if swa_bytes > 0 {
+            let mut buf = vec![0u8; swa_bytes];
+            unsafe {
+                crate::runtime::copy_dtoh_raw_async(buf.as_mut_ptr(), self.rank.kv_swa.ptr(), swa_bytes, &self.rank.stream)?;
+            }
+            self.rank.stream.synchronize()?;
+            w.bytes(&buf);
+        }
+        if glob_row_bytes > 0 {
+            let mut buf = vec![0u8; glob_row_bytes];
+            for gl in 0..n_glob {
+                let src = self.rank.kv_glob.ptr() + (gl * glob_layer_stride) as u64;
+                unsafe {
+                    crate::runtime::copy_dtoh_raw_async(buf.as_mut_ptr(), src, glob_row_bytes, &self.rank.stream)?;
+                }
+                self.rank.stream.synchronize()?;
+                w.bytes(&buf);
+            }
+        }
+        if let Some(ref df) = self.dflash {
+            let df_bytes = df.export_kv_bytes(&self.rank.stream, self.dflash_valid_len)?;
+            w.usize(df_bytes.len());
+            w.bytes(&df_bytes);
+        } else {
+            w.usize(0);
+        }
+        let raw = w.finish();
+        crate::kv_snapshot::write_atomic(path, &raw)?;
+        eprintln!(
+            "GlimmerQ4k: saved kv snapshot {} ({len} tokens, df={}, {:.1} MiB) in {:.1} ms",
+            path.display(),
+            self.dflash.is_some(),
+            raw.len() as f64 / 1_048_576.0,
+            t0.elapsed().as_secs_f64() * 1e3,
+        );
+        Ok(true)
+    }
+
+    /// `serve --kv-snapshot`: restore a matching snapshot at startup; mismatches start cold cleanly.
+    pub fn restore_kv_snapshot(&mut self) -> Result<bool> {
+        let Some((path, ident)) = self.kv_snapshot.clone() else {
+            return Ok(false);
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => {
+                eprintln!("GlimmerQ4k: kv snapshot {} unreadable: {e}", path.display());
+                return Ok(false);
+            }
+        };
+        let t0 = std::time::Instant::now();
+        match self.apply_kv_snapshot(&bytes, ident) {
+            Ok((len, df_valid)) => {
+                eprintln!(
+                    "GlimmerQ4k: restored kv snapshot {} ({len} tokens, df_valid={df_valid}, {:.1} MiB) in {:.1} ms",
+                    path.display(),
+                    bytes.len() as f64 / 1_048_576.0,
+                    t0.elapsed().as_secs_f64() * 1e3,
+                );
+                Ok(true)
+            }
+            Err(e) => {
+                eprintln!("GlimmerQ4k: kv snapshot {} ignored: {e}", path.display());
+                let _ = self.reset();
+                Ok(false)
+            }
+        }
+    }
+
+    fn apply_kv_snapshot(&mut self, bytes: &[u8], ident: [u64; 3]) -> Result<(usize, usize)> {
+        let mut r = crate::kv_snapshot::Reader::new(bytes)?;
+        self.kv_snapshot_header(ident).check(r.header())?;
+
+        let swa_ring = r.usize()?;
+        ensure!(swa_ring == self.rank.swa_ring_len, "written for a different SWA ring ({swa_ring} != {})", self.rank.swa_ring_len);
+        let len = r.usize()?;
+        let df_valid = r.usize()?;
+        ensure!(len > 0 && len <= self.rank.ctx_cap, "invalid snapshot length {len}");
+        ensure!(df_valid <= len, "invalid dflash_valid_len {df_valid} > {len}");
+        let tok_hist = r.tokens(len)?;
+        let mut mm_hist = Vec::with_capacity(len);
+        for _ in 0..len {
+            mm_hist.push(r.u64()?);
+        }
+
+        let kv_tok_bytes = 2 * self.rank.shard.n_kv * 64 * 4;
+        let swa_bytes = self.cfg.n_swa_layers() * self.rank.swa_ring_len * kv_tok_bytes;
+        let glob_row_bytes = len * kv_tok_bytes;
+        let glob_layer_stride = self.rank.ctx_cap * kv_tok_bytes;
+        let n_glob = self.cfg.n_global_layers();
+
+        self.rank.ctx.bind()?;
+        if swa_bytes > 0 {
+            let s = r.bytes(swa_bytes)?;
+            unsafe {
+                crate::runtime::copy_htod_raw_async(self.rank.kv_swa.ptr(), s.as_ptr(), swa_bytes, &self.rank.stream)?;
+            }
+        }
+        for gl in 0..n_glob {
+            let dst = self.rank.kv_glob.ptr() + (gl * glob_layer_stride) as u64;
+            let s = r.bytes(glob_row_bytes)?;
+            unsafe {
+                crate::runtime::copy_htod_raw_async(dst, s.as_ptr(), glob_row_bytes, &self.rank.stream)?;
+            }
+        }
+        let df_len = r.usize()?;
+        let df_bytes = r.bytes(df_len)?;
+        r.finish()?;
+        self.rank.stream.synchronize()?;
+
+        if let Some(ref mut df) = self.dflash {
+            df.import_kv_bytes(&self.rank.stream, df_valid, df_bytes)?;
+        }
+        self.tok_hist = tok_hist;
+        self.mm_hist = mm_hist;
+        self.dflash_valid_len = if self.dflash.is_some() { df_valid } else { 0 };
+        self.last_prefix_hit = 0;
+        Ok((len, self.dflash_valid_len))
+    }
+
     pub fn pos(&self) -> usize {
         self.tok_hist.len()
     }
@@ -3071,8 +3907,18 @@ impl GlimmerQ4kCuda {
     }
 
     fn restore_live_prefix(&mut self, ids: &[u32], digests: &[u64], need_dflash: bool) -> Result<usize> {
+        self.restore_live_prefix_ex(ids, digests, need_dflash, false)
+    }
+
+    fn restore_live_prefix_ex(
+        &mut self,
+        ids: &[u32],
+        digests: &[u64],
+        need_dflash: bool,
+        allow_exact: bool,
+    ) -> Result<usize> {
         let max_valid = if need_dflash { self.dflash_valid_len } else { self.tok_hist.len() };
-        let hit = live_prefix_hit(
+        let hit = live_prefix_hit_ex(
             &self.tok_hist,
             &self.mm_hist,
             ids,
@@ -3080,6 +3926,7 @@ impl GlimmerQ4kCuda {
             self.cfg.n_swa as usize,
             self.rank.swa_ring_len,
             max_valid,
+            allow_exact,
         );
         if hit == 0 {
             self.reset()?;
@@ -3265,8 +4112,127 @@ impl GlimmerQ4kCuda {
         Ok((logits, hit))
     }
 
-    pub fn prime_prefix(&mut self, _prefix: &[u32]) -> Result<usize> {
-        Ok(0)
+    pub fn prime_prefix(&mut self, prefix: &[u32]) -> Result<usize> {
+        if prefix.is_empty() {
+            return Ok(0);
+        }
+        let zeros = vec![0u64; prefix.len()];
+        let hit = self.restore_live_prefix_ex(prefix, &zeros, false, true)?;
+        if hit < prefix.len() {
+            let _ = self.prefill_logits(&prefix[hit..], false)?;
+        }
+        Ok(hit)
+    }
+
+    pub fn eval_logits_batch(
+        &mut self,
+        prefix: &[u32],
+        suffixes: &[&[u32]],
+    ) -> Result<(Vec<Vec<f32>>, usize)> {
+        if suffixes.is_empty() {
+            return Ok((Vec::new(), 0));
+        }
+        ensure!(!suffixes.iter().any(|s| s.is_empty()), "empty suffix in eval_logits_batch");
+        let seq_fallback = |this: &mut Self| -> Result<(Vec<Vec<f32>>, usize)> {
+            let mut out = Vec::with_capacity(suffixes.len());
+            let mut total_cached = 0usize;
+            for suf in suffixes {
+                let mut full = Vec::with_capacity(prefix.len() + suf.len());
+                full.extend_from_slice(prefix);
+                full.extend_from_slice(suf);
+                let (logits, hit) = this.eval_logits(&full)?;
+                total_cached += hit;
+                out.push(logits);
+            }
+            Ok((out, total_cached))
+        };
+        if prefix.is_empty() || suffixes.len() == 1 {
+            return seq_fallback(self);
+        }
+        let pos0 = prefix.len();
+        for suf in suffixes {
+            ensure!(
+                pos0 + suf.len() <= self.rank.ctx_cap,
+                "prompt len {} exceeds ctx {}",
+                pos0 + suf.len(),
+                self.rank.ctx_cap
+            );
+        }
+        let swa_free = self.rank.swa_ring_len.saturating_sub(self.cfg.n_swa as usize);
+        let glob_free = self.rank.ctx_cap.saturating_sub(pos0);
+        let eff_cap = self.rank.chunk.min(swa_free).min(glob_free);
+        if eff_cap < 2 {
+            return seq_fallback(self);
+        }
+
+        // 1. Prime `prefix` once into `[0..pos0)` (reusing exact live prefix when valid).
+        let zeros = vec![0u64; pos0];
+        let prefix_hit = self.restore_live_prefix_ex(prefix, &zeros, false, true)?;
+        if prefix_hit < pos0 {
+            let mut off = prefix_hit;
+            while off < pos0 {
+                let take = (pos0 - off).min(self.rank.chunk);
+                let slice = &prefix[off..off + take];
+                self.rank.prefill_chunk(slice, off, GlimmerHead::Skip, false)?;
+                self.tok_hist.extend_from_slice(slice);
+                self.mm_hist.resize(self.tok_hist.len(), 0);
+                off += take;
+            }
+        }
+        self.tok_hist.truncate(pos0);
+        self.mm_hist.truncate(pos0);
+        self.dflash_valid_len = self.dflash_valid_len.min(pos0);
+
+        let mut results: Vec<Option<Vec<f32>>> = vec![None; suffixes.len()];
+        let mut pending: Vec<usize> = Vec::with_capacity(suffixes.len());
+        let mut oversized: Vec<usize> = Vec::new();
+        for (i, suf) in suffixes.iter().enumerate() {
+            if suf.len() > eff_cap {
+                oversized.push(i);
+            } else {
+                pending.push(i);
+            }
+        }
+        let mut total_cached = prefix_hit + pending.len().saturating_sub(1) * pos0;
+        let vocab = self.cfg.vocab_size as usize;
+
+        let mut cursor = 0usize;
+        while cursor < pending.len() {
+            let mut batch: Vec<usize> = Vec::new();
+            let mut sub_n = 0usize;
+            while cursor < pending.len() && batch.len() < GLIMMER_MAX_SMALL_M {
+                let idx = pending[cursor];
+                let len = suffixes[idx].len();
+                if sub_n + len > eff_cap {
+                    break;
+                }
+                batch.push(idx);
+                sub_n += len;
+                cursor += 1;
+            }
+            let mut packed_toks = Vec::with_capacity(sub_n);
+            let mut segs = Vec::with_capacity(batch.len());
+            for &idx in &batch {
+                let off = packed_toks.len();
+                let suf = suffixes[idx];
+                packed_toks.extend_from_slice(suf);
+                segs.push((off, suf.len()));
+            }
+            let raw = self.rank.prefill_segmented(&packed_toks, pos0, &segs)?;
+            let scaled = self.full_logits_from_local(raw, batch.len());
+            for (s, &idx) in batch.iter().enumerate() {
+                results[idx] = Some(scaled[s * vocab..(s + 1) * vocab].to_vec());
+            }
+        }
+        for idx in oversized {
+            let mut full = Vec::with_capacity(pos0 + suffixes[idx].len());
+            full.extend_from_slice(prefix);
+            full.extend_from_slice(suffixes[idx]);
+            let (logits, hit) = self.eval_logits(&full)?;
+            total_cached += hit;
+            results[idx] = Some(logits);
+        }
+        Ok((results.into_iter().map(|r| r.unwrap()).collect(), total_cached))
     }
 
     pub fn restore_prefix_or_reset(&mut self, prompt: &[u32]) -> Result<usize> {
@@ -3341,17 +4307,29 @@ impl GlimmerQ4kCuda {
         sample: Option<(&CudaSampleCfg, u64)>,
         sink: &mut dyn FnMut(u32) -> bool,
     ) -> Result<CudaSpecStats> {
-        let sampling = sample.filter(|(cfg, _)| cfg.temp > 0.0);
-        if self.dflash.is_some() {
+        let has_pp = sample.is_some_and(|(cfg, _)| cfg.has_presence_penalty());
+        let sampling = sample.filter(|(cfg, _)| !cfg.is_greedy());
+        if !has_pp && self.dflash.is_some() {
             return self.generate_stream_dflash_opt(prompt, max_new, sampling, sink);
         }
         let mut stats = CudaSpecStats::default();
         let t0 = std::time::Instant::now();
+        let mut pp = model::sample::PresencePenalty::new(
+            sampling.map_or(0.0, |(c, _)| c.presence_penalty),
+            self.cfg.vocab_size as usize,
+        );
         let mut next_tok = if let Some((cfg, seed)) = sampling {
-            self.prefill_sampled(prompt, false, cfg, seed, 0)?
+            if has_pp {
+                let mut logits = self.prefill_logits(prompt, false)?;
+                let mut rng = inkling_sample_seed(seed, 0);
+                crate::runner::sample_host_logits_with_presence(&mut logits, cfg, &mut rng, &pp)
+            } else {
+                self.prefill_sampled(prompt, false, cfg, seed, 0)?
+            }
         } else {
             self.prefill(prompt, false)?
         };
+        pp.record(next_tok);
         stats.prefill_secs = t0.elapsed().as_secs_f64();
         if max_new == 0 || !sink(next_tok) {
             return Ok(stats);
@@ -3361,10 +4339,20 @@ impl GlimmerQ4kCuda {
         while emitted < max_new && pos < self.rank.ctx_cap {
             let tv = std::time::Instant::now();
             next_tok = if let Some((cfg, seed)) = sampling {
-                self.step_m1_sampled(next_tok, pos, cfg, seed, emitted)?
+                if has_pp {
+                    self.rank.step_m1(next_tok, pos, GlimmerHead::LastLogits)?;
+                    self.record_text_tok(pos, next_tok);
+                    let raw = self.rank.read_local_logits(1)?;
+                    let mut logits = self.full_logits_from_local(raw, 1);
+                    let mut rng = inkling_sample_seed(seed, emitted);
+                    crate::runner::sample_host_logits_with_presence(&mut logits, cfg, &mut rng, &pp)
+                } else {
+                    self.step_m1_sampled(next_tok, pos, cfg, seed, emitted)?
+                }
             } else {
                 self.step_m1(next_tok, pos)?
             };
+            pp.record(next_tok);
             stats.verify_secs += tv.elapsed().as_secs_f64();
             stats.rounds += 1;
             pos += 1;
@@ -3595,8 +4583,13 @@ impl GlimmerQ4kCuda {
         let (flat_ids, mm_digests, img_spans) = flatten_mm_segments(segs, h)?;
         let n_tok = flat_ids.len();
         ensure!(n_tok <= self.rank.ctx_cap, "multimodal prompt ({n_tok}) exceeds ctx {}", self.rank.ctx_cap);
-        let sampling = sample.filter(|(c, _)| c.temp > 0.0);
-        let use_df = self.dflash.is_some() && !crate::runner::env_flag("LUNATIC_NO_DFLASH");
+        let has_pp = sample.is_some_and(|(c, _)| c.has_presence_penalty());
+        let sampling = sample.filter(|(c, _)| !c.is_greedy());
+        let use_df = !has_pp && self.dflash.is_some() && !crate::runner::env_flag("LUNATIC_NO_DFLASH");
+        let mut pp = model::sample::PresencePenalty::new(
+            sampling.map_or(0.0, |(c, _)| c.presence_penalty),
+            self.cfg.vocab_size as usize,
+        );
         let hit = self.restore_live_prefix(&flat_ids, &mm_digests, use_df)?;
         let t0 = std::time::Instant::now();
         let mut off = hit;
@@ -3638,13 +4631,21 @@ impl GlimmerQ4kCuda {
             self.mm_hist.extend_from_slice(&mm_digests[off..off + take]);
             if is_last {
                 first_tok = if let Some((cfg, seed)) = sampling {
-                    self.rank.sample_logits_rows_gpu(1, cfg, seed, 0, None)?[0]
+                    if has_pp {
+                        let raw = self.rank.read_local_logits(1)?;
+                        let mut logits = self.full_logits_from_local(raw, 1);
+                        let mut rng = inkling_sample_seed(seed, 0);
+                        crate::runner::sample_host_logits_with_presence(&mut logits, cfg, &mut rng, &pp)
+                    } else {
+                        self.rank.sample_logits_rows_gpu(1, cfg, seed, 0, None)?[0]
+                    }
                 } else {
                     self.rank.read_argmax(1)?[0]
                 };
             }
             off += take;
         }
+        pp.record(first_tok);
         let prefill_secs = t0.elapsed().as_secs_f64();
         let mut out = Vec::with_capacity(max_new.min(256));
         let mut wrapped = |t: u32| -> bool {
@@ -3662,10 +4663,20 @@ impl GlimmerQ4kCuda {
                 while emitted < max_new && pos < self.rank.ctx_cap {
                     let tv = std::time::Instant::now();
                     next = if let Some((cfg, seed)) = sampling {
-                        self.step_m1_sampled(next, pos, cfg, seed, emitted)?
+                        if has_pp {
+                            self.rank.step_m1(next, pos, GlimmerHead::LastLogits)?;
+                            self.record_text_tok(pos, next);
+                            let raw = self.rank.read_local_logits(1)?;
+                            let mut logits = self.full_logits_from_local(raw, 1);
+                            let mut rng = inkling_sample_seed(seed, emitted);
+                            crate::runner::sample_host_logits_with_presence(&mut logits, cfg, &mut rng, &pp)
+                        } else {
+                            self.step_m1_sampled(next, pos, cfg, seed, emitted)?
+                        }
                     } else {
                         self.step_m1(next, pos)?
                     };
+                    pp.record(next);
                     stats.verify_secs += tv.elapsed().as_secs_f64();
                     stats.rounds += 1;
                     pos += 1;
@@ -3697,7 +4708,7 @@ fn fnv1a_f32_digest(embds: &[f32]) -> u64 {
     if h == 0 { 1 } else { h }
 }
 
-fn live_prefix_hit(
+fn live_prefix_hit_ex(
     tok_hist: &[u32],
     mm_hist: &[u64],
     new_ids: &[u32],
@@ -3705,11 +4716,12 @@ fn live_prefix_hit(
     n_swa: usize,
     swa_ring_len: usize,
     max_valid_len: usize,
+    allow_exact: bool,
 ) -> usize {
     let lim = tok_hist
         .len()
         .min(mm_hist.len())
-        .min(new_ids.len().saturating_sub(1))
+        .min(if allow_exact { new_ids.len() } else { new_ids.len().saturating_sub(1) })
         .min(max_valid_len);
     let mut l = 0usize;
     while l < lim && tok_hist[l] == new_ids[l] && mm_hist[l] == new_digests[l] {
@@ -3819,6 +4831,11 @@ enum TpCmd {
         capture_taps: bool,
         mm_overrides: Arc<[(usize, Vec<f32>)]>,
     },
+    PrefillSegmented {
+        toks: Vec<u32>,
+        pos0: usize,
+        segs: Vec<(usize, usize)>,
+    },
     Verify { toks: Vec<u32>, pos: usize, parents: Option<[u32; 16]> },
     VerifyLogits { toks: Vec<u32>, pos: usize, parents: Option<[u32; 16]> },
     Compact { pos: usize, path: [usize; GLIMMER_MAX_SMALL_M], keep: usize },
@@ -3836,17 +4853,238 @@ enum TpAck {
     Err(String),
 }
 
-struct TpWorker {
-    cmd_tx: std::sync::mpsc::SyncSender<TpCmd>,
-    ack_rx: std::sync::mpsc::Receiver<TpAck>,
-    handle: Option<std::thread::JoinHandle<()>>,
+#[derive(serde::Serialize, serde::Deserialize)]
+struct GlQ4kClusterOpts {
+    small_slot: usize,
+    bulk_slot: usize,
+    syncs_per_step: i32,
+    dma_min_bytes: usize,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum GlQ4kHeadWire {
+    Skip,
+    LastArgmax,
+    LastLogits,
+    AllArgmax,
+    AllLogits,
+}
+
+impl From<GlimmerHead> for GlQ4kHeadWire {
+    fn from(h: GlimmerHead) -> Self {
+        match h {
+            GlimmerHead::Skip => Self::Skip,
+            GlimmerHead::LastArgmax => Self::LastArgmax,
+            GlimmerHead::LastLogits => Self::LastLogits,
+            GlimmerHead::AllArgmax => Self::AllArgmax,
+            GlimmerHead::AllLogits => Self::AllLogits,
+        }
+    }
+}
+
+impl From<GlQ4kHeadWire> for GlimmerHead {
+    fn from(h: GlQ4kHeadWire) -> Self {
+        match h {
+            GlQ4kHeadWire::Skip => Self::Skip,
+            GlQ4kHeadWire::LastArgmax => Self::LastArgmax,
+            GlQ4kHeadWire::LastLogits => Self::LastLogits,
+            GlQ4kHeadWire::AllArgmax => Self::AllArgmax,
+            GlQ4kHeadWire::AllLogits => Self::AllLogits,
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum GlQ4kRpcReq {
+    Reset,
+    VramUsed,
+    PrefillChunk { toks: Vec<u32>, pos: usize, head: GlQ4kHeadWire, capture_taps: bool },
+    PrefillChunkMm {
+        toks: Vec<u32>,
+        pos: usize,
+        head: GlQ4kHeadWire,
+        capture_taps: bool,
+        mm_meta: Vec<(usize, usize)>,
+    },
+    PrefillSegmented { toks: Vec<u32>, pos0: usize, segs: Vec<(usize, usize)> },
+    Verify { toks: Vec<u32>, pos: usize, parents: Option<[u32; 16]> },
+    VerifyLogits { toks: Vec<u32>, pos: usize, parents: Option<[u32; 16]> },
+    Compact { pos: usize, path: [usize; GLIMMER_MAX_SMALL_M], keep: usize },
+    StepM1 { tok: u32, pos: usize, head: GlQ4kHeadWire },
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum GlQ4kRpcResp {
+    Ok,
+    Argmax(Vec<u32>),
+    LogitsBlob,
+    VerifyLogitsBlob,
+    Vram(usize),
+}
+
+enum TpWorker {
+    Local {
+        cmd_tx: std::sync::mpsc::SyncSender<TpCmd>,
+        ack_rx: std::sync::mpsc::Receiver<TpAck>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    },
+    Remote {
+        master: std::sync::Mutex<ClusterMaster>,
+        mailbox: Arc<RdmaMailbox>,
+        peer_watch: Option<ClusterPeerWatch>,
+        comm: Arc<GlimmerTpComm>,
+        logits_dst_addr: usize,
+        logits_dst_cap: usize,
+        shut_down: std::sync::atomic::AtomicBool,
+    },
+}
+
+impl TpWorker {
+    fn shutdown_cluster(&mut self) {
+        if let Self::Remote {
+            master,
+            mailbox,
+            peer_watch,
+            comm,
+            shut_down,
+            ..
+        } = self
+        {
+            if shut_down.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                return;
+            }
+            if let Some(mut w) = peer_watch.take() {
+                w.stop_and_join();
+            }
+            if let Ok(mut m) = master.lock() {
+                m.shutdown_sync(DEFAULT_SHUTDOWN_TIMEOUT);
+            }
+            mailbox.abort();
+            comm.abort_rdma();
+        }
+    }
+
+    fn send(&self, cmd: TpCmd) -> Result<()> {
+        match self {
+            Self::Local { cmd_tx, .. } => {
+                cmd_tx.send(cmd).context("send Glimmer TP command")
+            }
+            Self::Remote { master, comm, .. } => {
+                comm.wake_rdma();
+                let (req, blob): (GlQ4kRpcReq, Vec<u8>) = match cmd {
+                    TpCmd::Reset => (GlQ4kRpcReq::Reset, Vec::new()),
+                    TpCmd::VramUsed => (GlQ4kRpcReq::VramUsed, Vec::new()),
+                    TpCmd::PrefillChunk { toks, pos, head, capture_taps } => (
+                        GlQ4kRpcReq::PrefillChunk { toks, pos, head: head.into(), capture_taps },
+                        Vec::new(),
+                    ),
+                    TpCmd::PrefillChunkMm { toks, pos, head, capture_taps, mm_overrides } => {
+                        let mut mm_meta = Vec::with_capacity(mm_overrides.len());
+                        let total_f32: usize = mm_overrides.iter().map(|(_, v)| v.len()).sum();
+                        let mut blob = Vec::with_capacity(total_f32 * 4);
+                        for (off, vals) in mm_overrides.iter() {
+                            mm_meta.push((*off, vals.len()));
+                            blob.extend_from_slice(bytemuck::cast_slice(vals));
+                        }
+                        (
+                            GlQ4kRpcReq::PrefillChunkMm {
+                                toks,
+                                pos,
+                                head: head.into(),
+                                capture_taps,
+                                mm_meta,
+                            },
+                            blob,
+                        )
+                    }
+                    TpCmd::PrefillSegmented { toks, pos0, segs } => (
+                        GlQ4kRpcReq::PrefillSegmented { toks, pos0, segs },
+                        Vec::new(),
+                    ),
+                    TpCmd::Verify { toks, pos, parents } => (
+                        GlQ4kRpcReq::Verify { toks, pos, parents },
+                        Vec::new(),
+                    ),
+                    TpCmd::VerifyLogits { toks, pos, parents } => (
+                        GlQ4kRpcReq::VerifyLogits { toks, pos, parents },
+                        Vec::new(),
+                    ),
+                    TpCmd::Compact { pos, path, keep } => (
+                        GlQ4kRpcReq::Compact { pos, path, keep },
+                        Vec::new(),
+                    ),
+                    TpCmd::StepM1 { tok, pos, head } => (
+                        GlQ4kRpcReq::StepM1 { tok, pos, head: head.into() },
+                        Vec::new(),
+                    ),
+                    TpCmd::Shutdown => bail!("use shutdown_cluster() for remote Glimmer worker"),
+                };
+                let payload_json = serde_json::to_string(&req)?;
+                let mut m = master.lock().map_err(|_| anyhow::anyhow!("Glimmer cluster master mutex poisoned"))?;
+                m.conn_mut()
+                    .send_frame(&ClusterCmd::Rpc { op: "glq4k".into(), payload_json }, &blob)
+            }
+        }
+    }
+
+    fn recv(&self) -> Result<TpAck> {
+        match self {
+            Self::Local { ack_rx, .. } => ack_rx.recv().context("recv Glimmer TP ack"),
+            Self::Remote { master, logits_dst_addr, logits_dst_cap, .. } => {
+                let mut m = master.lock().map_err(|_| anyhow::anyhow!("Glimmer cluster master mutex poisoned"))?;
+                let (ack, blob): (ClusterAck, Vec<u8>) = m.conn_mut().recv_frame()?;
+                match ack {
+                    ClusterAck::Ok { payload_json } => {
+                        let resp: GlQ4kRpcResp = serde_json::from_str(&payload_json)?;
+                        match resp {
+                            GlQ4kRpcResp::Ok => Ok(TpAck::Ok),
+                            GlQ4kRpcResp::Argmax(v) => Ok(TpAck::Argmax(v)),
+                            GlQ4kRpcResp::Vram(v) => Ok(TpAck::Vram(v)),
+                            GlQ4kRpcResp::LogitsBlob => {
+                                ensure!(blob.len() % 4 == 0, "Glimmer cluster logits blob misaligned ({})", blob.len());
+                                let n = blob.len() / 4;
+                                let mut out = vec![0.0f32; n];
+                                bytemuck::cast_slice_mut::<f32, u8>(&mut out).copy_from_slice(&blob);
+                                Ok(TpAck::Logits(out))
+                            }
+                            GlQ4kRpcResp::VerifyLogitsBlob => {
+                                ensure!(
+                                    blob.len() <= *logits_dst_cap,
+                                    "Glimmer cluster VerifyLogitsBlob overflow ({} > {} B)",
+                                    blob.len(),
+                                    *logits_dst_cap
+                                );
+                                if !blob.is_empty() {
+                                    unsafe {
+                                        std::ptr::copy_nonoverlapping(
+                                            blob.as_ptr(),
+                                            *logits_dst_addr as *mut u8,
+                                            blob.len(),
+                                        );
+                                    }
+                                }
+                                Ok(TpAck::Ok)
+                            }
+                        }
+                    }
+                    ClusterAck::Err { message } => Ok(TpAck::Err(message)),
+                    other => bail!("unexpected Glimmer cluster ack: {other:?}"),
+                }
+            }
+        }
+    }
 }
 
 impl Drop for TpWorker {
     fn drop(&mut self) {
-        let _ = self.cmd_tx.send(TpCmd::Shutdown);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        match self {
+            Self::Local { cmd_tx, handle, .. } => {
+                let _ = cmd_tx.send(TpCmd::Shutdown);
+                if let Some(h) = handle.take() {
+                    let _ = h.join();
+                }
+            }
+            Self::Remote { .. } => self.shutdown_cluster(),
         }
     }
 }
@@ -3861,7 +5099,7 @@ pub struct TpNGlimmer {
     pub mm_hist: Vec<u64>,
     dflash_valid_len: usize,
     pub last_prefix_hit: usize,
-    workers: Vec<TpWorker>, // dropped before `full_logits_host` so worker threads join first
+    workers: Vec<TpWorker>, // dropped before `full_logits_host` and `_comm`
     dev_names: Vec<String>,
     anchor_emb: DeviceBuffer,
     anchor_host: Vec<f32>,
@@ -3869,7 +5107,7 @@ pub struct TpNGlimmer {
     vocab_offsets: Vec<usize>,
     full_logits_dev: DeviceBuffer,
     full_logits_host: HostMappedBuffer,
-    _comm: GlimmerTpComm,
+    _comm: Arc<GlimmerTpComm>,
 }
 
 impl TpNGlimmer {
@@ -3893,7 +5131,7 @@ impl TpNGlimmer {
         }
         let small_slot = GLIMMER_MAX_SMALL_M * h;
         let bulk_slot = chunk.max(GLIMMER_MAX_SMALL_M) * h;
-        let comm = GlimmerTpComm::open(&ctxs, small_slot, bulk_slot, syncs_per_step)?;
+        let comm = Arc::new(GlimmerTpComm::open(&ctxs, small_slot, bulk_slot, syncs_per_step)?);
         let eps: Vec<GlimmerTpEndpoints> = comm.endpoints.clone();
         let sc_path_owned = sc_path.to_path_buf();
 
@@ -3989,6 +5227,12 @@ impl TpNGlimmer {
                                     Err(e) => TpAck::Err(format!("{e:#}")),
                                 }
                             }
+                            TpCmd::PrefillSegmented { toks, pos0, segs } => {
+                                match r.prefill_segmented(&toks, pos0, &segs) {
+                                    Ok(v) => TpAck::Logits(v),
+                                    Err(e) => TpAck::Err(format!("{e:#}")),
+                                }
+                            }
                             TpCmd::Compact { pos, path, keep } => {
                                 match r.compact_path(pos, &path[..keep]) {
                                     Ok(()) => TpAck::Ok,
@@ -4033,7 +5277,7 @@ impl TpNGlimmer {
                         }
                     }
                 })?;
-            workers.push(TpWorker { cmd_tx, ack_rx, handle: Some(handle) });
+            workers.push(TpWorker::Local { cmd_tx, ack_rx, handle: Some(handle) });
         }
 
         let anchor_emb = DeviceBuffer::alloc(&rank0.ctx, align_bytes(h * 2))?;
@@ -4064,12 +5308,186 @@ impl TpNGlimmer {
         Ok(me)
     }
 
+    /// Open a 2-node RoCEv2 RDMA `TP=2` `TpNGlimmer` (`Q4_K`/`Q8_0`, preserving multimodal vision forwarding).
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_cluster(
+        device: Device,
+        g: Arc<Gguf>,
+        sc_path: &std::path::Path,
+        ctx_len: usize,
+        chunk: usize,
+        draft_path: Option<&std::path::Path>,
+        peer: &PeerSpec,
+    ) -> Result<Self> {
+        let cfg = GlimmerCudaConfig::from_gguf(&g)?;
+        let h = cfg.n_embd as usize;
+        let syncs_per_step = 2 * cfg.n_layer as i32 * MAX_DMA_WAVES as i32 + 1;
+        let small_slot = GLIMMER_MAX_SMALL_M * h;
+        let bulk_slot = chunk.max(GLIMMER_MAX_SMALL_M) * h;
+        let dma_min_bytes: usize = std::env::var("LUNATIC_GLIMMER_DMA_MIN")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(96 * 1024);
+
+        let model_abs = resolve_cluster_path(&g.path)?.to_string_lossy().into_owned();
+        let opts = GlQ4kClusterOpts {
+            small_slot,
+            bulk_slot,
+            syncs_per_step,
+            dma_min_bytes,
+        };
+        let hs = ClusterHandshake::new(
+            ClusterEngineKind::GlimmerQ4k,
+            model_abs,
+            None,
+            None,
+            ctx_len,
+            chunk,
+            0,
+            serde_json::to_string(&opts)?,
+        );
+        let mut master = ClusterMaster::connect_or_spawn(peer, &hs)?;
+        let peer_ip = peer
+            .peer_ip_hint()
+            .and_then(|s| s.parse::<std::net::Ipv4Addr>().ok());
+
+        let ctx = Context::primary(&device)?;
+        let (mut comm, mailbox) = GlimmerTpComm::open_rdma_with_peer_ip(
+            &ctx,
+            0,
+            small_slot,
+            bulk_slot,
+            syncs_per_step,
+            peer_ip,
+            |local_hs| master.exchange_rdma(local_hs),
+        )?;
+        for ep in &mut comm.endpoints {
+            ep.dma_min_bytes = dma_min_bytes;
+        }
+        let comm = Arc::new(comm);
+        let ep0 = comm.endpoints[0].clone();
+
+        let free_before = ctx.mem_info().map(|(f, _)| f).unwrap_or(0);
+        let sc = Sidecar::open(sc_path)
+            .with_context(|| format!("open sidecar {}", sc_path.display()))?;
+        let shard0 = cfg.shard(0, 2)?;
+        let shard1 = cfg.shard(1, 2)?;
+        let rank0 = GlimmerRank::open(
+            device,
+            g,
+            &sc,
+            cfg.clone(),
+            shard0,
+            ctx_len,
+            chunk,
+            Some(ep0),
+            free_before,
+        )?;
+
+        let (init_ack, _): (ClusterAck, Vec<u8>) = master.conn_mut().recv_frame()?;
+        let r1_dev_name = match init_ack {
+            ClusterAck::Ok { payload_json } => {
+                let v: serde_json::Value = serde_json::from_str(&payload_json)?;
+                v.get("dev_name")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("remote-gpu")
+                    .to_string()
+            }
+            ClusterAck::Err { message } => bail!("GlimmerQ4k cluster rank 1 init failed: {message}"),
+            other => bail!("unexpected GlimmerQ4k cluster init ack: {other:?}"),
+        };
+
+        let watch_stream = master.conn_mut().try_clone_stream()?;
+        let peer_watch = ClusterPeerWatch::start_glimmer(
+            watch_stream,
+            Arc::clone(&comm),
+            Arc::clone(&mailbox),
+            "glimmer-q4k-r0",
+        )?;
+
+        let dev_names = vec![rank0.device_name(), r1_dev_name];
+        let local_vocabs = vec![rank0.shard.local_vocab, shard1.local_vocab];
+        let vocab_offsets = vec![0, rank0.shard.local_vocab];
+        rank0.ctx.bind()?;
+        let full_logits_bytes = GLIMMER_MAX_SMALL_M * cfg.vocab_size as usize * 4;
+        let full_logits_dev = DeviceBuffer::alloc(&rank0.ctx, full_logits_bytes)?;
+        let full_logits_host = HostMappedBuffer::alloc_zeroed(&rank0.ctx, full_logits_bytes)?;
+        let logits_dst_addr =
+            full_logits_host.host_ptr() as usize + GLIMMER_MAX_SMALL_M * vocab_offsets[1] * 4;
+        let logits_dst_cap = GLIMMER_MAX_SMALL_M * shard1.local_vocab * 4;
+
+        let worker = TpWorker::Remote {
+            master: std::sync::Mutex::new(master),
+            mailbox,
+            peer_watch: Some(peer_watch),
+            comm: Arc::clone(&comm),
+            logits_dst_addr,
+            logits_dst_cap,
+            shut_down: std::sync::atomic::AtomicBool::new(false),
+        };
+
+        let anchor_emb = DeviceBuffer::alloc(&rank0.ctx, align_bytes(h * 2))?;
+        let anchor_host = vec![0.0f32; h];
+        let mut me = Self {
+            rank0,
+            cfg,
+            tp: 2,
+            dflash: None,
+            dflash_lm_head: None,
+            tok_hist: Vec::new(),
+            mm_hist: Vec::new(),
+            dflash_valid_len: 0,
+            last_prefix_hit: 0,
+            workers: vec![worker],
+            dev_names,
+            anchor_emb,
+            anchor_host,
+            local_vocabs,
+            vocab_offsets,
+            full_logits_dev,
+            full_logits_host,
+            _comm: comm,
+        };
+        if let Some(dp) = draft_path {
+            me.attach_dflash(dp)?;
+        }
+        Ok(me)
+    }
+
+    pub fn is_cluster(&self) -> bool {
+        self._comm.is_rdma
+    }
+
+    pub fn shutdown_cluster(&mut self) {
+        for w in &mut self.workers {
+            w.shutdown_cluster();
+        }
+    }
+
+    fn rdma_lost_err(&self) -> anyhow::Error {
+        let detail = self
+            ._comm
+            .rdma_last_error()
+            .unwrap_or_else(|| "GlimmerQ4k RDMA proxy aborted".to_string());
+        anyhow::Error::new(ClusterPeerLost(detail))
+    }
+
+    fn finish_workers<T>(&self, r0: Result<T>) -> Result<(T, Vec<TpAck>)> {
+        let acks = self.wait_workers();
+        if self._comm.is_rdma_aborted() {
+            return Err(self.rdma_lost_err());
+        }
+        let val = r0?;
+        let acks = acks?;
+        Ok((val, acks))
+    }
+
     pub fn device_summary(&self) -> String {
-        format!(
-            "TP={} ({})",
-            self.tp,
-            self.dev_names.join(" + ")
-        )
+        if self._comm.is_rdma {
+            format!("TP=2 RDMA ({})", self.dev_names.join(" + "))
+        } else {
+            format!("TP={} ({})", self.tp, self.dev_names.join(" + "))
+        }
     }
 
     /// Canonical weight format of the trunk projections (e.g. `q4_k`, `q8_0`).
@@ -4080,10 +5498,10 @@ impl TpNGlimmer {
     pub fn vram_used_per_rank(&self) -> Result<Vec<usize>> {
         let mut out = vec![self.rank0.vram_used_bytes()];
         for w in &self.workers {
-            w.cmd_tx.send(TpCmd::VramUsed)?;
+            w.send(TpCmd::VramUsed)?;
         }
         for w in &self.workers {
-            match w.ack_rx.recv()? {
+            match w.recv()? {
                 TpAck::Vram(v) => out.push(v),
                 TpAck::Err(e) => bail!("Glimmer TP rank error: {e}"),
                 _ => bail!("unexpected Glimmer TP ack (expected vram)"),
@@ -4094,7 +5512,7 @@ impl TpNGlimmer {
 
     fn send_workers(&self, mut mk: impl FnMut() -> TpCmd) -> Result<()> {
         for w in &self.workers {
-            w.cmd_tx.send(mk()).context("send Glimmer TP command")?;
+            w.send(mk())?;
         }
         Ok(())
     }
@@ -4102,7 +5520,7 @@ impl TpNGlimmer {
     fn wait_workers(&self) -> Result<Vec<TpAck>> {
         let mut acks = Vec::with_capacity(self.workers.len());
         for w in &self.workers {
-            let ack = w.ack_rx.recv().context("recv Glimmer TP ack")?;
+            let ack = w.recv()?;
             if let TpAck::Err(e) = &ack {
                 bail!("Glimmer TP rank error: {e}");
             }
@@ -4210,8 +5628,18 @@ impl TpNGlimmer {
     }
 
     fn restore_live_prefix(&mut self, ids: &[u32], digests: &[u64], need_dflash: bool) -> Result<usize> {
+        self.restore_live_prefix_ex(ids, digests, need_dflash, false)
+    }
+
+    fn restore_live_prefix_ex(
+        &mut self,
+        ids: &[u32],
+        digests: &[u64],
+        need_dflash: bool,
+        allow_exact: bool,
+    ) -> Result<usize> {
         let max_valid = if need_dflash { self.dflash_valid_len } else { self.tok_hist.len() };
-        let hit = live_prefix_hit(
+        let hit = live_prefix_hit_ex(
             &self.tok_hist,
             &self.mm_hist,
             ids,
@@ -4219,6 +5647,7 @@ impl TpNGlimmer {
             self.cfg.n_swa as usize,
             self.rank0.swa_ring_len,
             max_valid,
+            allow_exact,
         );
         if hit == 0 {
             self.reset()?;
@@ -4314,12 +5743,15 @@ impl TpNGlimmer {
                 head,
                 capture_taps: false,
             })?;
-            self.rank0
-                .prefill_chunk(slice, pos, head, capture_taps && self.dflash.is_some())?;
-            if capture_taps && self.dflash.is_some() {
-                self.dflash_commit_prefill(pos, slice)?;
-            }
-            let _acks = self.wait_workers()?;
+            let r0 = (|| -> Result<()> {
+                self.rank0
+                    .prefill_chunk(slice, pos, head, capture_taps && self.dflash.is_some())?;
+                if capture_taps && self.dflash.is_some() {
+                    self.dflash_commit_prefill(pos, slice)?;
+                }
+                Ok(())
+            })();
+            let (_, _acks) = self.finish_workers(r0)?;
             self.tok_hist.extend_from_slice(slice);
             self.mm_hist.resize(self.tok_hist.len(), 0);
             pos += take;
@@ -4349,12 +5781,15 @@ impl TpNGlimmer {
                 head,
                 capture_taps: false,
             })?;
-            self.rank0
-                .prefill_chunk(slice, pos, head, capture_taps && self.dflash.is_some())?;
-            if capture_taps && self.dflash.is_some() {
-                self.dflash_commit_prefill(pos, slice)?;
-            }
-            let acks = self.wait_workers()?;
+            let r0 = (|| -> Result<()> {
+                self.rank0
+                    .prefill_chunk(slice, pos, head, capture_taps && self.dflash.is_some())?;
+                if capture_taps && self.dflash.is_some() {
+                    self.dflash_commit_prefill(pos, slice)?;
+                }
+                Ok(())
+            })();
+            let (_, acks) = self.finish_workers(r0)?;
             self.tok_hist.extend_from_slice(slice);
             self.mm_hist.resize(self.tok_hist.len(), 0);
             pos += take;
@@ -4369,8 +5804,8 @@ impl TpNGlimmer {
 
     pub fn step_m1(&mut self, tok: u32, pos: usize) -> Result<u32> {
         self.send_workers(|| TpCmd::StepM1 { tok, pos, head: GlimmerHead::LastArgmax })?;
-        self.rank0.step_m1(tok, pos, GlimmerHead::LastArgmax)?;
-        let _acks = self.wait_workers()?;
+        let r0 = self.rank0.step_m1(tok, pos, GlimmerHead::LastArgmax);
+        let (_, _acks) = self.finish_workers(r0)?;
         let arg = self.rank0.read_argmax(1)?;
         self.record_text_tok(pos, tok);
         Ok(arg[0])
@@ -4378,8 +5813,8 @@ impl TpNGlimmer {
 
     pub fn step_logits(&mut self, tok: u32, pos: usize) -> Result<(u32, Vec<f32>)> {
         self.send_workers(|| TpCmd::StepM1 { tok, pos, head: GlimmerHead::LastLogits })?;
-        self.rank0.step_m1(tok, pos, GlimmerHead::LastLogits)?;
-        let acks = self.wait_workers()?;
+        let r0 = self.rank0.step_m1(tok, pos, GlimmerHead::LastLogits);
+        let (_, acks) = self.finish_workers(r0)?;
         let local = self.rank0.read_local_logits(1)?;
         let logits = self.combine_logits(local, &acks, 1);
         let arg = logits
@@ -4398,8 +5833,8 @@ impl TpNGlimmer {
 
     fn verify_rows(&mut self, toks: &[u32], pos: usize, capture_taps: bool, parents: Option<&[u32; 16]>) -> Result<Vec<u32>> {
         self.send_workers(|| TpCmd::Verify { toks: toks.to_vec(), pos, parents: parents.copied() })?;
-        let preds = self.rank0.verify_rows(toks, pos, capture_taps && self.dflash.is_some(), parents)?;
-        self.wait_workers()?;
+        let r0 = self.rank0.verify_rows(toks, pos, capture_taps && self.dflash.is_some(), parents);
+        let (preds, _) = self.finish_workers(r0)?;
         Ok(preds)
     }
 
@@ -4423,23 +5858,26 @@ impl TpNGlimmer {
             pos,
             parents: parents.copied(),
         })?;
-        self.rank0.verify_rows_head(
-            batch,
-            pos,
-            capture_taps && self.dflash.is_some(),
-            parents,
-            GlimmerHead::AllLogits,
-        )?;
-        self.rank0.scale_softcap_local_logits(m)?;
-        // Copy rank 0's own `[m, local_vocab_0]` shard into `full_logits_dev` inside GDDR6X while workers DMA.
-        let lv0 = self.local_vocabs[0];
-        let lv0_bytes = lv0 * 4;
-        for row in 0..m {
-            let src = self.rank0.scratch.logits.ptr() + (row * lv0_bytes) as u64;
-            let dst = self.full_logits_dev.ptr() + (row * vocab * 4) as u64;
-            crate::runtime::copy_dtod_async(dst, src, lv0_bytes, &self.rank0.stream)?;
-        }
-        self.wait_workers()?;
+        let r0 = (|| -> Result<()> {
+            self.rank0.verify_rows_head(
+                batch,
+                pos,
+                capture_taps && self.dflash.is_some(),
+                parents,
+                GlimmerHead::AllLogits,
+            )?;
+            self.rank0.scale_softcap_local_logits(m)?;
+            // Copy rank 0's own `[m, local_vocab_0]` shard into `full_logits_dev` inside GDDR6X while workers DMA.
+            let lv0 = self.local_vocabs[0];
+            let lv0_bytes = lv0 * 4;
+            for row in 0..m {
+                let src = self.rank0.scratch.logits.ptr() + (row * lv0_bytes) as u64;
+                let dst = self.full_logits_dev.ptr() + (row * vocab * 4) as u64;
+                crate::runtime::copy_dtod_async(dst, src, lv0_bytes, &self.rank0.stream)?;
+            }
+            Ok(())
+        })();
+        self.finish_workers(r0)?;
         // DMA each worker's already-scaled/softcapped shard from pinned host memory into `full_logits_dev`.
         let host_base = self.full_logits_host.host_ptr() as usize;
         for i in 1..self.tp {
@@ -4473,8 +5911,8 @@ impl TpNGlimmer {
         // next verify. Only rank zero owns taps; no KV crosses PCIe.
         if path[keep - 1] == keep - 1 { return Ok(()); }
         self.send_workers(|| TpCmd::Compact { pos, path, keep })?;
-        self.rank0.compact_path(pos, &path[..keep])?;
-        self.wait_workers()?;
+        let r0 = self.rank0.compact_path(pos, &path[..keep]);
+        self.finish_workers(r0)?;
         Ok(())
     }
 
@@ -4485,8 +5923,165 @@ impl TpNGlimmer {
         Ok((logits, hit))
     }
 
-    pub fn prime_prefix(&mut self, _prefix: &[u32]) -> Result<usize> {
-        Ok(0)
+    pub fn prime_prefix(&mut self, prefix: &[u32]) -> Result<usize> {
+        if prefix.is_empty() {
+            return Ok(0);
+        }
+        let zeros = vec![0u64; prefix.len()];
+        let hit = self.restore_live_prefix_ex(prefix, &zeros, false, true)?;
+        if hit < prefix.len() {
+            let _ = self.prefill_logits(&prefix[hit..], false)?;
+        }
+        Ok(hit)
+    }
+
+    pub fn eval_logits_batch(
+        &mut self,
+        prefix: &[u32],
+        suffixes: &[&[u32]],
+    ) -> Result<(Vec<Vec<f32>>, usize)> {
+        if suffixes.is_empty() {
+            return Ok((Vec::new(), 0));
+        }
+        ensure!(!suffixes.iter().any(|s| s.is_empty()), "empty suffix in eval_logits_batch");
+        let seq_fallback = |this: &mut Self| -> Result<(Vec<Vec<f32>>, usize)> {
+            let mut out = Vec::with_capacity(suffixes.len());
+            let mut total_cached = 0usize;
+            for suf in suffixes {
+                let mut full = Vec::with_capacity(prefix.len() + suf.len());
+                full.extend_from_slice(prefix);
+                full.extend_from_slice(suf);
+                let (logits, hit) = this.eval_logits(&full)?;
+                total_cached += hit;
+                out.push(logits);
+            }
+            Ok((out, total_cached))
+        };
+        if prefix.is_empty() || suffixes.len() == 1 {
+            return seq_fallback(self);
+        }
+        let pos0 = prefix.len();
+        for suf in suffixes {
+            ensure!(
+                pos0 + suf.len() <= self.rank0.ctx_cap,
+                "prompt len {} exceeds ctx {}",
+                pos0 + suf.len(),
+                self.rank0.ctx_cap
+            );
+        }
+        let swa_free = self.rank0.swa_ring_len.saturating_sub(self.cfg.n_swa as usize);
+        let glob_free = self.rank0.ctx_cap.saturating_sub(pos0);
+        let eff_cap = self.rank0.chunk.min(swa_free).min(glob_free);
+        if eff_cap < 2 {
+            return seq_fallback(self);
+        }
+
+        // 1. Prime `prefix` once across all ranks into `[0..pos0)`.
+        let zeros = vec![0u64; pos0];
+        let prefix_hit = self.restore_live_prefix_ex(prefix, &zeros, false, true)?;
+        if prefix_hit < pos0 {
+            let mut off = prefix_hit;
+            while off < pos0 {
+                let take = (pos0 - off).min(self.rank0.chunk);
+                let slice = &prefix[off..off + take];
+                let toks_v = slice.to_vec();
+                self.send_workers(|| TpCmd::PrefillChunk {
+                    toks: toks_v.clone(),
+                    pos: off,
+                    head: GlimmerHead::Skip,
+                    capture_taps: false,
+                })?;
+                let r0 = self.rank0.prefill_chunk(slice, off, GlimmerHead::Skip, false);
+                let _ = self.finish_workers(r0)?;
+                self.tok_hist.extend_from_slice(slice);
+                self.mm_hist.resize(self.tok_hist.len(), 0);
+                off += take;
+            }
+        }
+        self.tok_hist.truncate(pos0);
+        self.mm_hist.truncate(pos0);
+        self.dflash_valid_len = self.dflash_valid_len.min(pos0);
+
+        let mut results: Vec<Option<Vec<f32>>> = vec![None; suffixes.len()];
+        let mut pending: Vec<usize> = Vec::with_capacity(suffixes.len());
+        let mut oversized: Vec<usize> = Vec::new();
+        for (i, suf) in suffixes.iter().enumerate() {
+            if suf.len() > eff_cap {
+                oversized.push(i);
+            } else {
+                pending.push(i);
+            }
+        }
+        let mut total_cached = prefix_hit + pending.len().saturating_sub(1) * pos0;
+        let vocab = self.cfg.vocab_size as usize;
+        let scale = self.cfg.logit_scale;
+        let cap = self.cfg.final_logit_softcapping;
+
+        let mut cursor = 0usize;
+        while cursor < pending.len() {
+            let mut batch: Vec<usize> = Vec::new();
+            let mut sub_n = 0usize;
+            while cursor < pending.len() && batch.len() < GLIMMER_MAX_SMALL_M {
+                let idx = pending[cursor];
+                let len = suffixes[idx].len();
+                if sub_n + len > eff_cap {
+                    break;
+                }
+                batch.push(idx);
+                sub_n += len;
+                cursor += 1;
+            }
+            let mut packed_toks = Vec::with_capacity(sub_n);
+            let mut segs = Vec::with_capacity(batch.len());
+            for &idx in &batch {
+                let off = packed_toks.len();
+                let suf = suffixes[idx];
+                packed_toks.extend_from_slice(suf);
+                segs.push((off, suf.len()));
+            }
+            let toks_v = packed_toks.clone();
+            let segs_v = segs.clone();
+            self.send_workers(|| TpCmd::PrefillSegmented {
+                toks: toks_v.clone(),
+                pos0,
+                segs: segs_v.clone(),
+            })?;
+            let r0 = self.rank0.prefill_segmented(&packed_toks, pos0, &segs);
+            let (l0, acks) = self.finish_workers(r0)?;
+            let mut rank_logits: Vec<Vec<f32>> = Vec::with_capacity(self.tp);
+            rank_logits.push(l0);
+            for a in acks {
+                match a {
+                    TpAck::Logits(v) => rank_logits.push(v),
+                    _ => bail!("unexpected TpAck in eval_logits_batch"),
+                }
+            }
+            for (s, &idx) in batch.iter().enumerate() {
+                let mut full = Vec::with_capacity(vocab);
+                for (r_idx, r_buf) in rank_logits.iter().enumerate() {
+                    let lv = self.local_vocabs[r_idx];
+                    let slice = &r_buf[s * lv..(s + 1) * lv];
+                    for &v in slice {
+                        let mut x = v * scale;
+                        if cap > 0.0 {
+                            x = (x / cap).tanh() * cap;
+                        }
+                        full.push(x);
+                    }
+                }
+                full.truncate(vocab);
+                results[idx] = Some(full);
+            }
+        }
+        for idx in oversized {
+            let mut full = Vec::with_capacity(pos0 + suffixes[idx].len());
+            full.extend_from_slice(prefix);
+            full.extend_from_slice(suffixes[idx]);
+            let (logits, hit) = self.eval_logits(&full)?;
+            total_cached += hit;
+            results[idx] = Some(logits);
+        }
+        Ok((results.into_iter().map(|r| r.unwrap()).collect(), total_cached))
     }
 
     pub fn restore_prefix_or_reset(&mut self, prompt: &[u32]) -> Result<usize> {
@@ -4502,20 +6097,26 @@ impl TpNGlimmer {
         sample: Option<(&CudaSampleCfg, u64)>,
         sink: &mut dyn FnMut(u32) -> bool,
     ) -> Result<CudaSpecStats> {
-        let sampling = sample.filter(|(cfg, _)| cfg.temp > 0.0);
-        if self.dflash.is_some() {
+        let has_pp = sample.is_some_and(|(cfg, _)| cfg.has_presence_penalty());
+        let sampling = sample.filter(|(cfg, _)| !cfg.is_greedy());
+        if !has_pp && self.dflash.is_some() {
             return self.generate_stream_dflash_opt(prompt, max_new, sampling, sink);
         }
         let mut stats = CudaSpecStats::default();
+        let mut pp = model::sample::PresencePenalty::new(
+            sampling.map_or(0.0, |(c, _)| c.presence_penalty),
+            self.cfg.vocab_size as usize,
+        );
         let t0 = std::time::Instant::now();
         let mut next_tok;
         if let Some((cfg, seed)) = sampling {
-            let logits = self.prefill_logits(prompt, false)?;
+            let mut logits = self.prefill_logits(prompt, false)?;
             let mut rng = inkling_sample_seed(seed, 0);
-            next_tok = sample_host_logits(&logits, cfg, &mut rng);
+            next_tok = crate::runner::sample_host_logits_with_presence(&mut logits, cfg, &mut rng, &pp);
         } else {
             next_tok = self.prefill(prompt, false)?;
         }
+        pp.record(next_tok);
         stats.prefill_secs = t0.elapsed().as_secs_f64();
         if max_new == 0 || !sink(next_tok) {
             return Ok(stats);
@@ -4525,12 +6126,13 @@ impl TpNGlimmer {
         while emitted < max_new && pos < self.rank0.ctx_cap {
             let tv = std::time::Instant::now();
             if let Some((cfg, seed)) = sampling {
-                let (_, logits) = self.step_logits(next_tok, pos)?;
+                let (_, mut logits) = self.step_logits(next_tok, pos)?;
                 let mut rng = inkling_sample_seed(seed, emitted);
-                next_tok = sample_host_logits(&logits, cfg, &mut rng);
+                next_tok = crate::runner::sample_host_logits_with_presence(&mut logits, cfg, &mut rng, &pp);
             } else {
                 next_tok = self.step_m1(next_tok, pos)?;
             }
+            pp.record(next_tok);
             stats.verify_secs += tv.elapsed().as_secs_f64();
             stats.rounds += 1;
             pos += 1;
@@ -4723,8 +6325,8 @@ impl TpNGlimmer {
                 capture_taps: false,
                 mm_overrides: Arc::clone(&owned_mm),
             })?;
-            self.rank0.prefill_chunk_mm(slice, off, head, false, &chunk_mm)?;
-            let acks = self.wait_workers()?;
+            let r0 = self.rank0.prefill_chunk_mm(slice, off, head, false, &chunk_mm);
+            let (_, acks) = self.finish_workers(r0)?;
             self.tok_hist.extend_from_slice(slice);
             self.mm_hist.extend_from_slice(&mm_digests[off..off + take]);
             if is_last {
@@ -4747,8 +6349,13 @@ impl TpNGlimmer {
         let (flat_ids, mm_digests, img_spans) = flatten_mm_segments(segs, h)?;
         let n_tok = flat_ids.len();
         ensure!(n_tok <= self.rank0.ctx_cap, "multimodal prompt ({n_tok}) exceeds ctx {}", self.rank0.ctx_cap);
-        let sampling = sample.filter(|(c, _)| c.temp > 0.0);
-        let use_df = self.dflash.is_some() && !crate::runner::env_flag("LUNATIC_NO_DFLASH");
+        let has_pp = sample.is_some_and(|(c, _)| c.has_presence_penalty());
+        let sampling = sample.filter(|(c, _)| !c.is_greedy());
+        let use_df = !has_pp && self.dflash.is_some() && !crate::runner::env_flag("LUNATIC_NO_DFLASH");
+        let mut pp = model::sample::PresencePenalty::new(
+            sampling.map_or(0.0, |(c, _)| c.presence_penalty),
+            self.cfg.vocab_size as usize,
+        );
         let hit = self.restore_live_prefix(&flat_ids, &mm_digests, use_df)?;
         let t0 = std::time::Instant::now();
         let mut off = hit;
@@ -4775,25 +6382,29 @@ impl TpNGlimmer {
                 capture_taps: false,
                 mm_overrides: Arc::clone(&owned_mm),
             })?;
-            self.rank0.prefill_chunk_mm(slice, off, head, use_df, &chunk_mm)?;
-            if use_df {
-                self.dflash_commit_prefill(off, slice)?;
-            }
-            let acks = self.wait_workers()?;
+            let r0 = (|| -> Result<()> {
+                self.rank0.prefill_chunk_mm(slice, off, head, use_df, &chunk_mm)?;
+                if use_df {
+                    self.dflash_commit_prefill(off, slice)?;
+                }
+                Ok(())
+            })();
+            let (_, acks) = self.finish_workers(r0)?;
             self.tok_hist.extend_from_slice(slice);
             self.mm_hist.extend_from_slice(&mm_digests[off..off + take]);
             if is_last {
                 first_tok = if let Some((cfg, seed)) = sampling {
                     let l0 = self.rank0.read_local_logits(1)?;
-                    let logits = self.combine_logits(l0, &acks, 1);
+                    let mut logits = self.combine_logits(l0, &acks, 1);
                     let mut rng = inkling_sample_seed(seed, 0);
-                    sample_host_logits(&logits, cfg, &mut rng)
+                    crate::runner::sample_host_logits_with_presence(&mut logits, cfg, &mut rng, &pp)
                 } else {
                     self.rank0.read_argmax(1)?[0]
                 };
             }
             off += take;
         }
+        pp.record(first_tok);
         let prefill_secs = t0.elapsed().as_secs_f64();
         let mut out = Vec::with_capacity(max_new.min(256));
         let mut wrapped = |t: u32| -> bool {
@@ -4811,12 +6422,13 @@ impl TpNGlimmer {
                 while emitted < max_new && pos < self.rank0.ctx_cap {
                     let tv = std::time::Instant::now();
                     next = if let Some((cfg, seed)) = sampling {
-                        let (_, logits) = self.step_logits(next, pos)?;
+                        let (_, mut logits) = self.step_logits(next, pos)?;
                         let mut rng = inkling_sample_seed(seed, emitted);
-                        sample_host_logits(&logits, cfg, &mut rng)
+                        crate::runner::sample_host_logits_with_presence(&mut logits, cfg, &mut rng, &pp)
                     } else {
                         self.step_m1(next, pos)?
                     };
+                    pp.record(next);
                     stats.verify_secs += tv.elapsed().as_secs_f64();
                     stats.rounds += 1;
                     pos += 1;
@@ -4831,6 +6443,228 @@ impl TpNGlimmer {
         stats.cached_tokens = hit;
         Ok((out, stats))
     }
+}
+
+/// Rank 1 worker event loop for [`ClusterEngineKind::GlimmerQ4k`] (`TpNGlimmer` over RDMA `TP=2`).
+pub(crate) fn run_glimmer_q4k_worker(
+    hs: ClusterHandshake,
+    mut conn: ClusterConn,
+    device: usize,
+) -> Result<()> {
+    let opts: GlQ4kClusterOpts = serde_json::from_str(&hs.opts_json)
+        .context("parse GlimmerQ4k cluster opts")?;
+    let peer_ip = conn
+        .peer_addr()
+        .ok()
+        .and_then(|sa| match sa.ip() {
+            std::net::IpAddr::V4(v4) => Some(v4),
+            std::net::IpAddr::V6(_) => None,
+        });
+
+    let dev = Device::get(device)?;
+    let ctx = Context::primary(&dev)?;
+    let (mut comm, mailbox) = GlimmerTpComm::open_rdma_with_peer_ip(
+        &ctx,
+        1,
+        opts.small_slot,
+        opts.bulk_slot,
+        opts.syncs_per_step,
+        peer_ip,
+        |local_hs| {
+            let (cmd, _): (ClusterCmd, Vec<u8>) = conn.recv_frame()?;
+            match cmd {
+                ClusterCmd::RdmaExchange(peer_hs) => {
+                    conn.send_frame(&ClusterAck::RdmaExchange(local_hs), &[])?;
+                    Ok(peer_hs)
+                }
+                other => bail!("GlimmerQ4k worker expected RdmaExchange, got {other:?}"),
+            }
+        },
+    )?;
+    for ep in &mut comm.endpoints {
+        ep.dma_min_bytes = opts.dma_min_bytes;
+    }
+    let comm = Arc::new(comm);
+    let ep1 = comm.endpoints[1].clone();
+
+    let init_res: Result<GlimmerRank> = (|| {
+        let model_path = std::path::Path::new(&hs.model_path);
+        let g = Arc::new(Gguf::open(model_path)?);
+        let cfg = GlimmerCudaConfig::from_gguf(&g)?;
+        let sc_path = model_path.with_extension("qsc");
+        let sc = match Sidecar::open(&sc_path) {
+            Ok(s) if !s.needs_rebuild(&g) && s.header().align >= 4096 => s,
+            _ => {
+                sidecar::build(&g, &sc_path, 4096)?;
+                Sidecar::open(&sc_path)?
+            }
+        };
+        let free_before = ctx.mem_info().map(|(f, _)| f).unwrap_or(0);
+        let shard1 = cfg.shard(1, 2)?;
+        GlimmerRank::open(dev, g, &sc, cfg, shard1, hs.ctx_len, hs.chunk, Some(ep1), free_before)
+    })();
+
+    let mut rank1 = match init_res {
+        Ok(r) => {
+            let payload = serde_json::json!({
+                "dev_name": r.device_name(),
+                "local_vocab": r.shard.local_vocab,
+            })
+            .to_string();
+            conn.send_frame(&ClusterAck::Ok { payload_json: payload }, &[])?;
+            r
+        }
+        Err(e) => {
+            let _ = conn.send_frame(&ClusterAck::Err { message: format!("{e:#}") }, &[]);
+            return Err(e);
+        }
+    };
+
+    let watch_stream = conn.try_clone_stream()?;
+    let mut peer_watch = ClusterPeerWatch::start_glimmer(
+        watch_stream,
+        Arc::clone(&comm),
+        Arc::clone(&mailbox),
+        "glimmer-q4k-r1",
+    )?;
+
+    let verify_host_bytes = GLIMMER_MAX_SMALL_M * rank1.shard.local_vocab * 4;
+    let verify_host = HostMappedBuffer::alloc_zeroed(&rank1.ctx, verify_host_bytes.max(256))?;
+
+    loop {
+        let (cmd, blob): (ClusterCmd, Vec<u8>) = match conn.recv_frame() {
+            Ok(v) => v,
+            Err(e) => {
+                if crate::cluster::is_cluster_peer_lost(&e) {
+                    break;
+                }
+                return Err(e);
+            }
+        };
+        match cmd {
+            ClusterCmd::Ping => {
+                conn.send_frame(&ClusterAck::Pong, &[])?;
+            }
+            ClusterCmd::Shutdown => {
+                peer_watch.stop_and_join();
+                let _ = conn.send_frame(&ClusterAck::ShutdownAck, &[]);
+                break;
+            }
+            ClusterCmd::Rpc { op, payload_json } if op == "glq4k" => {
+                comm.wake_rdma();
+                let req: GlQ4kRpcReq = serde_json::from_str(&payload_json)?;
+                let res: Result<(GlQ4kRpcResp, Vec<u8>)> = match req {
+                    GlQ4kRpcReq::Reset => Ok((GlQ4kRpcResp::Ok, Vec::new())),
+                    GlQ4kRpcReq::VramUsed => Ok((GlQ4kRpcResp::Vram(rank1.vram_used_bytes()), Vec::new())),
+                    GlQ4kRpcReq::PrefillChunk { toks, pos, head, capture_taps } => {
+                        let head: GlimmerHead = head.into();
+                        rank1.prefill_chunk(&toks, pos, head, capture_taps)?;
+                        match head {
+                            GlimmerHead::LastArgmax => {
+                                Ok((GlQ4kRpcResp::Argmax(rank1.read_argmax(1)?), Vec::new()))
+                            }
+                            GlimmerHead::LastLogits => {
+                                let v = rank1.read_local_logits(1)?;
+                                Ok((GlQ4kRpcResp::LogitsBlob, bytemuck::cast_slice(&v).to_vec()))
+                            }
+                            _ => Ok((GlQ4kRpcResp::Ok, Vec::new())),
+                        }
+                    }
+                    GlQ4kRpcReq::PrefillChunkMm { toks, pos, head, capture_taps, mm_meta } => {
+                        let head: GlimmerHead = head.into();
+                        ensure!(blob.len() % 4 == 0, "PrefillChunkMm blob misaligned ({})", blob.len());
+                        let mut all_f32 = vec![0.0f32; blob.len() / 4];
+                        bytemuck::cast_slice_mut::<f32, u8>(&mut all_f32).copy_from_slice(&blob);
+                        let mut cursor = 0usize;
+                        let mut refs: Vec<(usize, &[f32])> = Vec::with_capacity(mm_meta.len());
+                        for (off, len) in mm_meta {
+                            ensure!(
+                                cursor + len <= all_f32.len(),
+                                "PrefillChunkMm blob truncated ({} + {} > {})",
+                                cursor,
+                                len,
+                                all_f32.len()
+                            );
+                            refs.push((off, &all_f32[cursor..cursor + len]));
+                            cursor += len;
+                        }
+                        rank1.prefill_chunk_mm(&toks, pos, head, capture_taps, &refs)?;
+                        match head {
+                            GlimmerHead::LastArgmax => {
+                                Ok((GlQ4kRpcResp::Argmax(rank1.read_argmax(1)?), Vec::new()))
+                            }
+                            GlimmerHead::LastLogits => {
+                                let v = rank1.read_local_logits(1)?;
+                                Ok((GlQ4kRpcResp::LogitsBlob, bytemuck::cast_slice(&v).to_vec()))
+                            }
+                            _ => Ok((GlQ4kRpcResp::Ok, Vec::new())),
+                        }
+                    }
+                    GlQ4kRpcReq::PrefillSegmented { toks, pos0, segs } => {
+                        let v = rank1.prefill_segmented(&toks, pos0, &segs)?;
+                        Ok((GlQ4kRpcResp::LogitsBlob, bytemuck::cast_slice(&v).to_vec()))
+                    }
+                    GlQ4kRpcReq::Compact { pos, path, keep } => {
+                        rank1.compact_path(pos, &path[..keep])?;
+                        Ok((GlQ4kRpcResp::Ok, Vec::new()))
+                    }
+                    GlQ4kRpcReq::Verify { toks, pos, parents } => {
+                        let _ = rank1.verify_rows(&toks, pos, false, parents.as_ref())?;
+                        Ok((GlQ4kRpcResp::Ok, Vec::new()))
+                    }
+                    GlQ4kRpcReq::VerifyLogits { toks, pos, parents } => {
+                        let bytes = toks.len() * rank1.shard.local_vocab * 4;
+                        rank1.verify_rows_scaled_to_host(
+                            &toks,
+                            pos,
+                            false,
+                            parents.as_ref(),
+                            verify_host.host_ptr() as *mut u8,
+                        )?;
+                        let out = unsafe {
+                            std::slice::from_raw_parts(verify_host.host_ptr() as *const u8, bytes).to_vec()
+                        };
+                        Ok((GlQ4kRpcResp::VerifyLogitsBlob, out))
+                    }
+                    GlQ4kRpcReq::StepM1 { tok, pos, head } => {
+                        let head: GlimmerHead = head.into();
+                        rank1.step_m1(tok, pos, head)?;
+                        match head {
+                            GlimmerHead::LastArgmax => {
+                                Ok((GlQ4kRpcResp::Argmax(rank1.read_argmax(1)?), Vec::new()))
+                            }
+                            GlimmerHead::LastLogits => {
+                                let v = rank1.read_local_logits(1)?;
+                                Ok((GlQ4kRpcResp::LogitsBlob, bytemuck::cast_slice(&v).to_vec()))
+                            }
+                            _ => Ok((GlQ4kRpcResp::Ok, Vec::new())),
+                        }
+                    }
+                };
+                match res {
+                    Ok((resp, resp_blob)) => {
+                        let payload_json = serde_json::to_string(&resp)?;
+                        conn.send_frame(&ClusterAck::Ok { payload_json }, &resp_blob)?;
+                    }
+                    Err(e) => {
+                        let _ = conn.send_frame(&ClusterAck::Err { message: format!("{e:#}") }, &[]);
+                    }
+                }
+            }
+            other => {
+                let _ = conn.send_frame(
+                    &ClusterAck::Err {
+                        message: format!("unexpected GlimmerQ4k worker cmd: {other:?}"),
+                    },
+                    &[],
+                );
+            }
+        }
+    }
+    peer_watch.stop_and_join();
+    mailbox.abort();
+    comm.abort_rdma();
+    Ok(())
 }
 
 

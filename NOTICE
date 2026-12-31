@@ -88,6 +88,45 @@ crates/model/src/qwen4_dflash2_gpu.rs uses `LookupAcceptance` (adapted from
 Splash 1.9.3 `runtime/model/LookupProposals.{hpp,cpp}`, Apache-2.0) to score
 prompt-lookup branches inside the DFlash-2 verification tree.
 
+crates/model/src/glimmer/{q4ku,attn_nax,ane_ffn,dflash}.{rs,metal} and
+crates/vk/{src/ane.rs,objc/ane_rt.{h,mm}} adapt Apple10 Metal Performance
+Primitives (`matmul2d`) cooperative-tensor lane layout (`MatmulLaneQuads`),
+fused-Q FlashAttention tiling, lazy-reference online softmax, `plain`/`general`
+loop-split patterns, tiled uniform `Q4_K` (`q4ku`) INT8 kernel and L2 strip-walk
+patterns, two-tier narrow DFlash-2 draft shortlist, Gumbel-Max coupled tree
+selection, compressed suffix-trie prompt lookup (`LookupIndex`), and Apple Neural
+Engine (ANE) Hadamard-rotated FFN channel-split, MIL program generation, and
+`MTLSharedEvent` handoff patterns from Splash 1.9.3 (Apache-2.0). Source files:
+  runtime/metal/kernels/common/matmul_lanes.h
+  runtime/metal/kernels/common/chunk_attention_tile.h
+  runtime/metal/kernels/common/gguf_prefill_int8_tile.h
+  runtime/metal/kernels/decode/linear_gguf_matrix_int8.metal
+  runtime/metal/kernels/decode/sampling.metal
+  runtime/model/LookupProposals.{hpp,cpp}
+  runtime/metal/AneFfn.cpp
+  runtime/metal/AneProgram.mm
+  runtime/metal/AneHandoff.mm
+
+crates/vk/{objc/metal_rt.{h,mm},src/metal.rs}, crates/model/src/spec_gpu.{rs,metal},
+crates/model/src/qwen4_decode_ahead.{rs,metal}, and the `DecodeAhead` speculative
+pipelines in crates/model/src/{glimmer/{dflash,batch}.rs,qwen4_{gpu,lanes}.rs}
+adapt multi-ticket chained async command submission (`submitCommandPartsAsync`),
+device-side Gumbel-Max tree verification, and chained `DecodeAhead` speculative
+tail execution (`encodeVerifyCommit`, `encodeDraftAhead`, `continuesDraftAhead`)
+from Splash 1.9.3 (Apache-2.0). Source files:
+  runtime/metal/MetalBackend.mm
+  runtime/metal/kernels/decode/sampling.metal
+  runtime/model/Runtime.cpp
+
+crates/serve/src/glimmer_chat.rs adapts incremental ATEM XML tool-call parsing,
+parameter-end lookahead (`value_ends`), XML attribute escaping, recipient/invoke
+namespace reconciliation, malformed history fallback, and schema-aware parameter
+coercion patterns from Splash 1.9.3 (Apache-2.0). Source files:
+  server/chat_format.py
+  server/output.py
+  server/tool_schema.py
+  server/chat_messages.py
+
 --------------------------------------------------------------------------------
 llama.cpp / ggml (https://github.com/ggml-org/llama.cpp)
 

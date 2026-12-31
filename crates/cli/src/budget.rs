@@ -64,7 +64,7 @@ const DRIVER_GIB: f64 = 0.29; // driver + allocator reserve
 pub const LIMIT_GIB: f64 = 15.43;
 /// Warn below the limit too: a config within 5 % of it is marginal, and the
 /// design table calls those out (2 slots at 8k, 1 slot at 32k).
-const MARGIN: f64 = 0.95;
+pub const MARGIN: f64 = 0.95;
 
 #[derive(Debug, Clone)]
 pub struct Hparams {
@@ -475,9 +475,14 @@ pub fn report_gguf_tp_backend_with_family(
             * 4.0
             * 3.0; // ring slots
         let weights_gib = (sharded_weights as f64 / tp_f + replicated_weights as f64 + ple_vram_bytes as f64) / GIB;
-        // Linux Vulkan Qwen4 `--slots N` (N > 1) runs N concurrent decode slots and keeps the
-        // single-sequence scratch at region/state slot 0, so it allocates `slots + 1` of each.
-        let kv_mul = if !is_cuda && !cfg!(target_os = "macos") && slots > 1 { slots + 1 } else { slots } as f64;
+        // Vulkan & macOS Metal (non-lanes) Qwen4 `--slots N` (N > 1) runs `min(N, 8)` concurrent decode slots
+        // and keeps the single-sequence scratch at region/state slot 0 (`conc + 1` regions).
+        #[cfg(target_os = "macos")]
+        let metal_q4_lanes = !is_cuda && apple_family >= Some(10) && (2..=4).contains(&slots);
+        #[cfg(not(target_os = "macos"))]
+        let metal_q4_lanes = false;
+        let vk_batched = !is_cuda && slots > 1 && !metal_q4_lanes;
+        let kv_mul = if vk_batched { slots.min(8) + 1 } else { slots } as f64;
         // CUDA `--slots N` (GGUF batched arena): batched slots carry trunk KV and their own indexer
         // pool + raw ring; the MTP KV bank belongs to the single-slot arena only.
         let cuda_batched = is_cuda && tp == 1 && slots > 1;
@@ -509,7 +514,7 @@ pub fn report_gguf_tp_backend_with_family(
             let mtp_eh = format!("blk.{}.nextn.eh_proj.weight", cfg.n_layer());
             let has_inline_mtp = cfg.nextn_layers > 0 && g.tensors.iter().any(|t| t.name == mtp_eh);
             let n_qsa_budget = cfg.n_qsa_layers() + u32::from(has_inline_mtp);
-            let extra_banks = if slots > 1 { slots } else { 0 };
+            let extra_banks = if vk_batched { slots.min(8) } else if slots > 1 { slots } else { 0 };
             metal_history_bytes(ctx, extra_banks, n_qsa_budget, cfg.head_count_kv, head_bytes, cfg.idx_head_dim) as f64 / GIB
         } else {
             kv_gib
@@ -524,6 +529,16 @@ pub fn report_gguf_tp_backend_with_family(
                 + cfg.hc_dim() as f64 * cfg.ple_conv_hist() as f64 * 4.0;
             let idx_tail_per_slot = cfg.n_qsa_layers() as f64 * 3.0 * (cfg.idx_head_dim as f64 / 2.0) * 4.0;
             (gdn_state + kv_mul * (2.0 * live_per_slot + idx_tail_per_slot)) / GIB
+        } else if vk_batched {
+            // Linux Vulkan `--slots N` (capped at 8): `conc + 1` live regions plus one per-slot
+            // prefix snapshot copy (`LUNATIC_NO_BATCH_PREFIX=1` disables the snapshot).
+            let conc = slots.min(8) as f64;
+            let n_gdn = cfg.n_gdn_layers() as f64;
+            let live_per_slot = n_gdn * cfg.d_inner as f64 * cfg.d_state as f64 * 2.0
+                + n_gdn * cfg.conv_dim() as f64 * 3.0 * 4.0
+                + cfg.hc_dim() as f64 * cfg.ple_conv_hist() as f64 * 4.0;
+            let idx_tail_per_slot = cfg.n_qsa_layers() as f64 * 4.0 * cfg.idx_head_dim as f64 * 2.0;
+            ((2.0 * conc + 1.0) * live_per_slot + conc * idx_tail_per_slot) / GIB
         } else {
             gdn_state * kv_mul / GIB
         };
@@ -594,10 +609,11 @@ pub fn report_gguf_tp_backend_with_family(
     }
     if arch == "muse-glimmer" {
         let cfg = model::glimmer_vk::GlimmerConfig::from_gguf(g)?;
+        let metal_multi = !is_cuda && cfg!(target_os = "macos") && tp == 1 && (1..=4).contains(&slots);
         anyhow::ensure!(
-            (slots == 1 || (is_cuda && tp == 1 && (1..=64).contains(&slots)))
+            (slots == 1 || metal_multi || (is_cuda && tp == 1 && (1..=64).contains(&slots)))
                 && (tp == 1 || (is_cuda && matches!(tp, 2 | 4))),
-            "Glimmer requires one slot (or --slots 1..=64 on CUDA TP=1) and TP=1 (CUDA Q4_K also supports TP=2 or 4)"
+            "Glimmer requires one slot (or --slots 1..=4 on macOS Metal / --slots 1..=64 on CUDA TP=1) and TP=1 (CUDA Q4_K also supports TP=2 or 4)"
         );
         let q4k = is_cuda && slots == 1 && glimmer_cuda_q4k(g, tp)?;
         let mut weights_bytes = 0u64;
@@ -631,6 +647,17 @@ pub fn report_gguf_tp_backend_with_family(
         let glob_kv = cfg.n_global_layers() as f64 * ctx as f64 * 2.0 * local_nkv * glob_bytes_per_head;
         let kv_gib = if slots <= 1 {
             (swa_kv + glob_kv) * slots as f64 / GIB
+        } else if metal_multi {
+            let swa_ring_m = (ctx.min(cfg.n_swa + 1024)) as f64;
+            let metal_bph = if force_q8 { q8 } else { fp16 };
+            let all_swa = cfg.n_swa_layers() as f64 * swa_ring_m * 2.0 * local_nkv * metal_bph * slots as f64;
+            let extra_ctx = (ctx.min(65_536)) as f64;
+            let all_glob = cfg.n_global_layers() as f64
+                * (ctx as f64 + extra_ctx * (slots - 1) as f64)
+                * 2.0
+                * local_nkv
+                * metal_bph;
+            (all_swa + all_glob) / GIB
         } else {
             let slot_swa_ring =
                 cfg.n_swa as f64 + if limit_gib >= 60.0 && cfg.n_swa >= 1024 { 512.0 } else { 64.0 };
@@ -681,15 +708,15 @@ pub fn report_gguf_tp_backend_with_family(
             b.total_gib = b.weights_gib + b.ple_vram_gib + b.kv_gib + b.state_gib + b.fixed_gib;
             b.warn = b.total_gib > limit_gib * MARGIN;
         }
-        if (arch == "qwen35" || arch == "qwen35moe") && !is_cuda && !cfg!(target_os = "macos") && slots > 1 {
-            // Linux Vulkan `--slots N` (N > 1) decodes `min(N, 8)` concurrent rows and keeps the
-            // single-sequence scratch at region/state slot 0, so it allocates `min(N, 8) + 1` of each.
-            const GIB: f64 = 1_073_741_824.0;
-            let regions = (slots.min(8) + 1) as f64;
+        if (arch == "qwen35" || arch == "qwen35moe") && !is_cuda && slots > 1 {
+            // Vulkan & macOS Metal `--slots N` (N > 1) decodes `min(N, 8)` concurrent rows and keeps the
+            // single-sequence scratch at region/state slot 0 (`conc + 1` regions), plus one per-slot
+            // prefix snapshot copy per concurrent slot (`LUNATIC_NO_BATCH_PREFIX=1` disables the copy).
+            let conc = slots.min(8) as f64;
+            let regions = conc + 1.0;
             b.kv_gib = b.kv_gib / slots as f64 * regions;
-            b.state_gib = b.state_gib / slots as f64 * regions;
+            b.state_gib = b.state_gib / slots as f64 * (regions + conc);
             b.total_gib = b.weights_gib + b.ple_vram_gib + b.kv_gib + b.state_gib + b.fixed_gib;
-            let _ = GIB;
             b.warn = b.total_gib > limit_gib * MARGIN;
         }
         if tp > 1 {
@@ -740,7 +767,13 @@ pub fn report_gguf_tp_backend_with_family(
     let conv_bytes = (cfg.n_slots() as f64) * (kv_dim_local * 2.0 + (cfg.n_embd * 2) as f64) * 3.0 * 5.0 * 4.0;
     let weights_gib = (sharded_weights as f64 / tp_f + replicated_weights as f64) / GIB;
     let kv_gib = kv_bytes * slots as f64 / GIB;
-    let state_gib = conv_bytes * slots as f64 / GIB;
+    // Vulkan `--slots > 1` keeps one frozen SWA-ring snapshot copy per concurrent slot (`LUNATIC_NO_BATCH_PREFIX=1` disables).
+    let swa_snap_bytes = if !is_cuda && slots > 1 {
+        n_swa_slots * swa_ring * kv_bytes_per_pos
+    } else {
+        0.0
+    };
+    let state_gib = (conv_bytes + swa_snap_bytes) * slots as f64 / GIB;
     let fixed_gib = DRIVER_GIB;
     let total_gib = weights_gib + kv_gib + state_gib + fixed_gib;
     Ok(Budget {
@@ -1152,12 +1185,11 @@ fn qwen35_budget_counts_the_c1_arena_and_batched_slots_on_cuda_tp1() {
         b8.state_gib,
         (5.0 * state_bank + 8.0 * state_bank) / GIB
     );
-    // Linux Vulkan `Qwen35Gpu` decodes `min(N, 8)` concurrent rows plus the single-sequence scratch
-    // region, so `--slots 8` budgets 9 regions (macOS Metal keeps the generic `slots` accounting).
+    // Vulkan & macOS Metal `Qwen35Gpu` decode `min(N, 8)` concurrent rows plus the single-sequence
+    // scratch region (`9` KV regions) and one per-slot prefix snapshot copy (`17` state banks).
     let mp8 = report_gguf_tp_backend(&g, 1024, 8, 1, 100.0, false).unwrap();
-    let mp8_regions = if cfg!(target_os = "macos") { 8.0 } else { 9.0 };
-    assert!((mp8.kv_gib - mp8_regions * kv_slot / GIB).abs() < 1e-9, "{}", mp8.kv_gib);
-    assert!((mp8.state_gib - mp8_regions * state_bank / GIB).abs() < 1e-9, "{}", mp8.state_gib);
+    assert!((mp8.kv_gib - 9.0 * kv_slot / GIB).abs() < 1e-9, "{}", mp8.kv_gib);
+    assert!((mp8.state_gib - 17.0 * state_bank / GIB).abs() < 1e-9, "{}", mp8.state_gib);
     // `TP = 2` ignores `LUNATIC_SLOTS`: generic per-card `slots / tp` accounting.
     let tp2 = report_gguf_tp_backend(&g, 1024, 8, 2, 100.0, true).unwrap();
     assert!((tp2.kv_gib - 4.0 * kv_slot / GIB).abs() < 1e-9);

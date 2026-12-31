@@ -17,6 +17,9 @@ const ENV: &str = "LUNATIC_KV_SNAPSHOT";
 pub enum Engine {
     Gguf = 0,
     Hf = 1,
+    Qwen35 = 2,
+    GlimmerQ4k = 3,
+    Glimmer = 4,
 }
 
 /// Everything a snapshot must agree on with the running engine; a mismatch is a cold start.
@@ -67,6 +70,9 @@ impl Header {
         let engine = match flags & 0xff {
             0 => Engine::Gguf,
             1 => Engine::Hf,
+            2 => Engine::Qwen35,
+            3 => Engine::GlimmerQ4k,
+            4 => Engine::Glimmer,
             e => bail!("unknown kv snapshot engine {e}"),
         };
         Ok(Self {

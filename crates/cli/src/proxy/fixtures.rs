@@ -528,6 +528,24 @@ fn handle(mut stream: TcpStream, id: &str, dir: &Path, model: &Value) {
                 respond(&mut stream, 200, "OK", &body.to_string());
             }
         }
+        "/status" | "/v1/status" => {
+            let body = json!({
+                "status": "ok",
+                "model": id,
+                "started_ms": 1700000000000u64,
+                "requests": {
+                    "submitted": 2,
+                    "completed": 1,
+                    "cancelled": 1,
+                    "failed": 0,
+                },
+                "metrics": {
+                    "decode_tokens": 42,
+                    "decode_wall_ms": 100,
+                },
+            });
+            respond(&mut stream, 200, "OK", &body.to_string());
+        }
         _ => {
             if gate_exists(dir, id, "hold-headers") {
                 log_event(dir, id, "held");

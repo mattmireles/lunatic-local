@@ -31,9 +31,10 @@ fn open_or_build(g: &gguf::Gguf, align: u64) -> Result<sidecar::Sidecar> {
 fn usage() -> ! {
     eprintln!(
         "usage:
-  lunatic-local probe [--ctx N] [--slots N] [--type llm|asr|tts] [--all] [--json]
+  lunatic-local probe [--ctx N] [--slots N] [--type llm|asr|tts] [--peer <host[:port]>] [--all] [--json]
   lunatic-local catalog [--hardware <id>] [--type llm|asr|tts] [--model <name>] [--all-quants] [--json]
-  lunatic-local serve <model.gguf | ckpt_dir> [--host <ip>] [--port N] [--ctx N] [--slots N] [--reasoning-effort <level>] ...
+  lunatic-local serve <model.gguf | ckpt_dir> [--host <ip>] [--port N] [--ctx N] [--slots N] [--peer <host[:port]>] [--reasoning-effort <level>] ...
+  lunatic-local worker --listen <addr:port> [--oneshot] [--device N]
   lunatic-local transcribe <asr_model_dir> <audio.wav> [--lang en|auto] [--task transcribe|translate] [--mode verbatim|clean] [--quant q4_1|...] [--device N|cpu]
   lunatic-local transcribe <asr_model_dir> --diarizer <diar_dir> [--min-speaker-s 5] [--speaker-model <spk_dir>] <audio> [--response-format text|verbose_json|diarized_json]
   lunatic-local diarize <diar_dir> <audio> [--format rttm|json] [--threshold 0.5] [--min-speaker-s 5] [--probs-out file.npy] [--speaker-model <spk_dir> --accept-threshold <F> --margin <F> --min-speech-ms <MS> --candidates <file.json> --identify-speakers] [--return-speaker-embeddings]
@@ -291,6 +292,21 @@ fn main() -> Result<()> {
             print!("{}", lunatic_local::catalog::render_catalog(&filter)?);
         }
         Some("probe") => {
+            let peer_cli = if args.iter().any(|a| a == "--peer") {
+                Some(flag_str("--peer").context("--peer requires <host[:port]>")?)
+            } else {
+                None
+            };
+            let peer_raw = peer_cli
+                .or_else(|| std::env::var("LUNATIC_PEER").ok().filter(|s| !s.trim().is_empty()));
+            if let Some(ref p) = peer_raw {
+                #[cfg(feature = "cuda")]
+                {
+                    let _ = cuda::cluster::PeerSpec::parse(p)?;
+                }
+                #[cfg(not(feature = "cuda"))]
+                anyhow::ensure!(!p.trim().is_empty(), "--peer requires a non-empty <host[:port]>");
+            }
             let kind = flag_str("--type")
                 .map(|s| lunatic_local::catalog::ModelKind::parse(&s))
                 .transpose()?;
@@ -301,8 +317,33 @@ fn main() -> Result<()> {
                 show_all: args.iter().any(|a| a == "--all"),
                 json: args.iter().any(|a| a == "--json"),
             };
-            let host = lunatic_local::probe::detect_host();
+            let host = if let Some(ref p) = peer_raw {
+                lunatic_local::probe::detect_cluster_host(p)?
+            } else {
+                lunatic_local::probe::detect_host()
+            };
             print!("{}", lunatic_local::probe::render_probe(&host, &opts)?);
+        }
+        Some("worker") => {
+            #[cfg(feature = "cuda")]
+            {
+                let listen = flag_str("--listen").unwrap_or_else(|| "0.0.0.0:0".to_string());
+                let oneshot = args.iter().any(|a| a == "--oneshot");
+                let device = flag_opt("--device")
+                    .map(|v| v as usize)
+                    .or_else(|| {
+                        std::env::var("LUNATIC_CUDA_DEVICE")
+                            .ok()
+                            .and_then(|s| s.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                if oneshot {
+                    cuda::cluster::spawn_stdin_eof_watcher();
+                }
+                cuda::engine::run_cluster_worker(&listen, oneshot, device)?;
+            }
+            #[cfg(not(feature = "cuda"))]
+            anyhow::bail!("`lunatic-local worker` requires a CUDA build (--features cuda)");
         }
         Some("sidecar") => {
             let model = positional.get(2).context("model path required")?;
@@ -712,7 +753,7 @@ fn main() -> Result<()> {
                 hidden,
                 arch,
             );
-            let b = lunatic_local::budget::report_gguf_tp_backend_with_family(
+            let mut b = lunatic_local::budget::report_gguf_tp_backend_with_family(
                 &g,
                 ctx,
                 slots,
@@ -721,10 +762,66 @@ fn main() -> Result<()> {
                 is_cuda,
                 apple_family,
             )?;
+            // MTP (default on): an auto-discovered external Qwen3.x donor (`mtp-*.gguf` sibling /
+            // `MTP/`) contributes its `blk.{mi}.*` nextn block (not part of the trunk GGUF), and
+            // both inline and donor MTP upload a `QWEN35_MTP_VOCAB`-row Q4_K draft LM head copy.
+            // Dense `qwen35` only: Vulkan MoE planning enables inline MTP only and disables external
+            // donor drafts (`plan_vulkan_moe` -> `plan.draft == false` -> `n_draft = 0`), so a donor
+            // found beside a `qwen35moe` trunk is never loaded.
+            let q35_cfg = if arch == "qwen35" {
+                model::qwen35::Qwen35Config::from_gguf(&g).ok()
+            } else {
+                None
+            };
+            let mtp_on = !no_draft && flag_opt("--n-draft") != Some(0);
+            let ext_mtp = q35_cfg
+                .as_ref()
+                .filter(|_| mtp_on)
+                .and_then(|c| {
+                    (!c.has_mtp_block())
+                        .then(|| model::qwen35::external_mtp_footprint(model, c.n_embd))
+                        .flatten()
+                });
+            let mtp_head_bytes = q35_cfg
+                .as_ref()
+                .filter(|_| mtp_on)
+                .filter(|c| c.has_mtp_block() || ext_mtp.is_some())
+                .map(|c| {
+                    let mtp_vocab = std::env::var("QWEN35_MTP_VOCAB")
+                        .ok()
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .unwrap_or(65_536);
+                    if mtp_vocab == 0 || c.n_embd % 256 != 0 {
+                        0
+                    } else {
+                        (mtp_vocab.min(c.vocab_size) as u64) * (c.n_embd as u64) * 9 / 16
+                    }
+                })
+                .unwrap_or(0);
+            let mtp_extra = ext_mtp.as_ref().map_or(0, |(_, _, bytes)| *bytes) + mtp_head_bytes;
+            if mtp_extra > 0 {
+                let gib = mtp_extra as f64 / (1u64 << 30) as f64;
+                b.weights_gib += gib;
+                b.total_gib += gib;
+                b.warn = b.total_gib > limit_gib * lunatic_local::budget::MARGIN;
+            }
             println!(
                 "\n  ctx {} x {} slot(s) @ TP={} (per-card footprint)\n  weights {:6.2} GiB\n  kv      {:6.2} GiB\n  state   {:6.2} GiB\n  fixed   {:6.2} GiB\n  ------------------\n  total   {:6.2} GiB / card   (GPU heap {:.2} GiB / card)",
                 ctx, slots, tp, b.weights_gib, b.kv_gib, b.state_gib, b.fixed_gib, b.total_gib, b.limit_gib
             );
+            if let Some((mp, mi, bytes)) = &ext_mtp {
+                println!(
+                    "  mtp     {} (blk.{mi} nextn block +{:.2} GiB, Q4_K draft head +{:.2} GiB; both included in weights)",
+                    mp.display(),
+                    *bytes as f64 / (1u64 << 30) as f64,
+                    mtp_head_bytes as f64 / (1u64 << 30) as f64
+                );
+            } else if mtp_head_bytes > 0 {
+                println!(
+                    "  mtp     inline nextn block; Q4_K draft head +{:.2} GiB included in weights",
+                    mtp_head_bytes as f64 / (1u64 << 30) as f64
+                );
+            }
             if arch == "qwen4exp" && g.meta.get_u32_array("qwen4exp.ple.layers").is_some_and(|v| !v.is_empty()) {
                 if !is_cuda && matches!(std::env::var("LUNATIC_PLE_MODE").ok().as_deref(), Some("gpu" | "vram" | "1")) {
                     eprintln!(
@@ -757,6 +854,33 @@ fn main() -> Result<()> {
                     args.iter().any(|a| a == "--no-mmproj"), true, None)? {
                     println!("  {}", plan.summary());
                     return Ok(());
+                }
+            }
+            let no_mmproj = args.iter().any(|a| a == "--no-mmproj");
+            if !no_mmproj {
+                let mm_path = flag_str("--mmproj")
+                    .map(PathBuf::from)
+                    .or_else(|| serve::discover_mmproj(model));
+                if let Some(mp) = mm_path {
+                    let mm_gib = std::fs::metadata(&mp).map(|m| m.len() as f64 / (1024.0 * 1024.0 * 1024.0)).unwrap_or(0.0);
+                    if arch == "muse-glimmer" && is_cuda {
+                        println!(
+                            "  vision  {} (lazy on Rank 0: 0 MiB idle, +1.97 GiB W8A8 default / +3.78 GiB F16 on first image)",
+                            mp.display()
+                        );
+                    } else if arch == "muse-glimmer" {
+                        println!(
+                            "  vision  {} ({:.2} GiB file; ~1.6 GiB Q8_0 ViT + scratch)",
+                            mp.display(),
+                            mm_gib
+                        );
+                    } else {
+                        println!(
+                            "  vision  {} (lazy: 0 MiB idle, +{:.2} GiB on first image)",
+                            mp.display(),
+                            mm_gib * 1.15
+                        );
+                    }
                 }
             }
             if b.warn {
@@ -871,6 +995,50 @@ fn main() -> Result<()> {
         Some("serve") => {
             let model_str = positional.get(1).context("model path required")?;
             let model_path = Path::new(model_str);
+            let peer_cli = if args.iter().any(|a| a == "--peer") {
+                Some(flag_str("--peer").context("--peer requires <host[:port]>")?)
+            } else {
+                None
+            };
+            let peer_raw = peer_cli
+                .or_else(|| std::env::var("LUNATIC_PEER").ok().filter(|s| !s.trim().is_empty()));
+            let tp_cli = flag_opt("--tp").map(|v| v as usize);
+            let tp_env = std::env::var("LUNATIC_TP").ok().and_then(|s| s.parse::<usize>().ok());
+            let pp_cli = flag_opt("--pp").map(|v| v as usize);
+            let pp_env = std::env::var("LUNATIC_PP").ok().and_then(|s| s.parse::<usize>().ok());
+            let (tp, _pp_resolved, peer) = lunatic_local::resolve_serve_peer_tp_pp(
+                peer_raw.as_deref(),
+                tp_cli,
+                tp_env,
+                pp_cli,
+                pp_env,
+            )?;
+            if let Some(ref p) = peer {
+                anyhow::ensure!(
+                    !args.iter().any(|a| a == "--cpu"),
+                    "--peer requires CUDA GPUs and cannot be combined with --cpu"
+                );
+                let slots_check = flag_opt("--slots")
+                    .or_else(|| {
+                        std::env::var("LUNATIC_SLOTS")
+                            .ok()
+                            .and_then(|s| s.parse::<u64>().ok())
+                    })
+                    .unwrap_or(1);
+                anyhow::ensure!(
+                    slots_check == 1,
+                    "--peer cluster TP=2 requires --slots 1 (got --slots {slots_check})"
+                );
+                #[cfg(feature = "cuda")]
+                {
+                    let _ = cuda::cluster::PeerSpec::parse(p)?;
+                }
+                #[cfg(not(feature = "cuda"))]
+                {
+                    let _ = p;
+                    anyhow::bail!("--peer cluster TP=2 requires a CUDA build (--features cuda)");
+                }
+            }
             let host_str = flag_str("--host").unwrap_or_else(|| "127.0.0.1".to_string());
             let host_ip: std::net::IpAddr = host_str
                 .parse()
@@ -911,6 +1079,10 @@ fn main() -> Result<()> {
                     check_speaker_model(diarizer_dir.as_deref(), Path::new(d));
                 }
                 if let Some(info) = info {
+                    anyhow::ensure!(
+                        peer.is_none(),
+                        "--peer is only supported for CUDA TP=2 LLM models, not ASR checkpoints"
+                    );
                     let mode = flag_str("--mode").unwrap_or_else(|| "verbatim".into());
                     let max_tokens = flag("--max-tokens", 448) as usize;
                     let vad_flag = args.iter().any(|a| a == "--vad");
@@ -958,6 +1130,10 @@ fn main() -> Result<()> {
             {
                 let quant_opt = flag_str("--quant");
                 if let Some(info) = lunatic_tts::inspect_model(model_path)? {
+                    anyhow::ensure!(
+                        peer.is_none(),
+                        "--peer is only supported for CUDA TP=2 LLM models, not TTS checkpoints"
+                    );
                     let dev_raw = flag_str("--device");
                     let use_cpu = args.iter().any(|a| a == "--cpu")
                         || dev_raw.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("cpu"));
@@ -978,6 +1154,10 @@ fn main() -> Result<()> {
             #[cfg(any(feature = "cuda", feature = "vulkan", feature = "cpu"))]
             {
                 if let Some(info) = lunatic_asr::inspect_speaker_model(model_path)? {
+                    anyhow::ensure!(
+                        peer.is_none(),
+                        "--peer is only supported for CUDA TP=2 LLM models, not Voice ID checkpoints"
+                    );
                     serve::http::watch_proxy_parent()?;
                     let engine = lunatic_asr::voice_id::load_speaker_engine(model_path, flag_str("--device").as_deref())?;
                     let vad = match flag_str("--vad-model") {
@@ -1003,10 +1183,6 @@ fn main() -> Result<()> {
             let default_ctx = if model_path.is_dir() { 32_768 } else { 2048 };
             let ctx = flag("--ctx", default_ctx);
             let chunk = flag_opt("--chunk").map(|c| c as usize);
-            let tp = flag_opt("--tp")
-                .map(|v| v as usize)
-                .or_else(|| std::env::var("LUNATIC_TP").ok().and_then(|s| s.parse().ok()))
-                .unwrap_or(1);
             if let Some(pp) = flag_opt("--pp") {
                 // FIXME: Audit that the environment access only happens in single-threaded code.
                 unsafe { std::env::set_var("LUNATIC_PP", pp.to_string()) };
@@ -1154,7 +1330,7 @@ fn main() -> Result<()> {
                         }
                     }
                 }
-                serve::Engine::open_with_all_opts(
+                serve::Engine::open_with_cluster_opts(
                     model_path,
                     draft.as_deref().map(Path::new),
                     n_draft,
@@ -1167,6 +1343,7 @@ fn main() -> Result<()> {
                     devices_spec.as_deref(),
                     mmproj.as_deref().map(Path::new),
                     no_mmproj,
+                    peer.as_deref(),
                 )?
             };
             if let Some(name) = served_model_name {

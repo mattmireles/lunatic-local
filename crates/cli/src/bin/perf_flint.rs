@@ -14,6 +14,7 @@ fn run_cuda(
     verify_dflash_parity: bool,
     tp_size: usize,
     devices_spec: Option<&str>,
+    peer_spec: Option<&cuda::cluster::PeerSpec>,
     ctx: usize,
     chunk: usize,
     iters: usize,
@@ -40,17 +41,22 @@ fn run_cuda(
         }
     };
     let tok = tokenizer::Tokenizer::from_gguf(&g)?;
-    let mut eng = cuda::CudaEngine::open_flint_from_loaded(&g, &sc, ctx, chunk, tp_size, devices_spec)?;
-    let resolved_df = if no_draft || tp_size > 1 {
+    let resolved_df = if no_draft || tp_size > 2 {
         None
     } else if let Some(p) = dflash_path {
         Some(p.to_path_buf())
     } else {
         cuda::dflash::discover_dflash_gguf(model_path, None)
     };
-    if let Some(ref df_p) = resolved_df {
-        eng.attach_dflash(df_p, &g, &sc)?;
-    }
+    let mut eng = if let Some(peer) = peer_spec {
+        cuda::CudaEngine::open_flint_cluster(model_path, resolved_df.as_deref(), ctx, chunk, peer)?
+    } else {
+        let mut e = cuda::CudaEngine::open_flint_from_loaded(&g, &sc, ctx, chunk, tp_size, devices_spec)?;
+        if let Some(ref df_p) = resolved_df {
+            e.attach_dflash(df_p, &g, &sc)?;
+        }
+        e
+    };
     let vram_gib = eng.vram_used_bytes() as f64 / (1u64 << 30) as f64;
     println!(
         "loaded flint CUDA ({}) | ctx={} chunk={} | max_rank_VRAM={:.2} GiB in {:.2}s",
@@ -63,23 +69,32 @@ fn run_cuda(
 
     if verify_dflash_parity {
         anyhow::ensure!(eng.has_dflash(), "--verify-dflash-parity requires a loaded DFlash drafter");
-        let mut ref_eng = cuda::CudaEngine::open_flint_from_loaded(&g, &sc, ctx, chunk, tp_size, devices_spec)?;
         let prompts = [
             ("code", "<|user|>Write a clean Rust implementation of a ring buffer with push, pop, and unit tests.<|assistant|><think></think>"),
             ("json", "<|user|>Emit a compact JSON array of 6 GPU server specifications with fields model, vram_gb, tdp_w, and arch.<|assistant|><think></think>"),
             ("prose", "<|user|>Explain in three concise paragraphs how sliding-window attention and Mixture-of-Experts reduce KV and bandwidth costs.<|assistant|><think></think>"),
         ];
+        // Run DFlash passes first, then drop `eng` before opening the plain reference engine so 16 GiB cards don't OOM.
+        let mut df_runs = Vec::with_capacity(prompts.len());
         for (label, ptxt) in prompts {
             let pids = tok.encode(ptxt)?;
-            ref_eng.reset()?;
-            let tw_ref = Instant::now();
-            let (ref_out, st_ref) = ref_eng.generate_stream(&pids, iters, None, &mut |_| true)?;
-            let ref_dec_s = (tw_ref.elapsed().as_secs_f64() - st_ref.prefill_secs).max(1e-9);
-
             eng.reset()?;
             let tw_df = Instant::now();
             let (df_out, st_df) = eng.generate_stream(&pids, iters, None, &mut |_| true)?;
             let df_dec_s = (tw_df.elapsed().as_secs_f64() - st_df.prefill_secs).max(1e-9);
+            df_runs.push((label, pids, df_out, st_df, df_dec_s));
+        }
+        drop(eng);
+        let mut ref_eng = if let Some(peer) = peer_spec {
+            cuda::CudaEngine::open_flint_cluster(model_path, None, ctx, chunk, peer)?
+        } else {
+            cuda::CudaEngine::open_flint_from_loaded(&g, &sc, ctx, chunk, tp_size, devices_spec)?
+        };
+        for (label, pids, df_out, st_df, df_dec_s) in df_runs {
+            ref_eng.reset()?;
+            let tw_ref = Instant::now();
+            let (ref_out, st_ref) = ref_eng.generate_stream(&pids, iters, None, &mut |_| true)?;
+            let ref_dec_s = (tw_ref.elapsed().as_secs_f64() - st_ref.prefill_secs).max(1e-9);
 
             let matches = ref_out.iter().zip(&df_out).take_while(|(a, b)| a == b).count();
             let dec_n = df_out.len().saturating_sub(1).max(1);
@@ -301,7 +316,18 @@ fn main() -> Result<()> {
     let do_niah = has("--niah");
     let ppl_file = flag_s("--ppl");
     let max_ppl = flag_u("--max-tokens", 512);
-    let tp_size = flag_u("--tp", 1).max(1);
+    let peer_raw = flag_s("--peer").or_else(|| {
+        std::env::var("LUNATIC_PEER")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    });
+    let tp_size = if peer_raw.is_some() {
+        let t = flag_u("--tp", 2);
+        anyhow::ensure!(t == 2, "--peer requires --tp 2 (got --tp {t})");
+        2
+    } else {
+        flag_u("--tp", 1).max(1)
+    };
     let devices_spec = flag_s("--devices");
     let batch_b = flag_u("--batch", 0);
     if batch_b > 1 {
@@ -330,7 +356,10 @@ fn main() -> Result<()> {
     anyhow::ensure!(!verify || has("--dflash"), "--verify-pair/--verify-four require --dflash");
     if has("--dflash") {
         anyhow::ensure!(flag_s("--dflash").is_some_and(|s| !s.starts_with("--")), "--dflash requires a draft GGUF path");
-        anyhow::ensure!(tp_size == 1 && batch_b <= 1, "Flint DFlash2 requires TP=1 single-slot execution");
+        anyhow::ensure!(
+            batch_b <= 1 && (if use_cuda { tp_size <= 2 } else { tp_size == 1 }),
+            "Flint DFlash2 requires single-slot execution (TP=1..2 on CUDA, TP=1 on Vulkan)"
+        );
         if !use_cuda {
             anyhow::ensure!(cfg!(target_os = "linux"), "Flint DFlash2 probe requires single-slot Linux Vulkan");
             anyhow::ensure!(prompt_len == 0 && !do_niah && !do_prefix_test && !do_prefill_parity && ppl_file.is_none()
@@ -343,9 +372,24 @@ fn main() -> Result<()> {
     if use_cuda {
         #[cfg(feature = "cuda")]
         {
+            let peer_spec = peer_raw
+                .as_deref()
+                .map(cuda::cluster::PeerSpec::parse)
+                .transpose()?;
+            if peer_spec.is_some()
+                && std::env::var("LUNATIC_PEER_BIN").ok().map_or(true, |v| v.trim().is_empty())
+            {
+                if let Ok(exe) = std::env::current_exe() {
+                    let sib = exe.with_file_name("lunatic-local");
+                    if sib.is_file() {
+                        unsafe { std::env::set_var("LUNATIC_PEER_BIN", &sib) };
+                    }
+                }
+            }
+            let local_tp = if peer_spec.is_some() { 1 } else { tp_size };
             let def_ch = cuda::runtime::default_prefill_chunk(
                 tp_size,
-                cuda::runtime::min_device_total_vram_bytes(tp_size, devices_spec.as_deref()),
+                cuda::runtime::min_device_total_vram_bytes(local_tp, devices_spec.as_deref()),
             );
             let chunk = flag_u("--chunk", def_ch);
             return run_cuda(
@@ -355,6 +399,7 @@ fn main() -> Result<()> {
                 verify_dflash_parity,
                 tp_size,
                 devices_spec.as_deref(),
+                peer_spec.as_ref(),
                 ctx as usize,
                 chunk,
                 iters,

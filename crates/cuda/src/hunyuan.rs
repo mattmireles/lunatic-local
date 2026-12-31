@@ -17,7 +17,9 @@
 
 use crate::params::{FlintAttnArgs, FlintElemArgs, FlintMoeArgs, Q4ArgmaxArgs, QscLinearArgs};
 use crate::qsc_cuda::{pdl_cfg, QscLinear};
-use crate::runner::{align256, env_flag, sample_host_logits, try_capture_graph, CudaSampleCfg, CudaSpecStats};
+use crate::runner::{
+    align256, env_flag, sample_host_logits_with_presence, try_capture_graph, CudaSampleCfg, CudaSpecStats,
+};
 use crate::runtime::{Context, Device, DeviceBuffer, GraphExec, Kernels, LaunchConfig, MemBuffer, Sm, Stream};
 use crate::weights::upload_f32s;
 use anyhow::{bail, ensure, Context as _, Result};
@@ -187,7 +189,10 @@ impl HyWeights {
         let embed_w = {
             let emb_bf = gguf_2d_bf16(g, "token_embd.weight")?;
             // Prefer VRAM: host-mapped (PCIe) reads cost ~8 us per token vs ~1.5 us from HBM.
-            let (free, _total) = ctx.mem_info().unwrap_or((0, 0));
+            let free = ctx
+                .memory_for_slots()
+                .ok()
+                .unwrap_or_else(|| ctx.mem_info().map(|(f, _)| f).unwrap_or(0));
             let force_dev = crate::runner::env_flag("HY_DEVICE_EMBED");
             let force_host = crate::runner::env_flag("HY_HOST_EMBED");
             if force_dev || (!force_host && free >= emb_bf.len().saturating_add(4usize << 30)) {
@@ -408,7 +413,10 @@ impl HunyuanCuda {
         let t0 = Instant::now();
         let sm = Sm::from_cc(dev.compute_capability()?);
         let ctx = Context::primary(&dev)?;
-        let (free_before, _) = ctx.mem_info().unwrap_or((0, 0));
+        let free_before = ctx
+            .memory_for_slots()
+            .ok()
+            .unwrap_or_else(|| ctx.mem_info().map(|(f, _)| f).unwrap_or(0));
         let stream = Stream::new(&ctx, 0)?;
         let kernels = Kernels::load_auto(&ctx, sm)?;
 
@@ -433,7 +441,10 @@ impl HunyuanCuda {
 
         let scratch = HyScratch::allocate(&ctx, &cfg, eff_chunk)?;
 
-        let (free_now, _) = ctx.mem_info().unwrap_or((0, 0));
+        let free_now = ctx
+            .memory_for_slots()
+            .ok()
+            .unwrap_or_else(|| ctx.mem_info().map(|(f, _)| f).unwrap_or(0));
         let used_mib = free_before.saturating_sub(free_now) as f64 / (1024.0 * 1024.0);
         let dev_name = dev.name().unwrap_or_else(|_| "CUDA".into());
         eprintln!(
@@ -501,7 +512,8 @@ impl HunyuanCuda {
     }
 
     pub fn vram_used_bytes(&self) -> usize {
-        let (free_now, total) = self.ctx.mem_info().unwrap_or((0, 0));
+        let (raw_free, total) = self.ctx.mem_info().unwrap_or((0, 0));
+        let free_now = self.ctx.memory_for_slots().unwrap_or(raw_free);
         if self.vram_baseline_free > free_now {
             self.vram_baseline_free - free_now
         } else {
@@ -757,8 +769,12 @@ impl HunyuanCuda {
         if prompt.is_empty() || max_new == 0 {
             return Ok((out, stats, None));
         }
-        let sampling = sample.filter(|(cfg, _)| cfg.temp > 0.0);
+        let sampling = sample.filter(|(cfg, _)| !cfg.is_greedy());
         let mut rng = sample.map(|(_, seed)| seed.max(1)).unwrap_or(1);
+        let mut pp = model::sample::PresencePenalty::new(
+            sampling.map_or(0.0, |(c, _)| c.presence_penalty),
+            self.weights.local_vocab,
+        );
 
         let t0 = Instant::now();
         // Exact prompt repeat: reuse saved prompt logits, KV rows [0..prompt.len()) are still valid.
@@ -766,7 +782,10 @@ impl HunyuanCuda {
             Some((prev, saved)) if prev.as_slice() == prompt => {
                 self.tok_hist.truncate(prompt.len());
                 let tok = match sampling {
-                    Some((cfg, _)) => sample_host_logits(&saved, cfg, &mut rng),
+                    Some((cfg, _)) => {
+                        let mut lg = saved.clone();
+                        sample_host_logits_with_presence(&mut lg, cfg, &mut rng, &pp)
+                    }
                     None => argmax_f32(&saved),
                 };
                 (tok, saved, prompt.len())
@@ -776,12 +795,16 @@ impl HunyuanCuda {
                 self.prefill_ids(&prompt[hit..], HyHead::LastLogits)?;
                 let lg = self.read_local_logits()?;
                 let tok = match sampling {
-                    Some((cfg, _)) => sample_host_logits(&lg, cfg, &mut rng),
+                    Some((cfg, _)) => {
+                        let mut lg_s = lg.clone();
+                        sample_host_logits_with_presence(&mut lg_s, cfg, &mut rng, &pp)
+                    }
                     None => argmax_f32(&lg),
                 };
                 (tok, lg, hit)
             }
         };
+        pp.record(next_tok);
         stats.cached_tokens = hit;
         stats.prefill_secs = t0.elapsed().as_secs_f64();
         out.push(next_tok);
@@ -856,10 +879,11 @@ impl HunyuanCuda {
             next_tok = if let Some((cfg, _)) = sampling {
                 self.advance_m1(next_tok, pos, HyHead::LastLogits)?;
                 self.scratch.d_logits.read(0, bytemuck::cast_slice_mut(&mut logits))?;
-                sample_host_logits(&logits, cfg, &mut rng)
+                sample_host_logits_with_presence(&mut logits, cfg, &mut rng, &pp)
             } else {
                 self.step_m1(next_tok, pos)?
             };
+            pp.record(next_tok);
             stats.verify_secs += tv.elapsed().as_secs_f64();
             stats.rounds += 1;
             pos += 1;

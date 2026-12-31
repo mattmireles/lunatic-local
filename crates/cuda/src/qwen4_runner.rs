@@ -618,6 +618,8 @@ pub struct Qwen4Cuda {
     kernels: Kernels,
     weights: Qwen4Weights,
     dflash2: Option<Qwen4DFlash2>,
+    /// Whether GDN recurrent state buffers use BF16 (`n_slots > 1 || Q4_SSM_BF16` or cluster override).
+    state_is_bf16: bool,
     has_peer_df2: bool,
     slots: Vec<SeqSlot>,
     prefix: PromptCache,
@@ -644,6 +646,18 @@ pub struct Qwen4Cuda {
     prefill_stage_sc: Option<DeviceBuffer>,
     /// `serve --kv-snapshot <file>`: dump slot 0 at shutdown, reload it at startup.
     kv_snapshot: Option<(PathBuf, [u64; 3])>,
+}
+
+/// Cluster-wide `TP=2` parameters computed on Rank 0 before RDMA ring creation and transmitted to
+/// Rank 1 inside [`crate::cluster::ClusterHandshake::opts_json`].
+#[derive(Clone, Debug)]
+pub struct Q4HfClusterPlan {
+    pub eff_chunk: usize,
+    pub slot_stride_elems: usize,
+    pub syncs_per_step: i32,
+    pub peer_has_df2: bool,
+    pub state_is_bf16: bool,
+    pub per_rank_host_kv_budget: usize,
 }
 
 impl Qwen4Cuda {
@@ -702,7 +716,116 @@ impl Qwen4Cuda {
             None,
             None,
             None,
+            None,
+            None,
+            None,
+            false,
             per_rank_host_kv_budget,
+        )
+    }
+
+    /// Compute cluster-uniform `TP=2` RDMA ring geometry and DFlash2 presence from Rank 0's HF
+    /// checkpoint directory and device memory before spawning Rank 1.
+    pub fn plan_cluster_tp2_params(
+        dir: &Path,
+        draft_path: Option<&Path>,
+        chunk: usize,
+        opts: CudaOpts,
+        dev0: Device,
+    ) -> Result<Q4HfClusterPlan> {
+        let full_cfg = Qwen4HfConfig::load(dir)?;
+        let _ = full_cfg.sharded(2)?;
+        let ctx0 = Context::primary(&dev0)?;
+        let (_, total0) = ctx0.mem_info().unwrap_or((0, 0));
+        let max_ch = if total0 > 0 && total0 < 20 * (1usize << 30) { 1024 } else { 2048 };
+        let eff_chunk = chunk.clamp(64, max_ch);
+        let max_rows = eff_chunk.max(MAX_BATCH_SLOTS);
+        let slot_stride_elems =
+            (max_rows.max(16) * full_cfg.hidden_size.max(256)).next_multiple_of(128);
+        let syncs_per_step =
+            ((2 * full_cfg.num_hidden_layers + 16) as i32).max(TP2_DEFAULT_SYNCS_PER_STEP);
+        let peer_has_df2 = opts.load_mtp && DFlash2Config::resolve_dir(dir, draft_path).is_some();
+        let state_is_bf16 = env_flag("Q4_SSM_BF16");
+        let per_rank_host_kv_budget = host_kv_budget_bytes_net(1, 0);
+        Ok(Q4HfClusterPlan {
+            eff_chunk,
+            slot_stride_elems,
+            syncs_per_step,
+            peer_has_df2,
+            state_is_bf16,
+            per_rank_host_kv_budget,
+        })
+    }
+
+    /// Open a single rank (`tp_ep.rank ∈ {0, 1}`) of a `TP=2` native HF `Qwen4` (`NVFP4`/`FP8`/`BF16`
+    /// + optional Rank-0 `DFlash2`) runner on `dev`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_single_tp_rank(
+        dir: &Path,
+        draft_path: Option<&Path>,
+        dev: Device,
+        ctx_len: usize,
+        chunk: usize,
+        opts: CudaOpts,
+        tp_ep: TpRankEndpoints,
+        shared_embed: Option<&crate::runtime::MemBuffer>,
+        peer_has_df2: Option<bool>,
+        slots_override: Option<usize>,
+        state_is_bf16_override: Option<bool>,
+        shared_free_after_w: Option<usize>,
+        per_rank_host_kv_budget: Option<usize>,
+    ) -> Result<Self> {
+        ensure!(
+            tp_ep.n_ranks == 2 && tp_ep.rank < 2,
+            "Qwen4Cuda(HF)::open_single_tp_rank requires TP=2 rank 0 or 1 (got rank {} of {})",
+            tp_ep.rank,
+            tp_ep.n_ranks
+        );
+        let full_cfg = Qwen4HfConfig::load(dir)?;
+        let local_cfg = full_cfg.sharded(2)?;
+        let sm = Sm::from_cc(dev.compute_capability()?);
+        let ctx = Context::primary(&dev)?;
+        let stream = Stream::new(&ctx, 0)?;
+        let kernels = Kernels::load_auto(&ctx, sm)?;
+        let eff_chunk = chunk.clamp(64, 2048);
+
+        let weights = Qwen4Weights::load_sharded_with_mode(
+            &ctx,
+            &stream,
+            &kernels,
+            dir,
+            &full_cfg,
+            &local_cfg,
+            opts.fp8_dense_in,
+            opts.fp8_unembed,
+            tp_ep.rank,
+            2,
+            shared_embed,
+            opts.qwen4_nvfp4_moe,
+        )?;
+        let host_kv_budget = per_rank_host_kv_budget.unwrap_or_else(|| host_kv_budget_bytes_net(1, 0));
+        Self::finish_open(
+            dir,
+            draft_path,
+            dev,
+            sm,
+            ctx,
+            stream,
+            kernels,
+            full_cfg,
+            local_cfg,
+            weights,
+            ctx_len,
+            eff_chunk,
+            opts,
+            Some(tp_ep),
+            None,
+            peer_has_df2,
+            slots_override,
+            state_is_bf16_override,
+            shared_free_after_w,
+            true,
+            host_kv_budget,
         )
     }
 
@@ -860,7 +983,11 @@ impl Qwen4Cuda {
             opts,
             Some(comm.endpoints[0].clone()),
             Some(df2_r0),
+            None,
+            Some(n_slots),
+            None,
             Some(shared_free_after_w),
+            true,
             per_rank_host_kv_budget,
         )?;
         let r1 = Self::finish_open(
@@ -879,7 +1006,11 @@ impl Qwen4Cuda {
             opts,
             Some(comm.endpoints[1].clone()),
             Some(None),
+            Some(resolved_df_dir.is_some()),
+            Some(n_slots),
+            None,
             Some(shared_free_after_w),
+            true,
             per_rank_host_kv_budget,
         )?;
         Ok((r0, r1, comm))
@@ -913,7 +1044,11 @@ impl Qwen4Cuda {
         opts: CudaOpts,
         tp_ep: Option<TpRankEndpoints>,
         preloaded_df2: Option<Option<Qwen4DFlash2>>,
+        peer_has_df2_override: Option<bool>,
+        slots_override: Option<usize>,
+        state_is_bf16_override: Option<bool>,
         shared_free_after_w: Option<usize>,
+        chunk_exact: bool,
         per_rank_host_kv_budget: usize,
     ) -> Result<Self> {
         ctx.bind()?;
@@ -921,15 +1056,21 @@ impl Qwen4Cuda {
         let is_integrated = dev.is_integrated().unwrap_or(false) || matches!(sm, Sm::Sm121a);
         let (free_before, total_vram) = ctx.mem_info()?;
 
-        let n_slots = hf_num_slots();
-        let vram_ch_cap = if total_vram > 0 && total_vram < 20 * (1usize << 30) {
-            1024
-        } else if n_slots > 16 {
-            2048
+        let n_slots = slots_override
+            .map(|s| s.clamp(1, MAX_BATCH_SLOTS))
+            .unwrap_or_else(hf_num_slots);
+        let eff_chunk = if chunk_exact {
+            chunk.clamp(64, 4096)
         } else {
-            4096
+            let vram_ch_cap = if total_vram > 0 && total_vram < 20 * (1usize << 30) {
+                1024
+            } else if n_slots > 16 {
+                2048
+            } else {
+                4096
+            };
+            chunk.clamp(64, vram_ch_cap)
         };
-        let eff_chunk = chunk.clamp(64, vram_ch_cap);
 
         // Auto-load DFlash2 if enabled and found (bundled `dflash2/` or `--draft` or sibling `Qwen4-35B-A3B-Dflash2`).
         // On TP=2, only Rank 0 loads and runs DFlash2 (`~950 MiB` saved on Rank 1 + zero draft divergence!).
@@ -939,7 +1080,7 @@ impl Qwen4Cuda {
         } else {
             None
         };
-        let has_peer_df2 = is_tp_rank1 && resolved_df_dir.is_some();
+        let has_peer_df2 = peer_has_df2_override.unwrap_or_else(|| is_tp_rank1 && resolved_df_dir.is_some());
         let dflash2 = match preloaded_df2 {
             Some(df) => df,
             None if !is_tp_rank1 => Self::load_dflash2_if_enabled(
@@ -965,7 +1106,7 @@ impl Qwen4Cuda {
         };
         let n_gdn = cfg.num_gdn_layers();
         let n_qsa = cfg.num_qsa_layers();
-        let state_is_bf16 = n_slots > 1 || env_flag("Q4_SSM_BF16");
+        let state_is_bf16 = state_is_bf16_override.unwrap_or_else(|| n_slots > 1 || env_flag("Q4_SSM_BF16"));
         let kv_fp8 = opts.kv_fp8;
         let kv_elem = if kv_fp8 { 1 } else { 2 };
         let gdn_state_bytes_per_slot = n_gdn
@@ -1389,6 +1530,7 @@ impl Qwen4Cuda {
             kernels,
             weights,
             dflash2,
+            state_is_bf16,
             has_peer_df2,
             slots,
             prefix: PromptCache::default(),
@@ -1420,6 +1562,7 @@ impl Qwen4Cuda {
     pub fn device_name(&self) -> &str { &self.device_name }
     pub fn sm(&self) -> Sm { self.sm }
     pub fn has_draft(&self) -> bool { self.dflash2.is_some() || self.has_peer_df2 }
+    pub fn state_is_bf16(&self) -> bool { self.state_is_bf16 }
 
     /// Length of the prefix `begin_prompt` would restore for `ids` (0 when none), without
     /// touching the cache (`lookup` itself drops keys the prompt does not match).
@@ -2270,7 +2413,7 @@ impl Qwen4Cuda {
         } else {
             None
         };
-        let state_is_bf16 = self.n_slots > 1 || env_flag("Q4_SSM_BF16");
+        let state_is_bf16 = self.state_is_bf16;
         let hc_splits = hc_down_splits(m, self.hc_split_limit);
 
         if let Some(ep) = &self.tp_ep {
@@ -3141,6 +3284,108 @@ impl Qwen4Cuda {
         Ok(())
     }
 
+    fn sample_logits_gpu_with_presence(
+        &self,
+        x_ptr: u64,
+        sc: &CudaSampleCfg,
+        sd: u64,
+        pp: &model::sample::PresencePenalty,
+        d_pp_seen: &mut Option<DeviceBuffer>,
+    ) -> Result<u32> {
+        self.weights.lm_head.as_ref().gemm_f32(
+            &self.kernels,
+            &self.stream,
+            x_ptr,
+            self.scratch.logits_f32.ptr(),
+            1,
+            self.weights.local_vocab,
+            self.full_cfg.hidden_size,
+        )?;
+        if pp.is_active() {
+            let seen = pp.seen_ids();
+            let need = (seen.len() * 4).max(16);
+            if d_pp_seen.as_ref().is_none_or(|b| b.len() < need) {
+                *d_pp_seen = Some(DeviceBuffer::alloc(&self.ctx, need.next_power_of_two())?);
+            }
+            let buf = d_pp_seen.as_ref().unwrap();
+            buf.write(0, bytemuck::cast_slice(seen))?;
+            let mut pa = crate::params::QscPresencePenaltyArgs {
+                logits: self.scratch.logits_f32.ptr(),
+                seen_ids: buf.ptr(),
+                n_seen: seen.len() as i32,
+                vocab_offset: self.weights.vocab_off as i32,
+                local_vocab: self.weights.local_vocab as i32,
+                penalty: pp.penalty(),
+            };
+            unsafe {
+                self.kernels.launch(
+                    "qsc_apply_presence_penalty_f32",
+                    &LaunchConfig::new([(seen.len() as u32).div_ceil(256), 1, 1], [256, 1, 1], &self.stream),
+                    &mut pa,
+                )?;
+            }
+        }
+        if let Some(ep) = &self.tp_ep {
+            let mut buf = [0u8; 24];
+            if sc.temp > 0.0 {
+                buf[0..4].copy_from_slice(&(1.0f32 / sc.temp.max(1e-6)).to_le_bytes());
+                buf[4..8].copy_from_slice(&sc.top_p.to_le_bytes());
+                buf[8..12].copy_from_slice(&sc.min_p.to_le_bytes());
+                buf[12..16].copy_from_slice(&(sc.top_k as i32).to_le_bytes());
+                buf[16..24].copy_from_slice(&sd.to_le_bytes());
+            } else {
+                buf[0..4].copy_from_slice(&1.0f32.to_le_bytes());
+                buf[4..8].copy_from_slice(&1.0f32.to_le_bytes());
+                buf[8..12].copy_from_slice(&0.0f32.to_le_bytes());
+                buf[12..16].copy_from_slice(&1i32.to_le_bytes());
+                buf[16..24].copy_from_slice(&1u64.to_le_bytes());
+            }
+            self.scratch.sample_temps.write_async(0, &buf, &self.stream)?;
+            ep.launch_vocab_sample(
+                &self.kernels,
+                &self.stream,
+                (2 * self.weights.layers.len()) as i32,
+                self.scratch.logits_f32.ptr(),
+                self.scratch.argmax_scratch.ptr(),
+                self.scratch.sample_temps.ptr(),
+                self.scratch.out_toks.ptr(),
+                self.weights.local_vocab,
+                self.weights.vocab_off,
+                self.full_cfg.vocab_size,
+            )?;
+        } else {
+            let param = if sc.temp > 0.0 {
+                sampling_row(sc)
+            } else {
+                [0.0f32, 1.0, 0.0, 1.0]
+            };
+            let seed_arr = [sd];
+            self.scratch.sample_temps.write_async(0, bytemuck::cast_slice(&param), &self.stream)?;
+            self.scratch.sample_seeds.write_async(0, bytemuck::cast_slice(&seed_arr), &self.stream)?;
+            let mut sa = Ink2VocabRedArgs {
+                logits: self.scratch.logits_f32.ptr(),
+                draft_logits: 0,
+                anchor_tok: 0,
+                part_vals: 0,
+                part_idxs: 0,
+                out_tok: self.scratch.out_toks.ptr(),
+                temp_ptr: self.scratch.sample_temps.ptr(),
+                rng_ptr: self.scratch.sample_seeds.ptr(),
+                rows: 1,
+                vocab_size: self.weights.local_vocab as i32,
+                unpadded_vocab: self.weights.local_vocab as i32,
+                num_parts: 0,
+            };
+            unsafe {
+                self.kernels.launch("ink2_sample_rows_f32", &LaunchConfig::new([1, 1, 1], [256, 1, 1], &self.stream), &mut sa)?;
+            }
+        }
+        self.stream.synchronize()?;
+        let mut raw = [0i32; 1];
+        self.scratch.out_toks.read(0, bytemuck::cast_slice_mut(&mut raw))?;
+        Ok(raw[0] as u32)
+    }
+
     fn sample_logits_gpu(&self, x_ptr: u64, m: usize, cfgs: &[Option<(CudaSampleCfg, u64)>]) -> Result<Vec<u32>> {
         let mut params = [[0.0f32; 4]; MAX_BATCH_SLOTS];
         let mut seeds = [0u64; MAX_BATCH_SLOTS];
@@ -3495,7 +3740,7 @@ impl Qwen4Cuda {
         lcfg_acc.pdl = use_pdl;
         unsafe { self.kernels.launch("q4_df2_accept_advance", &lcfg_acc, &mut acc_a)? };
 
-        let state_is_bf16 = self.n_slots > 1 || env_flag("Q4_SSM_BF16");
+        let state_is_bf16 = self.state_is_bf16;
         let mut gca = Q4GdnCommitAllArgs {
             k_taps: self.scratch.gdn_tap_k.ptr(),
             v_taps: self.scratch.gdn_tap_v.ptr(),
@@ -3642,17 +3887,24 @@ impl Qwen4Cuda {
         if max_new == 0 {
             return Ok(stats);
         }
-        let greedy = sample.is_none_or(|(c, _)| c.temp <= 0.0);
-        let single_gpu_df2_sample = matches!(self.sm, Sm::Sm120a | Sm::Sm121a)
+        let has_pp = sample.is_some_and(|(c, _)| c.has_presence_penalty());
+        let greedy = sample.is_none_or(|(c, _)| c.is_greedy());
+        let single_gpu_df2_sample = matches!(self.sm, Sm::Sm86 | Sm::Sm120a | Sm::Sm121a)
             && self.n_slots == 1
             && self.tp_ep.is_none()
             && !env_flag("Q4_NO_DF2_SAMPLE");
         let dyn_shortlist = self.n_slots == 1 && !env_flag("Q4_NO_DYN_SHORTLIST");
         let is_df2_worker = matches!(draft_sync, Some((_, false))) && self.has_peer_df2;
-        let use_df2 = (self.dflash2.is_some() || is_df2_worker) && (greedy || single_gpu_df2_sample);
+        let use_df2 = !has_pp && (self.dflash2.is_some() || is_df2_worker) && (greedy || single_gpu_df2_sample);
+        let mut pp = model::sample::PresencePenalty::new(
+            sample.map_or(0.0, |(c, _)| c.presence_penalty),
+            self.full_cfg.vocab_size,
+        );
+        let mut d_pp_seen: Option<DeviceBuffer> = None;
 
         let t_pf = std::time::Instant::now();
         let tok0 = self.prefill_first(0, prompt, sample, use_df2, cache)?;
+        pp.record(tok0);
         if cache {
             stats.cached_tokens = self.prefix.keys.hit;
         }
@@ -3841,6 +4093,18 @@ impl Qwen4Cuda {
                 let mut raw = [0i32; 1];
                 self.scratch.out_toks.read(0, bytemuck::cast_slice_mut(&mut raw))?;
                 raw[0] as u32
+            } else if has_pp {
+                self.forward_body(0, self.scratch.verify_toks_host.ptr(), 1, self.slots[0].pos, 0, false, false, false, short_ctx)?;
+                let (sc, seed) = sample.unwrap();
+                let tok = self.sample_logits_gpu_with_presence(
+                    self.scratch.mixed_bf16.ptr(),
+                    sc,
+                    sample_seed(seed, emitted),
+                    &pp,
+                    &mut d_pp_seen,
+                )?;
+                pp.record(tok);
+                tok
             } else {
                 self.forward_body(0, self.scratch.verify_toks_host.ptr(), 1, self.slots[0].pos, 0, false, false, false, short_ctx)?;
                 let sc = sample.map(|(c, seed)| (*c, sample_seed(seed, emitted)));
@@ -4201,7 +4465,7 @@ impl Qwen4Cuda {
         lcfg_acc.pdl = use_pdl;
         unsafe { self.kernels.launch("q4_df2_accept_advance", &lcfg_acc, &mut acc_a)? };
 
-        let state_is_bf16 = self.n_slots > 1 || env_flag("Q4_SSM_BF16");
+        let state_is_bf16 = self.state_is_bf16;
         let n_gdn = self.cfg.num_gdn_layers();
         let nv = self.cfg.linear_num_value_heads;
         let nk = self.cfg.linear_num_key_heads;

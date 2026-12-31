@@ -64,7 +64,13 @@ fn kind_of(len: usize, ctx: usize, special: bool, alone: bool, spoken: bool) -> 
 }
 
 fn kind(r: &QueuedGenReq, ctx: usize) -> Kind {
-    kind_of(r.ids.len(), ctx, r.mm.is_some() || r.scores.is_some(), r.alone, r.slice.is_some())
+    kind_of(
+        r.ids.len(),
+        ctx,
+        r.mm.is_some() || r.scores.is_some() || r.sample.as_ref().is_some_and(|(s, _)| s.has_presence_penalty()),
+        r.alone,
+        r.slice.is_some(),
+    )
 }
 
 fn left(r: &QueuedGenReq) -> bool {
@@ -541,6 +547,7 @@ impl Lanes {
                         r.finish();
                     }
                     Admission::Lane(lane) => {
+                        q4.set_lane_stops(lane, &r.item.stops);
                         r.lane = lane;
                         self.running.push(r);
                     }
@@ -700,6 +707,7 @@ impl Lanes {
                             r.finish();
                         }
                         Admission::Lane(lane) => {
+                            q4.set_lane_stops(lane, &r.item.stops);
                             r.lane = lane;
                             self.running.push(r);
                         }

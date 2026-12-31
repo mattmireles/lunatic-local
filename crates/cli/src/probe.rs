@@ -7,7 +7,7 @@ use crate::catalog::{
     estimate_mem_gib, find_hardware, BackendKind, MemoryModel, ModelKind, ModelSpec, QuantEntry,
     MODELS, QWEN35_MAX_SLOTS,
 };
-use anyhow::Result;
+use anyhow::{anyhow, bail, ensure, Context as _, Result};
 use serde_json::{json, Value};
 
 const GIB: f64 = 1_073_741_824.0;
@@ -64,6 +64,35 @@ pub struct DetectedGpu {
 }
 
 #[derive(Debug, Clone)]
+pub struct RoceRailSummary {
+    pub dev_name: String,
+    pub port_num: u8,
+    pub netdev: String,
+    pub ipv4: Option<String>,
+    pub active_mtu: u32,
+    pub rate: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClusterProbeInfo {
+    pub peer: String,
+    pub peer_system: Option<String>,
+    pub combined_ram_total_gib: f64,
+    pub combined_effective_budget_gib: f64,
+    pub per_node_budget_gib: f64,
+    pub rails: Vec<RoceRailSummary>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PeerProbeSummary {
+    pub system: Option<String>,
+    pub ram_total_gib: f64,
+    pub ram_available_gib: Option<f64>,
+    pub matched_target_id: Option<String>,
+    pub primary_gpu: Option<DetectedGpu>,
+}
+
+#[derive(Debug, Clone)]
 pub struct HostInfo {
     pub os: String,
     pub os_version: Option<String>,
@@ -79,6 +108,7 @@ pub struct HostInfo {
     pub cpu_asr: bool,
     pub cpu_simd: Option<&'static str>,
     pub cpu_threads: usize,
+    pub cluster: Option<ClusterProbeInfo>,
 }
 
 fn detect_cpu_asr() -> (bool, Option<&'static str>) {
@@ -270,6 +300,8 @@ pub fn evaluate_fit(host: &HostInfo, opts: &ProbeOptions) -> Vec<FitEntry> {
                     );
                     let slots_ok = if is_cuda_hw {
                         (1..=64).contains(&opts.slots)
+                    } else if target_id == "apple-silicon" {
+                        (1..=4).contains(&opts.slots)
                     } else {
                         opts.slots == 1
                     };
@@ -280,13 +312,17 @@ pub fn evaluate_fit(host: &HostInfo, opts: &ProbeOptions) -> Vec<FitEntry> {
                 if model.arch == "nemochonk" && opts.slots != 1 {
                     continue;
                 }
-                // Qwen35/Qwen36 batch `--slots 1..64` on CUDA `TP = 1`; every other target is single-slot.
-                // Qwen35/Qwen36 and the Qwen4 GGUF CUDA engine batch `--slots 1..64` on CUDA `TP = 1` only;
-                // Qwen4 GGUF rows on other targets (Metal M5+, Vulkan) keep their own slot accounting.
+                // Qwen35/Qwen36 batch `--slots 1..64` on CUDA `TP = 1`, and `--slots 1..8` greedy on
+                // Apple Silicon Metal; Qwen4 GGUF batches `--slots 1..64` on CUDA `TP = 1|2|4` and
+                // `--slots 1..8` on Apple Silicon Metal.
                 let batches_here = model.batches_slots_on(target_id, 1);
+                let mac_multislot = target_id == "apple-silicon"
+                    && matches!(model.arch, "qwen35" | "qwen35moe" | "qwen4exp")
+                    && opts.slots <= 8;
                 if opts.slots > 1
-                    && (matches!(model.arch, "qwen35" | "qwen35moe") || (model.arch == "qwen4exp" && batches_here))
-                    && !(opts.slots as usize <= QWEN35_MAX_SLOTS && tp_degrees.contains(&1) && batches_here)
+                    && (matches!(model.arch, "qwen35" | "qwen35moe") || (model.arch == "qwen4exp" && (batches_here || target_id == "apple-silicon")))
+                    && !(opts.slots as usize <= QWEN35_MAX_SLOTS && batches_here)
+                    && !mac_multislot
                 {
                     continue;
                 }
@@ -303,19 +339,28 @@ pub fn evaluate_fit(host: &HostInfo, opts: &ProbeOptions) -> Vec<FitEntry> {
                     }
 
                     let mut best: Option<FitEntry> = None;
+                    let is_cluster = host.cluster.is_some();
+                    let peer_label = host.cluster.as_ref().map(|c| c.peer.as_str());
                     for &tp in &tp_degrees {
-                        let supported = if model.arch == "qwen4exp" && quant.name == "MXFP8" {
+                        if is_cluster && tp > 1 && opts.slots > 1 {
+                            continue;
+                        }
+                        let supported = if model.arch == "qwen4exp" && matches!(quant.name, "MXFP8" | "NVFP4") {
                             matches!(tp, 1 | 2) && !(opts.slots > 1 && is_cuda && tp > 1)
                         } else if model.arch == "qwen4exp" {
-                            matches!(tp, 1 | 2 | 4) && !(opts.slots > 1 && is_cuda && tp > 1)
+                            matches!(tp, 1 | 2 | 4)
                         } else if model.arch == "muse-glimmer" {
                             if opts.slots > 1 {
                                 tp == 1
                             } else {
                                 tp == 1
-                                    || (quant.name == "Q4_K" && matches!(tp, 2 | 4))
-                                    || (quant.name == "Q5_K_M" && target_id == "nvidia-blackwell" && matches!(tp, 2 | 4))
-                                    || (quant.name == "NVFP4" && target_id == "nvidia-blackwell" && tp == 2)
+                                    || (matches!(quant.name, "Q4_K" | "Q8_0") && matches!(tp, 2 | 4))
+                                    || (quant.name == "Q5_K_M"
+                                        && matches!(target_id, "nvidia-blackwell" | "nvidia-dgx-spark")
+                                        && matches!(tp, 2 | 4))
+                                    || (quant.name == "NVFP4"
+                                        && matches!(target_id, "nvidia-blackwell" | "nvidia-dgx-spark")
+                                        && tp == 2)
                             }
                         } else if model.arch == "inkling2_loop" {
                             matches!(tp, 1 | 2 | 4)
@@ -377,7 +422,7 @@ pub fn evaluate_fit(host: &HostInfo, opts: &ProbeOptions) -> Vec<FitEntry> {
                         } else {
                             FitStatus::TooLarge
                         };
-                        let hint = build_hint(model, quant, target_id, tp, n_gpus, est, budget, status);
+                        let hint = build_hint(model, quant, target_id, tp, n_gpus, est, budget, status, peer_label);
                         let entry = FitEntry {
                             model,
                             quant,
@@ -438,7 +483,7 @@ pub fn evaluate_fit(host: &HostInfo, opts: &ProbeOptions) -> Vec<FitEntry> {
                 } else {
                     FitStatus::TooLarge
                 };
-                let hint = build_hint(model, quant, "x86-cpu", 1, 0, est, budget, status);
+                let hint = build_hint(model, quant, "x86-cpu", 1, 0, est, budget, status, None);
                 let entry = FitEntry {
                     model,
                     quant,
@@ -470,6 +515,7 @@ fn build_hint(
     est: f64,
     budget: f64,
     status: FitStatus,
+    peer: Option<&str>,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
     if model.arch == "qwen4exp" && quant.name == "MXFP8" {
@@ -486,8 +532,14 @@ fn build_hint(
     if model.arch == "qwen4exp" && tp == 1 && matches!(target_id, "amd-rdna-apu" | "amd-rdna-dgpu") {
         parts.push("Linux Vulkan --slots N > 1 runs N concurrent greedy decode slots (M=B rows; sampled/multimodal use c=1)".into());
     }
+    if model.arch == "qwen4exp" && tp == 1 && target_id == "apple-silicon" {
+        parts.push("Apple Silicon Metal --slots 2..8 concurrent greedy decode (M5+ --slots 2..4 sampled lanes)".into());
+    }
     if matches!(model.arch, "qwen35" | "qwen35moe") && tp == 1 && matches!(target_id, "amd-rdna-apu" | "amd-rdna-dgpu") {
         parts.push("Linux Vulkan --slots N > 1 runs N concurrent greedy decode slots (up to 8 rows; sampled/multimodal use c=1)".into());
+    }
+    if matches!(model.arch, "qwen35" | "qwen35moe") && tp == 1 && target_id == "apple-silicon" {
+        parts.push("Apple Silicon Metal --slots 2..8 concurrent greedy decode (sampled/multimodal use c=1)".into());
     }
     // Native TP=4 + hybrid PP x TP scaling hints for Qwen4 / Qwen3.8 when 4+ cards are present.
     if model.arch == "qwen4exp" && tp == 2 && n_gpus >= 4 {
@@ -500,11 +552,13 @@ fn build_hint(
     }
     if model.arch == "muse-glimmer" {
         if target_id == "apple-silicon" && model.supports_vision_on(target_id) {
-            parts.push("single slot; Metal mmproj vision (50L ViT, lazy ~1.6 GiB Q8_0 + ~1.45 GiB scratch on first image); excludes optional DFlash-2 (~1.88 GiB)".into());
+            parts.push("1..4 slots (M5+ NAX); Metal mmproj vision (50L ViT, lazy ~1.6 GiB Q8_0 + ~1.45 GiB scratch on first image); excludes optional DFlash-2 (~1.88 GiB)".into());
         } else if target_id == "intel-arc" && model.supports_vision_on(target_id) {
             parts.push("single slot; Vulkan mmproj vision on Intel Arc XMX (50L ViT, ~1.6 GiB Q8_0 resident from startup, XMX coopmat windowed attention, ~1.3 s ViT encode per 640x488 image; trunk stays K-quant/Q8_0/IQ4_XS GGUF); excludes optional DFlash-2 (~1.88 GiB)".into());
         } else if model.supports_vision_on(target_id) && tp == 1 && !target_id.starts_with("amd-rdna") {
-            parts.push("1..64 slots (paged Global KV + batched DFlash-2); lazy CUDA vision (HF/mmproj, 0 MiB idle, +~3.65 GiB on first image); excludes optional DFlash-2 (~1.88 GiB)".into());
+            parts.push("1..64 slots (paged Global KV + batched DFlash-2); lazy CUDA vision (HF/mmproj, 0 MiB idle, +1.97 GiB W8A8 default / +3.78 GiB F16 on first image); excludes optional DFlash-2 (~1.88 GiB)".into());
+        } else if model.supports_vision_on(target_id) && tp > 1 && !target_id.starts_with("amd-rdna") {
+            parts.push("single slot; lazy CUDA vision on Rank 0 (mmproj, 0 MiB idle, +1.97 GiB W8A8 default / +3.78 GiB F16 on first image); excludes optional DFlash-2 (~1.88 GiB)".into());
         } else if target_id.starts_with("amd-rdna") && model.supports_vision_on(target_id) {
             parts.push("single slot; Vulkan mmproj vision on AMD RDNA Wave32 (50L ViT, ~1.6 GiB Q8_0 resident from startup; trunk stays K-quant/Q8_0/IQ4_XS GGUF); excludes optional DFlash-2 (~1.88 GiB)".into());
         } else {
@@ -518,17 +572,23 @@ fn build_hint(
         }
     }
     if matches!(model.arch, "qwen35" | "qwen35moe" | "qwen4exp") && (model.arch != "qwen4exp" || model.batches_slots_on(target_id, tp)) {
-        if model.batches_slots_on(target_id, tp) {
+        if peer.is_some() && tp > 1 {
+            parts.push("single slot only (--peer TP=2)".into());
+        } else if model.batches_slots_on(target_id, tp) {
             parts.push(format!(
-                "CUDA TP=1 --slots 1..{QWEN35_MAX_SLOTS} (batched decode, serial prefill)"
+                "CUDA TP={tp} --slots 1..{QWEN35_MAX_SLOTS} (batched decode, serial prefill)"
             ));
-        } else {
+        } else if target_id != "apple-silicon" {
             parts.push("single slot only".into());
         }
     }
     if tp > 1 {
-        let devs: Vec<String> = (0..tp).map(|i| i.to_string()).collect();
-        parts.push(format!("--tp {tp} --devices {}", devs.join(",")));
+        if let Some(peer) = peer {
+            parts.push(format!("--peer {peer}"));
+        } else {
+            let devs: Vec<String> = (0..tp).map(|i| i.to_string()).collect();
+            parts.push(format!("--tp {tp} --devices {}", devs.join(",")));
+        }
     }
     if model.arch == "nemochonk" && target_id == "nvidia-ampere" {
         if tp == 1 && matches!(status, FitStatus::TooLarge) {
@@ -594,7 +654,230 @@ pub fn detect_host() -> HostInfo {
             cpu_asr: detect_cpu_asr().0,
             cpu_simd: detect_cpu_asr().1,
             cpu_threads: cpu_threads(),
+            cluster: None,
         }
+    }
+}
+
+/// Parse the JSON emitted by a remote `lunatic-local probe --json` invocation.
+pub fn parse_peer_probe_json(raw: &str) -> Result<PeerProbeSummary> {
+    let v: Value = serde_json::from_str(raw).context("parse peer `probe --json` output")?;
+    let ram_total_gib = v["host"]["ram_total_gib"]
+        .as_f64()
+        .ok_or_else(|| anyhow!("peer probe JSON missing host.ram_total_gib"))?;
+    let ram_available_gib = v["host"]["ram_available_gib"].as_f64();
+    let system = v["host"]["system"].as_str().map(String::from);
+    let matched_target_id = v["matched_target"]["id"].as_str().map(String::from);
+    let primary_gpu = v["gpus"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|g| g["backend"].as_str() == Some("cuda"))
+                .or_else(|| arr.first())
+        })
+        .map(|g| {
+            let vendor = match g["vendor"].as_str().unwrap_or("other") {
+                "nvidia" => GpuVendor::Nvidia,
+                "apple" => GpuVendor::Apple,
+                "amd" => GpuVendor::Amd,
+                "intel" => GpuVendor::Intel,
+                _ => GpuVendor::Other,
+            };
+            let backend = match g["backend"].as_str().unwrap_or("cuda") {
+                "cuda" => BackendKind::Cuda,
+                "metal" => BackendKind::Metal,
+                "vulkan" => BackendKind::Vulkan,
+                _ => BackendKind::Cpu,
+            };
+            DetectedGpu {
+                index: g["index"].as_u64().unwrap_or(0) as usize,
+                name: g["name"].as_str().unwrap_or("NVIDIA GPU").to_string(),
+                vendor,
+                backend,
+                is_integrated: g["integrated"].as_bool().unwrap_or(false),
+                vram_total_gib: g["vram_total_gib"].as_f64().unwrap_or(ram_total_gib),
+                vram_free_gib: g["vram_free_gib"].as_f64(),
+                effective_budget_gib: g["effective_budget_gib"].as_f64().unwrap_or(ram_total_gib * 0.90),
+                uma_heap_gib: None,
+                detail: g["detail"].as_str().unwrap_or("").to_string(),
+                cuda_cc: None,
+                supports_asr: g["supports_asr"].as_bool().unwrap_or(false),
+            }
+        });
+    Ok(PeerProbeSummary {
+        system,
+        ram_total_gib,
+        ram_available_gib,
+        matched_target_id,
+        primary_gpu,
+    })
+}
+
+/// Merge local `HostInfo`, remote `PeerProbeSummary`, and discovered local RoCEv2 rails into a
+/// 2-node (`gpu_count = 2`, `tp_max = 2`) cluster `HostInfo` for fit evaluation.
+pub fn merge_cluster_host(
+    mut local: HostInfo,
+    peer: &PeerProbeSummary,
+    peer_label: &str,
+    rails: Vec<RoceRailSummary>,
+) -> Result<HostInfo> {
+    let local_target = local
+        .matched_target_id
+        .ok_or_else(|| anyhow!("local host has no matched GPU target for --peer cluster probe"))?;
+    let target = find_hardware(local_target)
+        .ok_or_else(|| anyhow!("unknown local hardware target '{local_target}'"))?;
+    ensure!(
+        target.backend == BackendKind::Cuda,
+        "--peer cluster probe requires a CUDA target (local target is '{local_target}')"
+    );
+    let local_gpu = local
+        .gpus
+        .iter()
+        .find(|g| g.backend == BackendKind::Cuda)
+        .cloned()
+        .ok_or_else(|| anyhow!("no local CUDA GPU detected for --peer cluster probe"))?;
+    let mut peer_gpu = peer
+        .primary_gpu
+        .clone()
+        .filter(|g| g.backend == BackendKind::Cuda)
+        .ok_or_else(|| anyhow!("peer '{peer_label}' reported no CUDA GPU"))?;
+
+    if let Some(ref peer_target) = peer.matched_target_id {
+        if peer_target != local_target {
+            local.notes.push(format!(
+                "Peer '{peer_label}' matched target '{peer_target}' while local node matched '{local_target}'; homogeneous nodes are recommended for TP=2."
+            ));
+        }
+    }
+
+    let per_node_budget = local_gpu
+        .effective_budget_gib
+        .min(peer_gpu.effective_budget_gib);
+    let combined_ram_total_gib = local.ram_total_gib + peer.ram_total_gib;
+    let combined_effective_budget_gib = per_node_budget * 2.0;
+
+    peer_gpu.index = 1;
+    if peer_gpu.detail.is_empty() {
+        peer_gpu.detail = format!("peer: {peer_label}");
+    } else {
+        peer_gpu.detail = format!("{}, peer: {peer_label}", peer_gpu.detail);
+    }
+
+    let mut local_gpu0 = local_gpu;
+    local_gpu0.index = 0;
+
+    if rails.is_empty() {
+        local.notes.push(
+            "No active RoCEv2 RDMA rails detected locally; verify QSFP DAC link and IPv4 GIDs on both nodes."
+                .into(),
+        );
+    }
+
+    local.gpus = vec![local_gpu0, peer_gpu];
+    local.cluster = Some(ClusterProbeInfo {
+        peer: peer_label.to_string(),
+        peer_system: peer.system.clone(),
+        combined_ram_total_gib,
+        combined_effective_budget_gib,
+        per_node_budget_gib: per_node_budget,
+        rails,
+    });
+    Ok(local)
+}
+
+#[cfg(feature = "cuda")]
+fn shell_escape_posix(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Detect local + peer hardware over SSH and local active RoCEv2 rails for `lunatic-local probe --peer <host>`.
+pub fn detect_cluster_host(peer_raw: &str) -> Result<HostInfo> {
+    #[cfg(not(feature = "cuda"))]
+    {
+        let _ = peer_raw;
+        bail!("`lunatic-local probe --peer` requires a CUDA build (--features cuda)");
+    }
+    #[cfg(feature = "cuda")]
+    {
+        let spec = cuda::cluster::PeerSpec::parse(peer_raw)?;
+        let ssh_host = match &spec {
+            cuda::cluster::PeerSpec::Ssh { host } => host.as_str(),
+            cuda::cluster::PeerSpec::Direct { .. } => spec.tcp_host(),
+        };
+        let peer_ipv4 = spec
+            .peer_ip_hint()
+            .and_then(|s| s.parse::<std::net::Ipv4Addr>().ok());
+        let rails: Vec<RoceRailSummary> = cuda::rdma::discover_roce_rails(peer_ipv4)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| {
+                let rate_path = format!(
+                    "/sys/class/infiniband/{}/ports/{}/rate",
+                    r.dev_name, r.port_num
+                );
+                let rate = std::fs::read_to_string(rate_path)
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                RoceRailSummary {
+                    dev_name: r.dev_name,
+                    port_num: r.port_num,
+                    netdev: r.netdev,
+                    ipv4: r.ipv4.map(|ip| ip.to_string()),
+                    active_mtu: r.active_mtu,
+                    rate,
+                }
+            })
+            .collect();
+
+        let remote_bin = match std::env::var("LUNATIC_PEER_BIN") {
+            Ok(v) if !v.trim().is_empty() => v.trim().to_string(),
+            _ => std::env::current_exe()
+                .context("resolve current executable path for remote peer probe")?
+                .to_string_lossy()
+                .into_owned(),
+        };
+        let remote_cmd = format!(
+            "env -u LUNATIC_PEER {} probe --json",
+            shell_escape_posix(&remote_bin)
+        );
+        let output = std::process::Command::new("ssh")
+            .args([
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=10",
+                "--",
+                ssh_host,
+                &remote_cmd,
+            ])
+            .output()
+            .with_context(|| format!("run ssh probe on peer '{ssh_host}'"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            bail!(
+                "peer probe via ssh '{ssh_host}' failed (status {}): {} (ensure '{}' exists on '{ssh_host}' or set LUNATIC_PEER_BIN)",
+                output.status,
+                stderr.trim(),
+                remote_bin
+            );
+        }
+        let stdout = String::from_utf8(output.stdout)
+            .with_context(|| format!("non-UTF-8 output from peer '{ssh_host}' probe"))?;
+        let peer_summary = parse_peer_probe_json(&stdout)
+            .with_context(|| format!("invalid JSON from peer '{ssh_host}' probe"))?;
+        let local = detect_host();
+        merge_cluster_host(local, &peer_summary, peer_raw.trim(), rails)
     }
 }
 
@@ -790,7 +1073,7 @@ pub fn render_probe(host: &HostInfo, opts: &ProbeOptions) -> Result<String> {
                 })
                 .collect()
         };
-        let payload = json!({
+        let mut payload = json!({
             "host": {
                 "os": host.os,
                 "os_version": host.os_version,
@@ -836,6 +1119,24 @@ pub fn render_probe(host: &HostInfo, opts: &ProbeOptions) -> Result<String> {
                 "tts": serialize_entries(ModelKind::Tts),
             }
         });
+        if let Some(c) = &host.cluster {
+            payload["cluster"] = json!({
+                "peer": c.peer,
+                "peer_system": c.peer_system,
+                "nodes": 2,
+                "combined_ram_total_gib": (c.combined_ram_total_gib * 100.0).round() / 100.0,
+                "combined_effective_budget_gib": (c.combined_effective_budget_gib * 100.0).round() / 100.0,
+                "per_node_budget_gib": (c.per_node_budget_gib * 100.0).round() / 100.0,
+                "roce_rails": c.rails.iter().map(|r| json!({
+                    "dev": r.dev_name,
+                    "port": r.port_num,
+                    "netdev": r.netdev,
+                    "ipv4": r.ipv4,
+                    "active_mtu": r.active_mtu,
+                    "rate": r.rate,
+                })).collect::<Vec<_>>(),
+            });
+        }
         return Ok(serde_json::to_string_pretty(&payload)? + "\n");
     }
 
@@ -919,6 +1220,44 @@ pub fn render_probe(host: &HostInfo, opts: &ProbeOptions) -> Result<String> {
         }
         None => {
             out.push_str("Target: none (no supported GPU/backend matched)\n");
+        }
+    }
+
+    if let Some(c) = &host.cluster {
+        let peer_sys = c
+            .peer_system
+            .as_deref()
+            .map(|s| format!(" · {s}"))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "Cluster: 2 nodes (local + {}){} · {:.1} GiB combined RAM · {:.1} GiB/node effective budget ({:.1} GiB total)\n",
+            c.peer,
+            peer_sys,
+            c.combined_ram_total_gib,
+            c.per_node_budget_gib,
+            c.combined_effective_budget_gib,
+        ));
+        if c.rails.is_empty() {
+            out.push_str("RDMA:    0 active RoCEv2 rails detected locally\n");
+        } else {
+            let desc: Vec<String> = c
+                .rails
+                .iter()
+                .map(|r| {
+                    let ip = r.ipv4.as_deref().unwrap_or("no-ipv4");
+                    let rate = r
+                        .rate
+                        .as_deref()
+                        .map(|s| format!(", {s}"))
+                        .unwrap_or_default();
+                    format!("{} ({}, {}, MTU {}{})", r.dev_name, r.netdev, ip, r.active_mtu, rate)
+                })
+                .collect();
+            out.push_str(&format!(
+                "RDMA:    {} active RoCEv2 rail(s): {}\n",
+                c.rails.len(),
+                desc.join(", ")
+            ));
         }
     }
 
@@ -1050,6 +1389,7 @@ fn detect_macos() -> HostInfo {
             cpu_asr,
             cpu_simd,
             cpu_threads,
+            cluster: None,
         };
     }
 
@@ -1108,6 +1448,7 @@ fn detect_macos() -> HostInfo {
         cpu_asr,
         cpu_simd,
         cpu_threads,
+        cluster: None,
     }
 }
 
@@ -1495,6 +1836,7 @@ fn detect_linux() -> HostInfo {
         cpu_asr,
         cpu_simd,
         cpu_threads,
+        cluster: None,
     }
 }
 
@@ -1587,11 +1929,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn qwen4exp_cuda_rows_with_slots_are_tp1_only_and_never_streaming() {
+    fn qwen4exp_cuda_rows_with_slots_allow_tp2_gguf_and_never_streaming() {
         let pair = mock_cuda_pair("NVIDIA GeForce RTX 3090", 24.0, (8, 6), "nvidia-ampere", 2);
         let opts = ProbeOptions { ctx: 4096, slots: 8, show_all: true, ..Default::default() };
         let rows: Vec<_> = evaluate_fit(&pair, &opts).into_iter().filter(|e| e.model.arch == "qwen4exp").collect();
-        assert!(rows.iter().all(|e| e.tp == 1), "TP>1 rows must be dropped for --slots > 1: {:?}", rows.iter().map(|e| e.tp).collect::<Vec<_>>());
+        assert!(rows.iter().any(|e| e.tp == 2), "GGUF Qwen4 rows should support TP=2 with --slots 8");
+        assert!(
+            rows.iter().all(|e| !matches!(e.quant.name, "MXFP8" | "NVFP4") || e.tp == 1),
+            "HF MXFP8/NVFP4 rows stay TP=1 for --slots > 1"
+        );
         // An oversized Q8_0 on a 16 GB card would stream at slots=1; with slots>1 it is a load error instead.
         let small = mock_cuda_pair("NVIDIA GeForce RTX 5060 Ti", 16.0, (12, 0), "nvidia-blackwell", 1);
         let one = ProbeOptions { ctx: 4096, slots: 1, show_all: true, ..Default::default() };
@@ -1636,6 +1982,7 @@ mod tests {
             cpu_asr: false,
             cpu_simd: None,
             cpu_threads: 1,
+            cluster: None,
         }
     }
 
@@ -1670,6 +2017,7 @@ mod tests {
             cpu_asr: false,
             cpu_simd: None,
             cpu_threads: 1,
+            cluster: None,
         }
     }
 
@@ -1848,6 +2196,25 @@ mod tests {
         assert!(e.status.runnable(), "qwen35-9b/NVFP4 on Intel Arc: {:?}", e.status);
         let e = row("qwen35-27b", "NVFP4");
         assert!(e.status.runnable(), "qwen35-27b/NVFP4 on Intel Arc: {:?}", e.status);
+        // MoE NVFP4 (Qwen3.6-35B-A3B) carries per-expert `.scale` hardware ids including intel-arc: the
+        // `.scale`-free 18.35 GiB FreedomAISVR GGUF runs resident on a 23 GiB heap (verified on Arc B390).
+        let e = row("qwen36-35b-a3b", "NVFP4");
+        assert!(e.status != FitStatus::TooLarge, "qwen36-35b-a3b/NVFP4 on Intel Arc: {:?}", e.status);
+    }
+
+    #[test]
+    fn nemotron_lightning_iq4xs_runnable_on_intel_arc() {
+        let mut host = mock_mac(32.0, 23.0);
+        host.matched_target_id = Some("intel-arc");
+        host.gpus[0].vendor = GpuVendor::Intel;
+        host.gpus[0].backend = BackendKind::Vulkan;
+        host.gpus[0].supports_asr = true;
+        let rows = evaluate_fit(&host, &ProbeOptions { show_all: true, ..Default::default() });
+        let e = rows
+            .iter()
+            .find(|e| e.model.id == "nemotron-35-lightning-30b-a3b" && e.quant.name == "IQ4_XS")
+            .expect("nemotron-35-lightning/IQ4_XS must be listed on Intel Arc");
+        assert!(e.status.runnable(), "nemotron-35-lightning/IQ4_XS on Intel Arc: {:?}", e.status);
     }
 
     #[test]
@@ -1992,10 +2359,12 @@ mod tests {
             );
             assert_eq!(
                 rows.iter().filter(|e| e.model.kind == ModelKind::Tts).count(),
-                8,
-                "{} must list the four Qwen3-TTS presets x 2 quants",
+                9,
+                "{} must list the four Qwen3-TTS presets x 2 quants plus Caramel-2 (Vulkan)",
                 target
             );
+            let c = rows.iter().find(|e| e.model.id == "caramel-2").expect("caramel-2 on Vulkan");
+            assert!(c.status.runnable(), "caramel-2 on {target}: {:?}", c.status);
         }
     }
 
@@ -2041,12 +2410,21 @@ mod tests {
                 .iter()
                 .all(|e| e.tp != 4 || matches!(e.model.arch, "muse-glimmer" | "qwen4exp" | "inkling2_loop" | "nemochonk")));
             let glimmer = entries.iter().filter(|e| e.model.arch == "muse-glimmer");
-            assert!(glimmer.clone().all(|e| e.tp == 1 || e.quant.name == "Q4_K"));
+            assert!(glimmer.clone().all(|e| e.tp == 1 || matches!(e.quant.name, "Q4_K" | "Q8_0")));
             let rows: Vec<_> = glimmer.filter(|e| e.quant.name == "Q4_K").collect();
             assert_eq!(rows.len(), 1);
             assert_eq!((rows[0].quant.name, rows[0].tp, rows[0].status.runnable()), ("Q4_K", tp, runnable));
             assert!(rows[0].hint.contains("greedy-only"));
         }
+        // Glimmer Q8_0 fits 2x/4x 24 GiB RTX 3090 via TP=2/4.
+        let host_2x3090 = mock_cuda_pair("RTX 3090", 24.0, (8, 6), "nvidia-ampere", 2);
+        let e2 = evaluate_fit(&host_2x3090, &opts);
+        let q8 = e2.iter().find(|e| e.model.arch == "muse-glimmer" && e.quant.name == "Q8_0").unwrap();
+        assert_eq!(q8.tp, 2);
+        assert!(q8.status.runnable());
+        // Inkling-2-Mini NVFP4 is listed on Ampere too.
+        let ink_nv = e2.iter().find(|e| e.model.arch == "inkling2_loop" && e.quant.name == "NVFP4").unwrap();
+        assert!(ink_nv.status.runnable());
         let host = mock_cuda_pair("RTX 5060 Ti", 16.0, (12, 0), "nvidia-blackwell", 2);
         let entries = evaluate_fit(&host, &opts);
         let nv = entries.iter().find(|e| e.model.arch == "muse-glimmer" && e.quant.name == "NVFP4").unwrap();
@@ -2055,9 +2433,9 @@ mod tests {
         let q4k = entries.iter().find(|e| e.model.arch == "muse-glimmer" && e.quant.name == "Q4_K").unwrap();
         assert_eq!(q4k.tp, 2);
         assert!(q4k.status.runnable());
-        // CUDA TP>1 is text-only; it must not borrow the AMD RDNA Vulkan-vision hint.
+        // CUDA TP>1 supports lazy Rank-0 CUDA vision; it must not borrow the AMD RDNA Vulkan-vision hint.
         assert!(!q4k.hint.contains("Vulkan mmproj vision"), "CUDA TP=2 hint: {}", q4k.hint);
-        assert!(q4k.hint.contains("text only"), "CUDA TP=2 hint: {}", q4k.hint);
+        assert!(q4k.hint.contains("lazy CUDA vision on Rank 0"), "CUDA TP=2 hint: {}", q4k.hint);
         let q5k = entries.iter().find(|e| e.model.arch == "muse-glimmer" && e.quant.name == "Q5_K_M").unwrap();
         assert_eq!(q5k.tp, 2);
         assert!(q5k.status.runnable());
@@ -2086,11 +2464,13 @@ mod tests {
                 .status
                 .runnable()
         );
-        // Slots > 64 and non-CUDA multi-slot (Apple Silicon Metal) remain rejected:
+        // Slots > 64 on CUDA and slots > 4 on Apple Silicon Metal are rejected (1..=4 allowed on Metal):
         let over_slots = ProbeOptions { slots: 65, ..opts };
         assert!(!evaluate_fit(&host, &over_slots).iter().any(|e| e.model.arch == "muse-glimmer"));
         let mac = mock_mac(128.0, 107.5);
-        assert!(!evaluate_fit(&mac, &multi_slot).iter().any(|e| e.model.arch == "muse-glimmer"));
+        assert!(evaluate_fit(&mac, &multi_slot).iter().any(|e| e.model.arch == "muse-glimmer"));
+        let mac_over = ProbeOptions { slots: 5, ..opts };
+        assert!(!evaluate_fit(&mac, &mac_over).iter().any(|e| e.model.arch == "muse-glimmer"));
 
         // Qwen4-35B-A3B Q8_0 (~36.2 GiB trunk) fits on 2x RTX 3090 (TP=2) and scales to 4x RTX 3090 (--tp 4)
         // or fits directly at TP=4 on 4x 16 GiB cards.
@@ -2166,7 +2546,7 @@ mod tests {
         for m in MODELS.iter().filter(|m| matches!(m.arch, "qwen35" | "qwen35moe")) {
             assert!(m.features.contains("--slots 1..64"), "{}: {}", m.id, m.features);
         }
-        // Batched slots are CUDA TP=1 only: more than 64 slots, Apple Silicon and TP>1 are single-slot.
+        // Batched slots: CUDA TP=1 up to 64, Apple Silicon Metal up to 8, TP>1 single-slot.
         let over = ProbeOptions {
             ctx: 32_768,
             slots: (QWEN35_MAX_SLOTS + 1) as u32,
@@ -2182,9 +2562,17 @@ mod tests {
             ..Default::default()
         };
         let mac = mock_mac(128.0, 107.5);
-        assert!(!evaluate_fit(&mac, &two)
+        for slots in [2u32, 4, 8] {
+            let mac_opts = ProbeOptions { ctx: 8192, slots, show_all: true, ..Default::default() };
+            let rows = evaluate_fit(&mac, &mac_opts);
+            assert!(rows.iter().any(|e| e.model.arch == "qwen35"), "mac qwen35 missing at slots={slots}");
+            assert!(rows.iter().any(|e| e.model.arch == "qwen35moe"), "mac qwen35moe missing at slots={slots}");
+            assert!(rows.iter().any(|e| e.model.arch == "qwen4exp"), "mac qwen4exp missing at slots={slots}");
+        }
+        let mac_nine = ProbeOptions { ctx: 8192, slots: 9, show_all: true, ..Default::default() };
+        assert!(!evaluate_fit(&mac, &mac_nine)
             .iter()
-            .any(|e| matches!(e.model.arch, "qwen35" | "qwen35moe")));
+            .any(|e| matches!(e.model.arch, "qwen35" | "qwen35moe" | "qwen4exp")));
         let pair = mock_cuda_pair("RTX 3090", 24.0, (8, 6), "nvidia-ampere", 2);
         assert!(evaluate_fit(&pair, &two)
             .iter()
@@ -2540,11 +2928,11 @@ mod tests {
         assert_eq!(v["matched_target"]["id"], "apple-silicon");
         assert!(!v["models"]["llm"].as_array().unwrap().is_empty());
         let asr_rows = v["models"]["asr"].as_array().unwrap();
-        assert_eq!(asr_rows.len(), 23); // 5 transcribers x 4 presets + Nemotron 3.5 Transcribe 30B IQ4_NL + diariser f16 + Voice ID embedder f16
+        assert_eq!(asr_rows.len(), 24); // 5 transcribers x 4 presets + Nemotron 3.5 Transcribe 30B IQ4_NL + diariser f16 + Voice ID embedder f16 + TinyASR int4
         let mut asr_models: Vec<&str> = asr_rows.iter().map(|r| r["model_id"].as_str().unwrap()).collect();
         asr_models.sort_unstable();
         asr_models.dedup();
-        assert_eq!(asr_models.len(), 8);
+        assert_eq!(asr_models.len(), 9);
         let diar: Vec<_> = asr_rows.iter().filter(|r| r["model_id"] == "nemotron-3-diarization").collect();
         assert_eq!(diar.len(), 1);
         assert_eq!(diar[0]["transcribes"], false);
@@ -2578,6 +2966,7 @@ mod tests {
             cpu_asr: true,
             cpu_simd: Some("avx2"),
             cpu_threads: 4,
+            cluster: None,
         }
     }
 
@@ -2594,8 +2983,8 @@ mod tests {
         let entries = evaluate_fit(&host, &opts);
         assert_eq!(
             entries.len(),
-            24,
-            "expected 7 Nano + 4 Full + 7 Whisper Turbo + 5 fitting Whisper Large v3 CPU rows + the Voice ID embedder, got {}",
+            25,
+            "expected 7 Nano + 4 Full + 7 Whisper Turbo + 5 fitting Whisper Large v3 CPU rows + Voice ID embedder + TinyASR, got {}",
             entries.len()
         );
         let count = |id: &str| entries.iter().filter(|e| e.model.id == id).count();
@@ -2604,6 +2993,7 @@ mod tests {
         assert_eq!(count("whisper-large-v3-turbo"), 7);
         assert_eq!(count("whisper-large-v3"), 5);
         assert_eq!(count("speechbrain-ecapa-voxceleb"), 1);
+        assert_eq!(count("tinyasr"), 1);
         for e in &entries {
             assert!(
                 matches!(
@@ -2613,6 +3003,7 @@ mod tests {
                         | "whisper-large-v3-turbo"
                         | "whisper-large-v3"
                         | "speechbrain-ecapa-voxceleb"
+                        | "tinyasr"
                 ),
                 "unexpected CPU ASR model {}",
                 e.model.id
@@ -2646,7 +3037,7 @@ mod tests {
         assert_eq!(text.contains("AVX-VNNI available"), unsigned);
         assert_eq!(text.contains("AVX-VNNI-INT8 available"), signed);
         let rows = v["models"]["asr"].as_array().unwrap();
-        assert_eq!(rows.len(), 24);
+        assert_eq!(rows.len(), 25);
         for row in rows {
             assert_eq!(row["target_id"], "x86-cpu");
             assert_eq!(row["memory_model"], "system_ram");
@@ -2668,13 +3059,14 @@ mod tests {
         let entries = evaluate_fit(&host, &ProbeOptions::default());
         assert!(entries.iter().any(|e| e.model.kind == ModelKind::Llm));
         let asr: Vec<_> = entries.iter().filter(|e| e.model.kind == ModelKind::Asr).collect();
-        assert_eq!(asr.len(), 29);
+        assert_eq!(asr.len(), 30);
         assert!(asr.iter().all(|e| matches!(e.model.id,
             "cohere-transcribe-2.0-nano"
                 | "cohere-transcribe-2.0"
                 | "whisper-large-v3-turbo"
                 | "whisper-large-v3"
                 | "speechbrain-ecapa-voxceleb"
+                | "tinyasr"
         ) && e.target_id == "x86-cpu"));
         let text = render_probe(&host, &ProbeOptions::default()).unwrap();
         assert!(!text.contains("ASR unavailable"));
@@ -2685,7 +3077,7 @@ mod tests {
         let json_str = render_probe(&host, &ProbeOptions { json: true, ..Default::default() }).unwrap();
         let v: Value = serde_json::from_str(&json_str).unwrap();
         assert!(!v["models"]["llm"].as_array().unwrap().is_empty());
-        assert_eq!(v["models"]["asr"].as_array().unwrap().len(), 29);
+        assert_eq!(v["models"]["asr"].as_array().unwrap().len(), 30);
 
         host.cpu_asr = false;
         host.cpu_simd = None;
@@ -2724,6 +3116,7 @@ mod tests {
             cpu_asr: false,
             cpu_simd: None,
             cpu_threads: 1,
+            cluster: None,
         };
         let entries = evaluate_fit(&host, &ProbeOptions::default());
         assert!(entries.iter().any(|e| e.model.id == "qwen4-35b-a3b" && e.quant.name == "NVFP4" && e.status == FitStatus::Recommended));
@@ -2916,6 +3309,7 @@ mod tests {
             cpu_asr: false,
             cpu_simd: None,
             cpu_threads: 1,
+            cluster: None,
         }
     }
 
@@ -3221,5 +3615,96 @@ mod tests {
             .unwrap();
             assert_eq!(cat["hardware"][0]["models"]["llm"][0]["vision"], vision, "{target}");
         }
+    }
+
+    #[test]
+    fn dgx_spark_cluster_peer_probe_merges_two_nodes_and_enables_tp2() {
+        let local = mock_sm121_host("NVIDIA GB10", 128.0, 115.2, "nvidia-dgx-spark");
+        assert_eq!(local.supported_tp_degrees(), vec![1]);
+        // Build peer JSON by rendering another DGX Spark with slightly smaller free budget.
+        let peer_host = mock_sm121_host("NVIDIA GB10", 128.0, 112.0, "nvidia-dgx-spark");
+        let peer_json = render_probe(
+            &peer_host,
+            &ProbeOptions {
+                json: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let peer_summary = parse_peer_probe_json(&peer_json).unwrap();
+        assert_eq!(peer_summary.matched_target_id.as_deref(), Some("nvidia-dgx-spark"));
+        assert!((peer_summary.ram_total_gib - 128.0).abs() < 0.05);
+
+        let rails = vec![
+            RoceRailSummary {
+                dev_name: "rocep1s0f1".into(),
+                port_num: 1,
+                netdev: "enp1s0f1np1".into(),
+                ipv4: Some("192.168.100.10".into()),
+                active_mtu: 1024,
+                rate: Some("200 Gb/sec (4X HDR)".into()),
+            },
+            RoceRailSummary {
+                dev_name: "roceP2p1s0f1".into(),
+                port_num: 1,
+                netdev: "enP2p1s0f1np1".into(),
+                ipv4: Some("192.168.100.10".into()),
+                active_mtu: 1024,
+                rate: Some("200 Gb/sec (4X HDR)".into()),
+            },
+        ];
+
+        let cluster = merge_cluster_host(local, &peer_summary, "sparky2", rails).unwrap();
+        assert_eq!(cluster.gpus.len(), 2);
+        assert_eq!(cluster.supported_tp_degrees(), vec![1, 2]);
+        assert!((cluster.budget_per_gpu_gib(2) - 112.0).abs() < 0.05);
+
+        // Qwen3.8-Flash-Next Q8_0 (124.6 GiB trunk) cannot fit resident on 1 Spark (112 GiB)
+        // and promotes cleanly to TP=2 with `--peer sparky2` on the 256 GiB cluster.
+        let entries = evaluate_fit(&cluster, &ProbeOptions::default());
+        let flash_q8 = entries
+            .iter()
+            .find(|e| e.model.id == "qwen38-flash-next" && e.quant.name == "Q8_0")
+            .expect("qwen38-flash-next Q8_0 row present");
+        assert_eq!(flash_q8.tp, 2);
+        assert!(flash_q8.status.runnable());
+        assert!(
+            flash_q8.hint.contains("--peer sparky2"),
+            "cluster TP=2 hint must reference --peer sparky2: {}",
+            flash_q8.hint
+        );
+        assert!(
+            !flash_q8.hint.contains("--devices 0,1"),
+            "cluster TP=2 hint must not suggest local --devices 0,1: {}",
+            flash_q8.hint
+        );
+        assert!(
+            flash_q8.hint.contains("single slot only") && !flash_q8.hint.contains("--slots 1..64"),
+            "cluster TP=2 hint must advertise single slot only: {}",
+            flash_q8.hint
+        );
+
+        // JSON output includes the `cluster` metadata block and 2 GPUs.
+        let json_out = render_probe(
+            &cluster,
+            &ProbeOptions {
+                json: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(&json_out).unwrap();
+        assert_eq!(v["gpus"].as_array().unwrap().len(), 2);
+        assert_eq!(v["tp_degrees"], json!([1, 2]));
+        assert_eq!(v["cluster"]["peer"], "sparky2");
+        assert_eq!(v["cluster"]["nodes"], 2);
+        assert_eq!(v["cluster"]["roce_rails"].as_array().unwrap().len(), 2);
+        assert!((v["cluster"]["combined_ram_total_gib"].as_f64().unwrap() - 256.0).abs() < 0.1);
+
+        // Human text output mentions Cluster and RDMA rails.
+        let text_out = render_probe(&cluster, &ProbeOptions::default()).unwrap();
+        assert!(text_out.contains("Cluster: 2 nodes (local + sparky2)"));
+        assert!(text_out.contains("RDMA:    2 active RoCEv2 rail(s)"));
+        assert!(text_out.contains("rocep1s0f1"));
     }
 }

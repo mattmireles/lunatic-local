@@ -11,7 +11,7 @@
 
 use crate::dspark_gpu::DsparkGpu;
 use crate::inkling::InklingConfig;
-use crate::sample::{accept_or_resample_f32, sample as sample_logits, Rng, SampleCfg};
+use crate::sample::{accept_or_resample_f32, sample as sample_logits, sample_penalized, PresencePenalty, Rng, SampleCfg};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SpecStats {
@@ -25,9 +25,11 @@ pub struct SpecStats {
     /// Filled by the Qwen4 decode loop only.
     pub log: crate::qwen4_spec::DecodeLog,
 }
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use gguf::Gguf;
 use kernels::inkling::*;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use quant::{dequant_row, Canonical};
 use sidecar::Sidecar;
 use std::cell::{Cell, RefCell};
@@ -520,6 +522,15 @@ impl PrefillPlan {
     }
 }
 
+/// Minimum prompt length cached in a batched slot's per-slot prefix snapshot (`--slots > 1`).
+const INK_BATCH_PREFIX_MIN: usize = 16;
+
+struct InkBatchSlotSnap {
+    i_conv: usize,
+    i_swa_k: usize,
+    i_swa_v: usize,
+}
+
 pub struct InklingGpu {
     pub cfg: InklingConfig,
     pub ctx: u32,
@@ -537,7 +548,13 @@ pub struct InklingGpu {
     cmd_ms_batches: Vec<RecordedCmd>,
     conv_meta_slot: u32,
     swa_per_seq_pages: u32,
+    swa_per_seq_bytes: u64,
     full_per_seq_pages: u32,
+    msg_model_tok_id: Option<u32>,
+    /// Per-slot frozen post-prefill conv/SWA snapshots (`--slots > 1`; empty when `LUNATIC_NO_BATCH_PREFIX=1`).
+    slot_prefix_snaps: Vec<InkBatchSlotSnap>,
+    slot_prefix_tokens: RefCell<Vec<Vec<u32>>>,
+    last_batch_prefix_hits: RefCell<Vec<usize>>,
     /// Pre-recorded 4-step M=1 output head (DEPTH_MIX_NORM_Q -> lm_head -> softcap -> argmax)
     cmd_out_head_m1: RecordedCmd,
     /// Pre-recorded 1-copy command buffers committing conv_snap[0..batch_m] -> live conv_state (~36 us)
@@ -581,6 +598,18 @@ pub struct InklingGpu {
     last_prefix_len: Cell<usize>,
     prompt_hints: RefCell<prefix_cache::PromptHints>,
     last_prefix_report: RefCell<prefix_cache::PrefixReport>,
+    kv_snapshot: Option<(PathBuf, [u64; 3])>,
+}
+
+fn ink_kv_snapshot_ident(path: &Path) -> [u64; 3] {
+    let md = std::fs::metadata(path).ok();
+    let name = path.file_name().map_or(&b""[..], |n| n.as_encoded_bytes());
+    let mtime = md
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    [prefix_cache::fnv1a64(name), md.as_ref().map_or(0, |m| m.len()), mtime]
 }
 
 fn push_pipe(pipes: &mut Vec<Pipe>, p: Pipe) -> usize {
@@ -997,10 +1026,32 @@ impl InklingGpu {
         let full_per_seq_pages = (full_per_seq_u32 >> 16) as u32;
         let swa_u32s = n_seq_slots as u64 * swa_per_seq_u32;
         let full_u32s = n_seq_slots as u64 * full_per_seq_u32;
+        let swa_per_seq_bytes = swa_per_seq_u32 * 4;
         let i_k_swa = alloc_f32(&mut keep, gpu, swa_u32s.max(1) as usize)?;
         let i_v_swa = alloc_f32(&mut keep, gpu, swa_u32s.max(1) as usize)?;
         let i_k_full = alloc_f32(&mut keep, gpu, full_u32s.max(1) as usize)?;
         let i_v_full = alloc_f32(&mut keep, gpu, full_u32s.max(1) as usize)?;
+
+        let no_batch_prefix = matches!(
+            std::env::var("LUNATIC_NO_BATCH_PREFIX").ok().as_deref(),
+            Some("1" | "true")
+        );
+        let mut slot_prefix_snaps = Vec::new();
+        if n_seq_slots > 1 && !no_batch_prefix {
+            slot_prefix_snaps.reserve(n_seq_slots);
+            for _ in 0..n_seq_slots {
+                let i_conv = alloc_f32(&mut keep, gpu, conv_state_floats)?;
+                let i_swa_k = alloc_f32(&mut keep, gpu, swa_per_seq_u32.max(1) as usize)?;
+                let i_swa_v = alloc_f32(&mut keep, gpu, swa_per_seq_u32.max(1) as usize)?;
+                slot_prefix_snaps.push(InkBatchSlotSnap { i_conv, i_swa_k, i_swa_v });
+            }
+        }
+        let msg_model_tok_id = g
+            .vocab
+            .tokens
+            .iter()
+            .position(|t| t == "<|message_model|>")
+            .map(|i| i as u32);
 
         // ---- Upload the 24 physical layers ONCE ----
         let load_dense = |keep: &mut Vec<Buf>, name: &str| -> Result<DenseW> {
@@ -1693,7 +1744,12 @@ impl InklingGpu {
             cmd_ms_batches,
             conv_meta_slot,
             swa_per_seq_pages,
+            swa_per_seq_bytes,
             full_per_seq_pages,
+            msg_model_tok_id,
+            slot_prefix_snaps,
+            slot_prefix_tokens: RefCell::new(vec![Vec::new(); n_seq_slots]),
+            last_batch_prefix_hits: RefCell::new(Vec::new()),
             cmd_out_head_m1,
             cmd_commit_conv,
             i_dummy,
@@ -1731,7 +1787,461 @@ impl InklingGpu {
             last_prefix_len: Cell::new(0),
             prompt_hints: RefCell::new(prefix_cache::PromptHints::default()),
             last_prefix_report: RefCell::new(prefix_cache::PrefixReport::default()),
+            kv_snapshot: std::env::var("LUNATIC_KV_SNAPSHOT")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(|s| (PathBuf::from(s), ink_kv_snapshot_ident(&g.path))),
         })
+    }
+
+    pub fn set_kv_snapshot(&mut self, path: Option<PathBuf>, gguf_path: &Path) {
+        self.kv_snapshot = path.map(|p| (p, ink_kv_snapshot_ident(gguf_path)));
+    }
+
+    fn kv_snapshot_header(&self, ident: [u64; 3], has_draft: bool) -> Vec<u8> {
+        const MAGIC: u32 = u32::from_le_bytes(*b"INKS");
+        const VERSION: u32 = 1;
+        let full_row = self.kvw2_u64() * 4;
+        let mut w = Vec::with_capacity(8 * 12);
+        let mut put = |v: u64| w.extend_from_slice(&v.to_le_bytes());
+        put(MAGIC as u64 | ((VERSION as u64) << 32));
+        for v in ident.into_iter().chain([
+            self.ctx as u64,
+            self.n_seq_slots as u64,
+            self.conv_state_bytes as u64,
+            self.swa_per_seq_bytes,
+            self.full_slot_idx.len() as u64,
+            full_row,
+            has_draft as u64,
+        ]) {
+            put(v);
+        }
+        w
+    }
+
+    /// Persist prefix cache entries (`--slots 1`, including optional `DsparkGpu` draft snapshot,
+    /// zero GPU copies) or populated batched slots (`--slots > 1`) atomically to `<path>`.
+    pub fn save_kv_snapshot(&self, gpu: &Gpu, has_draft: bool) -> Result<bool> {
+        let Some((path, ident)) = self.kv_snapshot.clone() else {
+            return Ok(false);
+        };
+        if self.n_seq_slots > 1 {
+            return self.save_kv_snapshot_batched(gpu, &path, ident, has_draft);
+        }
+        let t0 = std::time::Instant::now();
+        let cache = self.prefix_cache.borrow();
+        let mut candidates: Vec<usize> = cache
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                e.tokens.len() >= prefix_cache::MIN_ANCHOR_LEN && (!has_draft || e.draft.is_some())
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if candidates.is_empty() {
+            eprintln!("Inkling: kv snapshot skipped: no prefix cache entries are populated");
+            return Ok(false);
+        }
+        // Keep up to 2 entries (longest + second-longest or PinnedBase) so both thinking-on and
+        // reasoning_effort=none follow-ups hit without bloating /dev/shm on FP16 Inkling KV.
+        let mut picked: Vec<usize> = Vec::with_capacity(2);
+        candidates.sort_by(|&a, &b| {
+            cache.entries[b]
+                .tokens
+                .len()
+                .cmp(&cache.entries[a].tokens.len())
+                .then_with(|| cache.entries[b].last_used_tick.cmp(&cache.entries[a].last_used_tick))
+        });
+        for idx in candidates {
+            if picked.len() >= 2 {
+                break;
+            }
+            if !picked.contains(&idx) {
+                picked.push(idx);
+            }
+        }
+
+        let tmp = path.with_extension("tmp");
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        }
+        let file = std::fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
+        let mut out = std::io::BufWriter::new(file);
+        let write_u64 = |out: &mut std::io::BufWriter<std::fs::File>, v: u64| -> Result<()> {
+            out.write_all(&v.to_le_bytes())?;
+            Ok(())
+        };
+        let write_blob = |out: &mut std::io::BufWriter<std::fs::File>, b: &[u8]| -> Result<()> {
+            out.write_all(&(b.len() as u64).to_le_bytes())?;
+            out.write_all(b)?;
+            Ok(())
+        };
+
+        out.write_all(&self.kv_snapshot_header(ident, has_draft))?;
+        write_u64(&mut out, cache.tick)?;
+        write_u64(&mut out, picked.len() as u64)?;
+        let mut max_toks = 0usize;
+        for &idx in &picked {
+            let e = &cache.entries[idx];
+            max_toks = max_toks.max(e.tokens.len());
+            write_u64(&mut out, e.kind as u64)?;
+            write_u64(&mut out, e.last_used_tick)?;
+            write_u64(&mut out, e.tokens.len() as u64)?;
+            out.write_all(bytemuck::cast_slice(&e.tokens))?;
+            out.write_all(&e.conv)?;
+            out.write_all(&e.swa_k)?;
+            out.write_all(&e.swa_v)?;
+            for (kb, vb) in e.full_k.iter().zip(&e.full_v) {
+                out.write_all(kb)?;
+                out.write_all(vb)?;
+            }
+            match &e.draft {
+                Some(ds) => {
+                    write_u64(&mut out, 1)?;
+                    write_u64(&mut out, ds.k_rows.len() as u64)?;
+                    for (kr, vr) in ds.k_rows.iter().zip(&ds.v_rows) {
+                        write_blob(&mut out, kr)?;
+                        write_blob(&mut out, vr)?;
+                    }
+                    write_blob(&mut out, &ds.f_rnn)?;
+                    write_blob(&mut out, &ds.state_w1)?;
+                }
+                None => write_u64(&mut out, 0)?,
+            }
+        }
+        out.flush()?;
+        drop(out);
+        let size = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+        std::fs::rename(&tmp, &path)?;
+        eprintln!(
+            "Inkling: wrote kv snapshot {} ({} entries, max {} tokens, draft={}, {:.1} MiB) in {:.1} ms",
+            path.display(),
+            picked.len(),
+            max_toks,
+            has_draft,
+            size as f64 / (1u64 << 20) as f64,
+            t0.elapsed().as_secs_f64() * 1e3
+        );
+        Ok(true)
+    }
+
+    fn save_kv_snapshot_batched(&self, gpu: &Gpu, path: &Path, ident: [u64; 3], has_draft: bool) -> Result<bool> {
+        let t0 = std::time::Instant::now();
+        let toks_guard = self.slot_prefix_tokens.borrow();
+        let populated: Vec<usize> = toks_guard
+            .iter()
+            .enumerate()
+            .filter(|(s, t)| *s < self.slot_prefix_snaps.len() && t.len() >= INK_BATCH_PREFIX_MIN)
+            .map(|(i, _)| i)
+            .collect();
+        if populated.is_empty() {
+            eprintln!("Inkling: kv snapshot skipped: no batched slot snapshot is populated");
+            return Ok(false);
+        }
+        let n_full = self.full_slot_idx.len();
+        let full_row = self.kvw2_u64() * 4;
+        let full_stride = self.ctx as u64 * full_row;
+        let full_per_seq_bytes = n_full as u64 * full_stride;
+        let max_len = populated.iter().map(|&s| toks_guard[s].len()).max().unwrap_or(0);
+        let stage_bytes = (self.conv_state_bytes as u64)
+            .max(self.swa_per_seq_bytes)
+            .max(max_len as u64 * full_row)
+            .max(16);
+        let stage = gpu.alloc_readback(stage_bytes)?;
+        let mut buf = vec![0u8; stage.size as usize];
+
+        let tmp = path.with_extension("tmp");
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        }
+        let file = std::fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
+        let mut out = std::io::BufWriter::new(file);
+        out.write_all(&self.kv_snapshot_header(ident, has_draft))?;
+        out.write_all(&(populated.len() as u64).to_le_bytes())?;
+
+        let mut total_toks = 0usize;
+        for &s in &populated {
+            let toks = &toks_guard[s];
+            let len = toks.len();
+            total_toks += len;
+            let snap = &self.slot_prefix_snaps[s];
+            out.write_all(&(s as u64).to_le_bytes())?;
+            out.write_all(&(len as u64).to_le_bytes())?;
+            out.write_all(bytemuck::cast_slice(toks))?;
+
+            for (src, nbytes) in [
+                (&self.keep[snap.i_conv], self.conv_state_bytes as u64),
+                (&self.keep[snap.i_swa_k], self.swa_per_seq_bytes),
+                (&self.keep[snap.i_swa_v], self.swa_per_seq_bytes),
+            ] {
+                gpu.run_items(&[Item::Copy(src, 0, &stage, 0, nbytes)], 1)?;
+                gpu.read_buf_at(&stage, 0, &mut buf[..nbytes as usize])?;
+                out.write_all(&buf[..nbytes as usize])?;
+            }
+            let kv_bytes = len as u64 * full_row;
+            let seq_base = s as u64 * full_per_seq_bytes;
+            for visit in 0..n_full as u64 {
+                let off = seq_base + visit * full_stride;
+                for src in [&self.keep[self.i_k_full], &self.keep[self.i_v_full]] {
+                    gpu.run_items(&[Item::Copy(src, off, &stage, 0, kv_bytes)], 1)?;
+                    gpu.read_buf_at(&stage, 0, &mut buf[..kv_bytes as usize])?;
+                    out.write_all(&buf[..kv_bytes as usize])?;
+                }
+            }
+        }
+        out.flush()?;
+        drop(out);
+        let size = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+        std::fs::rename(&tmp, &path)?;
+        drop(stage);
+        drop(buf);
+        gpu.allocated.fetch_sub(stage_bytes, std::sync::atomic::Ordering::Relaxed);
+        eprintln!(
+            "Inkling: wrote batched kv snapshot {} ({} slots, {total_toks} tokens, {:.1} MiB) in {:.1} ms",
+            path.display(),
+            populated.len(),
+            size as f64 / (1u64 << 20) as f64,
+            t0.elapsed().as_secs_f64() * 1e3
+        );
+        Ok(true)
+    }
+
+    /// Reload prefix cache entries (`--slots 1`) or batched slot snapshots (`--slots > 1`) saved
+    /// by the previous process. Missing/mismatched/corrupt files log and start cold cleanly.
+    pub fn restore_kv_snapshot(&self, gpu: &Gpu, has_draft: bool) -> Result<bool> {
+        let Some((path, ident)) = self.kv_snapshot.clone() else {
+            return Ok(false);
+        };
+        let t0 = std::time::Instant::now();
+        let Ok(bytes) = std::fs::read(&path) else {
+            return Ok(false);
+        };
+        let header = self.kv_snapshot_header(ident, has_draft);
+        let mut pos = 0usize;
+        if bytes.get(0..header.len()) != Some(header.as_slice()) {
+            eprintln!(
+                "Inkling: kv snapshot {} ignored: written for a different model, context, slots, drafter or KV geometry",
+                path.display()
+            );
+            return Ok(false);
+        }
+        pos += header.len();
+        let res = if self.n_seq_slots > 1 {
+            self.apply_kv_snapshot_batched(gpu, &bytes, pos, &path, t0)
+        } else {
+            self.apply_kv_snapshot_single(&bytes, pos, &path, t0)
+        };
+        match res {
+            Ok(ok) => Ok(ok),
+            Err(e) => {
+                eprintln!("Inkling: kv snapshot {} ignored: {e:#}", path.display());
+                Ok(false)
+            }
+        }
+    }
+
+    fn apply_kv_snapshot_single(
+        &self,
+        bytes: &[u8],
+        mut pos: usize,
+        path: &Path,
+        t0: std::time::Instant,
+    ) -> Result<bool> {
+        use prefix_cache::AnchorKind;
+        let take = |pos: &mut usize, n: usize| -> Result<&[u8]> {
+            let s = bytes.get(*pos..pos.saturating_add(n)).context("truncated snapshot")?;
+            *pos += n;
+            Ok(s)
+        };
+        let read_u64 = |pos: &mut usize| -> Result<u64> {
+            Ok(u64::from_le_bytes(take(pos, 8)?.try_into()?))
+        };
+        let read_blob = |pos: &mut usize| -> Result<Vec<u8>> {
+            let n = read_u64(pos)? as usize;
+            Ok(take(pos, n)?.to_vec())
+        };
+        let tick = read_u64(&mut pos)?;
+        let n_entries = read_u64(&mut pos)? as usize;
+        ensure!(n_entries >= 1 && n_entries <= 3, "{n_entries} entries");
+        let n_full = self.full_slot_idx.len();
+        let full_row = (self.kvw2_u64() * 4) as usize;
+        let swa_bytes = self.swa_per_seq_bytes as usize;
+        let mut parsed = Vec::with_capacity(n_entries);
+        let mut max_toks = 0usize;
+        for _ in 0..n_entries {
+            let kind = match read_u64(&mut pos)? {
+                0 => AnchorKind::GenEnd,
+                1 => AnchorKind::Periodic,
+                2 => AnchorKind::Structural,
+                3 => AnchorKind::PromptEnd,
+                4 => AnchorKind::PinnedBase,
+                k => bail!("anchor kind {k}"),
+            };
+            let entry_tick = read_u64(&mut pos)?;
+            let tok_len = read_u64(&mut pos)? as usize;
+            ensure!(
+                tok_len >= prefix_cache::MIN_ANCHOR_LEN && tok_len <= self.ctx as usize,
+                "entry holds {tok_len} tokens (ctx {})",
+                self.ctx
+            );
+            max_toks = max_toks.max(tok_len);
+            let tokens: Vec<u32> = take(&mut pos, tok_len * 4)?
+                .chunks_exact(4)
+                .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+                .collect();
+            let conv = take(&mut pos, self.conv_state_bytes)?.to_vec();
+            let swa_k = take(&mut pos, swa_bytes)?.to_vec();
+            let swa_v = take(&mut pos, swa_bytes)?.to_vec();
+            let mut full_k = Vec::with_capacity(n_full);
+            let mut full_v = Vec::with_capacity(n_full);
+            for _ in 0..n_full {
+                full_k.push(take(&mut pos, tok_len * full_row)?.to_vec());
+                full_v.push(take(&mut pos, tok_len * full_row)?.to_vec());
+            }
+            let draft = match read_u64(&mut pos)? {
+                0 => None,
+                1 => {
+                    let n_layers = read_u64(&mut pos)? as usize;
+                    ensure!(n_layers <= 64, "too many draft layers {n_layers}");
+                    let mut k_rows = Vec::with_capacity(n_layers);
+                    let mut v_rows = Vec::with_capacity(n_layers);
+                    for _ in 0..n_layers {
+                        k_rows.push(read_blob(&mut pos)?);
+                        v_rows.push(read_blob(&mut pos)?);
+                    }
+                    let f_rnn = read_blob(&mut pos)?;
+                    let state_w1 = read_blob(&mut pos)?;
+                    Some(crate::dspark_gpu::DraftPrefixSnapshot { k_rows, v_rows, f_rnn, state_w1 })
+                }
+                v => bail!("invalid draft flag {v}"),
+            };
+            let approx_bytes = tokens.len() * 4
+                + conv.len()
+                + swa_k.len()
+                + swa_v.len()
+                + full_k.iter().map(Vec::len).sum::<usize>()
+                + full_v.iter().map(Vec::len).sum::<usize>()
+                + draft.as_ref().map_or(0, draft_snapshot_bytes);
+            parsed.push(InklingPrefixEntry {
+                tokens,
+                conv,
+                swa_k,
+                swa_v,
+                full_k,
+                full_v,
+                draft,
+                kind,
+                approx_bytes,
+                last_used_tick: entry_tick,
+            });
+        }
+        ensure!(pos == bytes.len(), "{} trailing bytes", bytes.len() - pos);
+
+        let mut cache = self.prefix_cache.borrow_mut();
+        let total: usize = parsed.iter().map(|e| e.approx_bytes).sum();
+        ensure!(
+            total <= cache.max_bytes,
+            "snapshot needs {} MiB > prefix cache budget {} MiB",
+            total >> 20,
+            cache.max_bytes >> 20
+        );
+        cache.entries = parsed;
+        cache.total_bytes = total;
+        cache.tick = tick;
+        eprintln!(
+            "Inkling: restored kv snapshot {} ({n_entries} entries, max {max_toks} tokens, {:.1} MiB) in {:.1} ms",
+            path.display(),
+            bytes.len() as f64 / (1u64 << 20) as f64,
+            t0.elapsed().as_secs_f64() * 1e3
+        );
+        Ok(true)
+    }
+
+    fn apply_kv_snapshot_batched(
+        &self,
+        gpu: &Gpu,
+        bytes: &[u8],
+        mut pos: usize,
+        path: &Path,
+        t0: std::time::Instant,
+    ) -> Result<bool> {
+        ensure!(!self.slot_prefix_snaps.is_empty(), "batched prefix snapshots are disabled");
+        let take = |pos: &mut usize, n: usize| -> Result<&[u8]> {
+            let s = bytes.get(*pos..pos.saturating_add(n)).context("truncated snapshot")?;
+            *pos += n;
+            Ok(s)
+        };
+        let read_u64 = |pos: &mut usize| -> Result<u64> {
+            Ok(u64::from_le_bytes(take(pos, 8)?.try_into()?))
+        };
+        let n_saved = read_u64(&mut pos)? as usize;
+        ensure!(n_saved >= 1 && n_saved <= self.slot_prefix_snaps.len(), "{n_saved} slots");
+        let n_full = self.full_slot_idx.len();
+        let full_row = (self.kvw2_u64() * 4) as usize;
+        let swa_bytes = self.swa_per_seq_bytes as usize;
+        struct ParsedSlot<'a> {
+            slot: usize,
+            tokens: Vec<u32>,
+            conv: &'a [u8],
+            swa_k: &'a [u8],
+            swa_v: &'a [u8],
+            full_kv: Vec<(&'a [u8], &'a [u8])>,
+        }
+        let mut parsed = Vec::with_capacity(n_saved);
+        let mut seen = vec![false; self.slot_prefix_snaps.len()];
+        for _ in 0..n_saved {
+            let slot = read_u64(&mut pos)? as usize;
+            let len = read_u64(&mut pos)? as usize;
+            ensure!(slot < self.slot_prefix_snaps.len() && !seen[slot], "invalid or duplicate slot {slot}");
+            seen[slot] = true;
+            ensure!(
+                len >= INK_BATCH_PREFIX_MIN && len <= self.ctx as usize,
+                "slot {slot} holds {len} tokens (ctx {})",
+                self.ctx
+            );
+            let tokens: Vec<u32> = take(&mut pos, len * 4)?
+                .chunks_exact(4)
+                .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+                .collect();
+            let conv = take(&mut pos, self.conv_state_bytes)?;
+            let swa_k = take(&mut pos, swa_bytes)?;
+            let swa_v = take(&mut pos, swa_bytes)?;
+            let mut full_kv = Vec::with_capacity(n_full);
+            for _ in 0..n_full {
+                let kb = take(&mut pos, len * full_row)?;
+                let vb = take(&mut pos, len * full_row)?;
+                full_kv.push((kb, vb));
+            }
+            parsed.push(ParsedSlot { slot, tokens, conv, swa_k, swa_v, full_kv });
+        }
+        ensure!(pos == bytes.len(), "{} trailing bytes", bytes.len() - pos);
+
+        let full_stride = self.ctx as u64 * full_row as u64;
+        let full_per_seq_bytes = n_full as u64 * full_stride;
+        let mut toks_guard = self.slot_prefix_tokens.borrow_mut();
+        let mut total_toks = 0usize;
+        for ps in parsed {
+            let snap = &self.slot_prefix_snaps[ps.slot];
+            gpu.write_buf_at(&self.keep[snap.i_conv], 0, ps.conv)?;
+            gpu.write_buf_at(&self.keep[snap.i_swa_k], 0, ps.swa_k)?;
+            gpu.write_buf_at(&self.keep[snap.i_swa_v], 0, ps.swa_v)?;
+            let seq_base = ps.slot as u64 * full_per_seq_bytes;
+            for (visit, (kb, vb)) in ps.full_kv.iter().enumerate() {
+                let off = seq_base + visit as u64 * full_stride;
+                gpu.write_buf_at(&self.keep[self.i_k_full], off, kb)?;
+                gpu.write_buf_at(&self.keep[self.i_v_full], off, vb)?;
+            }
+            total_toks += ps.tokens.len();
+            toks_guard[ps.slot] = ps.tokens;
+        }
+        eprintln!(
+            "Inkling: restored batched kv snapshot {} ({n_saved} slots, {total_toks} tokens, {:.1} MiB) in {:.1} ms",
+            path.display(),
+            bytes.len() as f64 / (1u64 << 20) as f64,
+            t0.elapsed().as_secs_f64() * 1e3
+        );
+        Ok(true)
     }
 
     pub fn num_steps(&self) -> usize {
@@ -1824,6 +2334,10 @@ impl InklingGpu {
 
     pub fn reset_state(&self, gpu: &Gpu) -> Result<()> {
         gpu.write_buf(&self.keep[self.i_conv_state], &vec![0u8; self.conv_state_bytes])?;
+        for t in self.slot_prefix_tokens.borrow_mut().iter_mut() {
+            t.clear();
+        }
+        self.last_batch_prefix_hits.borrow_mut().clear();
         Ok(())
     }
 
@@ -3169,50 +3683,54 @@ impl InklingGpu {
         gpu.write_buf_at(&self.keep[self.i_conv_state], meta_byte_off, bytemuck::cast_slice(seq_slots))
     }
 
-    /// Ragged INT8-WMMA multi-prompt prefill across `prompts = &[(seq_slot, prompt_ids), ...]`.
-    /// Processes all prompts packed together in `t_cap`-token WMMA chunks (zero padding!) and
-    /// computes `lm_head` argmax ONLY on each prompt's final token!
-    pub fn prefill_ragged_slots(&self, gpu: &Gpu, prompts: &[(usize, &[u32])]) -> Result<(Vec<u32>, f64)> {
-        if prompts.is_empty() {
-            return Ok((Vec::new(), 0.0));
+    /// Return the candidate slot holding the longest strict proper cached prefix of `ids`
+    /// (`>= INK_BATCH_PREFIX_MIN` tokens), or `None` when no candidate matches.
+    pub fn batched_slot_hint(&self, ids: &[u32], candidates: &[usize]) -> Option<usize> {
+        if self.slot_prefix_snaps.is_empty() || ids.len() <= INK_BATCH_PREFIX_MIN {
+            return None;
         }
-        if prompts.len() > 64 {
-            bail!("prefill_ragged_slots supports up to 64 prompts per call, got {}", prompts.len());
-        }
-        let p = self.ensure_prefill_plan(gpu)?;
-        let vh = p.v_head.as_ref().context("WMMA verify head unavailable")?;
+        let toks = self.slot_prefix_tokens.borrow();
+        candidates
+            .iter()
+            .copied()
+            .filter_map(|sl| {
+                let cached = toks.get(sl)?;
+                if cached.len() >= INK_BATCH_PREFIX_MIN && ids.len() > cached.len() && ids.starts_with(cached) {
+                    Some((cached.len(), sl))
+                } else {
+                    None
+                }
+            })
+            .max_by_key(|&(len, _)| len)
+            .map(|(_, sl)| sl)
+    }
+
+    /// Cached prefix length reused by the most recent `prefill_ragged_slots` slot (0 on cold prefill).
+    pub fn last_batch_prefix_hit(&self) -> usize {
+        self.last_batch_prefix_hits.borrow().last().copied().unwrap_or(0)
+    }
+
+    /// Per-slot cached prefix lengths reused by the most recent `prefill_ragged_slots` call.
+    pub fn last_batch_prefix_hits(&self) -> Vec<usize> {
+        self.last_batch_prefix_hits.borrow().clone()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_ragged_chunks(
+        &self,
+        gpu: &Gpu,
+        p: &PrefillPlan,
+        vh: &VerifyOutHead,
+        conv_floats: u32,
+        ms_f1: f32,
+        flat_tok: &[u32],
+        flat_pos: &[u32],
+        flat_seq: &[u32],
+        final_rows: &[(usize, usize)], // (prompt_idx, global_tok_idx)
+        out_first: &mut [u32],
+    ) -> Result<f64> {
         let e = self.cfg.n_embd;
-        let conv_floats = (self.conv_state_bytes / 4) as u32;
-        let ms_f1 = f32::from_bits((conv_floats / 64) | (self.conv_meta_slot << 16));
-
-        // Flatten all prompt tokens; chunk by p.t_cap while tracking which chunk holds each prompt's final token.
-        let total_toks: usize = prompts.iter().map(|(_, ids)| ids.len()).sum();
-        let mut flat_tok = Vec::with_capacity(total_toks);
-        let mut flat_pos = Vec::with_capacity(total_toks);
-        let mut flat_seq = Vec::with_capacity(total_toks);
-        let mut final_global_idx = Vec::with_capacity(prompts.len());
-        for &(slot, ids) in prompts {
-            if ids.is_empty() {
-                bail!("empty prompt in prefill_ragged_slots");
-            }
-            anyhow::ensure!(
-                ids.len() <= self.ctx as usize,
-                "prompt length {} exceeds ctx {}",
-                ids.len(),
-                self.ctx
-            );
-            if slot >= self.n_seq_slots {
-                bail!("slot {slot} >= n_seq_slots {}", self.n_seq_slots);
-            }
-            for (pi, &tk) in ids.iter().enumerate() {
-                flat_tok.push(tk);
-                flat_pos.push(pi as u32);
-                flat_seq.push(slot as u32);
-            }
-            final_global_idx.push(flat_tok.len() - 1);
-        }
-
-        let mut out_first = vec![0u32; prompts.len()];
+        let total_toks = flat_tok.len();
         let mut total_secs = 0.0f64;
         let mut offset = 0usize;
         let mut emb = Vec::new();
@@ -3235,9 +3753,8 @@ impl InklingGpu {
                 total_secs += gpu.run_items(chunk_items, 1)?;
             }
 
-            // Collect prompts whose final token fell inside [offset .. offset + t)
-            let mut finals_in_chunk: Vec<(usize, usize)> = Vec::new(); // (prompt_idx, local_t_idx)
-            for (bi, &gidx) in final_global_idx.iter().enumerate() {
+            let mut finals_in_chunk: Vec<(usize, usize)> = Vec::new();
+            for &(bi, gidx) in final_rows {
                 if gidx >= offset && gidx < offset + t {
                     finals_in_chunk.push((bi, gidx - offset));
                 }
@@ -3246,13 +3763,8 @@ impl InklingGpu {
                 let nb = finals_in_chunk.len();
                 let cur_row_b = (e * 4) as u64;
                 let blk_row_b = (6 * e * 4) as u64;
-                // Stage via non-overlapping (i_cur[0..nb] <- i_blocks? use keep[i_cur]/keep[i_blocks] or two-step via i_prelude/i_blocks)
-                // Simplest race-free gather: copy each final row to host-free staging in p.bufs via 2-step if needed,
-                // or read out via M=1 head if nb==1, else stage through self.keep[i_cur/i_blocks] when nb <= 8 or sequential copies!
                 let mut stage1 = Vec::with_capacity(nb * 2);
                 let mut stage2 = Vec::with_capacity(nb * 2);
-                // Find i_ffn_inp (index 2 in p.bufs) and i_ctrl_in (index 9 in p.bufs):
-                // p.i_cur = 1, i_ffn_inp = 2, p.i_blocks = 5, i_ctrl_in = 9
                 for (dst_i, &(_, src_i)) in finals_in_chunk.iter().enumerate() {
                     stage1.push(Item::Copy(&p.bufs[p.i_cur], src_i as u64 * cur_row_b, &p.bufs[p.i_cur + 1], dst_i as u64 * cur_row_b, cur_row_b));
                     stage1.push(Item::Copy(&p.bufs[p.i_blocks], src_i as u64 * blk_row_b, &p.bufs[p.i_blocks + 4], dst_i as u64 * blk_row_b, blk_row_b));
@@ -3298,6 +3810,233 @@ impl InklingGpu {
             }
             offset += t;
         }
+        Ok(total_secs)
+    }
+
+    /// Ragged INT8-WMMA multi-prompt prefill across `prompts = &[(seq_slot, prompt_ids), ...]`.
+    /// Reuses each slot's frozen post-prefill conv/SWA snapshot when `prompt_ids` strictly extends
+    /// the slot's cached prefix, packs all remaining suffix tokens together in `t_cap`-token WMMA
+    /// chunks (zero padding!), and computes `lm_head` argmax ONLY on each prompt's final token.
+    pub fn prefill_ragged_slots(&self, gpu: &Gpu, prompts: &[(usize, &[u32])]) -> Result<(Vec<u32>, f64)> {
+        if prompts.is_empty() {
+            return Ok((Vec::new(), 0.0));
+        }
+        if prompts.len() > 64 {
+            bail!("prefill_ragged_slots supports up to 64 prompts per call, got {}", prompts.len());
+        }
+        let p = self.ensure_prefill_plan(gpu)?;
+        let vh = p.v_head.as_ref().context("WMMA verify head unavailable")?;
+        let conv_floats = (self.conv_state_bytes / 4) as u32;
+        let ms_f1 = f32::from_bits((conv_floats / 64) | (self.conv_meta_slot << 16));
+        let snaps_enabled = !self.slot_prefix_snaps.is_empty();
+
+        // Validate inputs and reject duplicate slots within a single ragged batch.
+        let mut seen_slot_mask = 0u64;
+        for &(slot, ids) in prompts {
+            if ids.is_empty() {
+                bail!("empty prompt in prefill_ragged_slots");
+            }
+            anyhow::ensure!(
+                ids.len() <= self.ctx as usize,
+                "prompt length {} exceeds ctx {}",
+                ids.len(),
+                self.ctx
+            );
+            if slot >= self.n_seq_slots {
+                bail!("slot {slot} >= n_seq_slots {}", self.n_seq_slots);
+            }
+            let bit = 1u64 << slot;
+            anyhow::ensure!((seen_slot_mask & bit) == 0, "duplicate slot {slot} in prefill_ragged_slots");
+            seen_slot_mask |= bit;
+        }
+
+        // Clear snapshot tags BEFORE modifying GPU buffers so an error/cancel mid-prefill never
+        // leaves a stale tag pointing to overwritten KV/conv state.
+        let mut slot_plan: Vec<(usize, usize, usize)> = Vec::with_capacity(prompts.len()); // (slot, pos0, snap_end)
+        let mut restore_items: Vec<Item<'_>> = Vec::with_capacity(prompts.len() * 3);
+        {
+            let mut toks = self.slot_prefix_tokens.borrow_mut();
+            for &(slot, ids) in prompts {
+                let prev = if snaps_enabled {
+                    std::mem::take(&mut toks[slot])
+                } else {
+                    Vec::new()
+                };
+                let pos0 = if snaps_enabled
+                    && prev.len() >= INK_BATCH_PREFIX_MIN
+                    && ids.len() > prev.len()
+                    && ids.starts_with(&prev)
+                {
+                    let snap = &self.slot_prefix_snaps[slot];
+                    restore_items.push(Item::Copy(
+                        &self.keep[snap.i_conv],
+                        0,
+                        &self.keep[self.i_conv_state],
+                        ((1 + slot) * self.conv_state_bytes) as u64,
+                        self.conv_state_bytes as u64,
+                    ));
+                    if self.swa_per_seq_bytes > 0 {
+                        let dst_swa = slot as u64 * self.swa_per_seq_bytes;
+                        restore_items.push(Item::Copy(
+                            &self.keep[snap.i_swa_k],
+                            0,
+                            &self.keep[self.i_k_swa],
+                            dst_swa,
+                            self.swa_per_seq_bytes,
+                        ));
+                        restore_items.push(Item::Copy(
+                            &self.keep[snap.i_swa_v],
+                            0,
+                            &self.keep[self.i_v_swa],
+                            dst_swa,
+                            self.swa_per_seq_bytes,
+                        ));
+                    }
+                    prev.len()
+                } else {
+                    restore_items.push(Item::Fill(
+                        &self.keep[self.i_conv_state],
+                        ((1 + slot) * self.conv_state_bytes) as u64,
+                        self.conv_state_bytes as u64,
+                        0,
+                        false,
+                    ));
+                    0
+                };
+                // Inkling chat prompts append `<|message_model|><|content_thinking|>Respond directly.<|end_message|><|message_model|><|content_text|>`
+                // which is stripped when the turn moves into history; snapshot right before the first
+                // `<|message_model|>` in the last 16 tokens so Turn N+1 strictly extends the prefix.
+                let snap_end = if snaps_enabled {
+                    self.msg_model_tok_id
+                        .and_then(|tid| {
+                            let tail_lo = ids.len().saturating_sub(16);
+                            ids[tail_lo..]
+                                .iter()
+                                .position(|&t| t == tid)
+                                .map(|rel| tail_lo + rel)
+                                .filter(|&sp| sp >= pos0 && sp < ids.len() && sp >= INK_BATCH_PREFIX_MIN)
+                        })
+                        .unwrap_or(ids.len())
+                } else {
+                    ids.len()
+                };
+                slot_plan.push((slot, pos0, snap_end));
+            }
+        }
+
+        let mut total_secs = 0.0f64;
+        if !restore_items.is_empty() {
+            total_secs += gpu.run_items(&restore_items, 1)?;
+        }
+
+        let mut out_first = vec![0u32; prompts.len()];
+
+        // Phase 1: prefill each slot's `[pos0..snap_end)` suffix; score final rows for slots where `snap_end == ids.len()`.
+        let mut flat_tok = Vec::new();
+        let mut flat_pos = Vec::new();
+        let mut flat_seq = Vec::new();
+        let mut final_rows_p1 = Vec::new();
+        for (bi, (&(slot, ids), &(_, pos0, snap_end))) in prompts.iter().zip(&slot_plan).enumerate() {
+            for pi in pos0..snap_end {
+                flat_tok.push(ids[pi]);
+                flat_pos.push(pi as u32);
+                flat_seq.push(slot as u32);
+            }
+            if snap_end == ids.len() {
+                final_rows_p1.push((bi, flat_tok.len() - 1));
+            }
+        }
+        if !flat_tok.is_empty() {
+            total_secs += self.run_ragged_chunks(
+                gpu,
+                p,
+                vh,
+                conv_floats,
+                ms_f1,
+                &flat_tok,
+                &flat_pos,
+                &flat_seq,
+                &final_rows_p1,
+                &mut out_first,
+            )?;
+        }
+
+        // Snapshot each slot's live conv + SWA ring right at `snap_end` (before Phase-2 generation scaffold).
+        if snaps_enabled {
+            let mut save_items: Vec<Item<'_>> = Vec::with_capacity(prompts.len() * 3);
+            for &(slot, _, snap_end) in &slot_plan {
+                if snap_end >= INK_BATCH_PREFIX_MIN {
+                    let snap = &self.slot_prefix_snaps[slot];
+                    save_items.push(Item::Copy(
+                        &self.keep[self.i_conv_state],
+                        ((1 + slot) * self.conv_state_bytes) as u64,
+                        &self.keep[snap.i_conv],
+                        0,
+                        self.conv_state_bytes as u64,
+                    ));
+                    if self.swa_per_seq_bytes > 0 {
+                        let src_swa = slot as u64 * self.swa_per_seq_bytes;
+                        save_items.push(Item::Copy(
+                            &self.keep[self.i_k_swa],
+                            src_swa,
+                            &self.keep[snap.i_swa_k],
+                            0,
+                            self.swa_per_seq_bytes,
+                        ));
+                        save_items.push(Item::Copy(
+                            &self.keep[self.i_v_swa],
+                            src_swa,
+                            &self.keep[snap.i_swa_v],
+                            0,
+                            self.swa_per_seq_bytes,
+                        ));
+                    }
+                }
+            }
+            if !save_items.is_empty() {
+                total_secs += gpu.run_items(&save_items, 1)?;
+            }
+        }
+
+        // Phase 2: prefill tiny `[snap_end..ids.len())` generation-prompt tails and score their final rows.
+        flat_tok.clear();
+        flat_pos.clear();
+        flat_seq.clear();
+        let mut final_rows_p2 = Vec::new();
+        for (bi, (&(slot, ids), &(_, _, snap_end))) in prompts.iter().zip(&slot_plan).enumerate() {
+            if snap_end < ids.len() {
+                for pi in snap_end..ids.len() {
+                    flat_tok.push(ids[pi]);
+                    flat_pos.push(pi as u32);
+                    flat_seq.push(slot as u32);
+                }
+                final_rows_p2.push((bi, flat_tok.len() - 1));
+            }
+        }
+        if !flat_tok.is_empty() {
+            total_secs += self.run_ragged_chunks(
+                gpu,
+                p,
+                vh,
+                conv_floats,
+                ms_f1,
+                &flat_tok,
+                &flat_pos,
+                &flat_seq,
+                &final_rows_p2,
+                &mut out_first,
+            )?;
+        }
+
+        if snaps_enabled {
+            let mut toks = self.slot_prefix_tokens.borrow_mut();
+            for (&(slot, ids), &(_, _, snap_end)) in prompts.iter().zip(&slot_plan) {
+                if snap_end >= INK_BATCH_PREFIX_MIN {
+                    toks[slot] = ids[..snap_end].to_vec();
+                }
+            }
+        }
+        *self.last_batch_prefix_hits.borrow_mut() = slot_plan.iter().map(|&(_, pos0, _)| pos0).collect();
         Ok((out_first, total_secs))
     }
 
@@ -3586,18 +4325,20 @@ impl InklingGpu {
         }
         self.reset_state(gpu)?;
         let mut rng = Rng::new(sample.map(|(_, s)| s).unwrap_or(1));
+        let mut presence = PresencePenalty::from_sample(sample, self.cfg.vocab_unpadded as usize);
         let (tok_opt, _) = self.prefill_embds(gpu, &embds, 0, true)?;
         let mut next = tok_opt.unwrap();
         if let Some((sc, _)) = sample {
-            if sc.temp > 0.0 {
+            if !sc.is_greedy_plain() {
                 let logits = self.read_softcapped_logits(gpu)?;
-                next = sample_logits(&logits, sc, &mut rng);
+                next = sample_penalized(&logits, sc, &mut rng, &presence);
             }
         }
         let mut out = Vec::with_capacity(max_new);
         let mut pos = total as u32;
         for _ in 0..max_new {
             out.push(next);
+            presence.record(next);
             if !sink(next) {
                 break;
             }
@@ -3605,9 +4346,9 @@ impl InklingGpu {
                 break;
             }
             let (tok, _) = self.step(gpu, g, next, pos)?;
-            next = if let Some((sc, _)) = sample.filter(|(s, _)| s.temp > 0.0) {
+            next = if let Some((sc, _)) = sample.filter(|(s, _)| !s.is_greedy_plain()) {
                 let logits = self.read_softcapped_logits(gpu)?;
-                sample_logits(&logits, sc, &mut rng)
+                sample_penalized(&logits, sc, &mut rng, &presence)
             } else {
                 tok
             };
@@ -3915,16 +4656,18 @@ impl InklingGpu {
         for snap in snaps {
             self.prefix_cache.borrow_mut().insert(snap);
         }
+        let mut presence = PresencePenalty::from_sample(sample, self.cfg.vocab_unpadded as usize);
         if let Some((sc, _)) = sample {
-            if sc.temp > 0.0 {
+            if !sc.is_greedy_plain() {
                 let logits = self.read_softcapped_logits_slot(gpu, last_slot)?;
-                next = sample_logits(&logits, sc, &mut rng);
+                next = sample_penalized(&logits, sc, &mut rng, &presence);
             }
         }
         let mut out = Vec::with_capacity(max_new);
         let mut pos = prompt.len() as u32;
         for _ in 0..max_new {
             out.push(next);
+            presence.record(next);
             if !sink(next) {
                 break;
             }
@@ -3933,9 +4676,9 @@ impl InklingGpu {
             }
             let (tok, _) = self.step(gpu, g, next, pos)?;
             next = if let Some((sc, _)) = sample {
-                if sc.temp > 0.0 {
+                if !sc.is_greedy_plain() {
                     let logits = self.read_softcapped_logits(gpu)?;
-                    sample_logits(&logits, sc, &mut rng)
+                    sample_penalized(&logits, sc, &mut rng, &presence)
                 } else {
                     tok
                 }
@@ -3973,6 +4716,10 @@ impl InklingGpu {
         );
         if prompt.is_empty() || max_new == 0 {
             return Ok((Vec::new(), stats));
+        }
+        if sample.is_some_and(|(sc, _)| sc.has_presence_penalty()) {
+            let out = self.generate_stream(gpu, g, prompt, max_new, sample, sink)?;
+            return Ok((out, stats));
         }
         let sample_cfg = sample.map(|(sc, _)| sc).filter(|sc| sc.temp > 0.0);
         let mut rng = sample.map(|(_, seed)| Rng::new(seed));

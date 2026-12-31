@@ -277,7 +277,7 @@ fn cuda_toy_engine_serves_greedy_and_sampled_tokens_without_vulkan() -> anyhow::
             })?;
             assert!(!greedy_toks.is_empty() && n1 >= greedy_toks.len());
 
-            let scfg = model::sample::SampleCfg { temp: 0.7, top_k: 8, top_p: 0.9, min_p: 0.0 };
+            let scfg = model::sample::SampleCfg { temp: 0.7, top_k: 8, top_p: 0.9, min_p: 0.0, presence_penalty: 0.0 };
             let mut sampled_toks = Vec::new();
             let _ = eng.chat_tokens(&ids, 8, Some((&scfg, 42)), &mut |t| {
                 if t == eos || t == 256 {
@@ -607,6 +607,7 @@ fn models_metadata_and_props_reflect_dialect_capabilities_and_context_limits() {
         is_qwen4: false,
         supports_vision: false,
         supports_tools: true,
+        supports_presence_penalty: true,
         decision_only: false,
     };
     let ink_list = format_models_list_from_meta(ink_meta);
@@ -626,6 +627,11 @@ fn models_metadata_and_props_reflect_dialect_capabilities_and_context_limits() {
         .unwrap()
         .iter()
         .any(|p| p == "tools"));
+    assert!(ink["supported_parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p == "presence_penalty"));
 
     let ink_props = format_server_props(ink_meta);
     assert_eq!(ink_props["total_slots"], 4);
@@ -649,6 +655,7 @@ fn models_metadata_and_props_reflect_dialect_capabilities_and_context_limits() {
         is_qwen4: false,
         supports_vision: false,
         supports_tools: false,
+        supports_presence_penalty: false,
         decision_only: true,
     };
     let dec = format_model_entry(dec_meta);
@@ -673,9 +680,15 @@ fn models_metadata_and_props_reflect_dialect_capabilities_and_context_limits() {
         is_qwen4: false,
         supports_vision: false,
         supports_tools: false,
+        supports_presence_penalty: false,
         decision_only: false,
     };
     let hy = format_model_entry(hy_meta);
+    assert!(!hy["supported_parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p == "presence_penalty"));
     assert_eq!(hy["capabilities"]["chat"]["supported"], true);
     assert_eq!(hy["capabilities"]["thinking"]["supported"], false);
     assert_eq!(hy["capabilities"]["effort"]["supported"], false);
@@ -711,6 +724,51 @@ fn sample_of_honors_seed_and_min_p() {
     .unwrap();
     assert_eq!(cfg2.min_p, 1.0);
     assert_eq!(seed2, u64::MAX);
+}
+
+#[test]
+fn presence_penalty_parsing_and_validation() {
+    use serve::http::{parse_presence_penalty, sample_of};
+
+    assert_eq!(parse_presence_penalty(&serde_json::json!({})).unwrap(), 0.0);
+    assert_eq!(parse_presence_penalty(&serde_json::json!({"presence_penalty": null})).unwrap(), 0.0);
+    assert_eq!(parse_presence_penalty(&serde_json::json!({"presence_penalty": 0.0})).unwrap(), 0.0);
+    assert!((parse_presence_penalty(&serde_json::json!({"presence_penalty": 1.5})).unwrap() - 1.5).abs() < 1e-6);
+    assert!((parse_presence_penalty(&serde_json::json!({"presence_penalty": -2.0})).unwrap() + 2.0).abs() < 1e-6);
+    assert!((parse_presence_penalty(&serde_json::json!({"presence_penalty": 2.0})).unwrap() - 2.0).abs() < 1e-6);
+
+    for bad in [
+        serde_json::json!({"presence_penalty": 2.01}),
+        serde_json::json!({"presence_penalty": -2.5}),
+        serde_json::json!({"presence_penalty": "1.5"}),
+        serde_json::json!({"presence_penalty": true}),
+    ] {
+        assert!(parse_presence_penalty(&bad).is_err(), "must reject {bad}");
+    }
+
+    // Greedy + zero presence_penalty stays on the fast `None` path.
+    assert!(sample_of(&serde_json::json!({"temperature": 0.0, "presence_penalty": 0.0})).is_none());
+
+    // Greedy + non-zero presence_penalty returns `Some` with `temp == 0.0` so argmax runs over penalized logits.
+    let (gcfg, _) = sample_of(&serde_json::json!({"temperature": 0.0, "presence_penalty": 1.5})).unwrap();
+    assert_eq!(gcfg.temp, 0.0);
+    assert!((gcfg.presence_penalty - 1.5).abs() < 1e-6);
+    assert!(gcfg.has_presence_penalty());
+    assert!(!gcfg.is_greedy_plain());
+
+    // Sampled + presence_penalty preserves all sampling knobs.
+    let (scfg, seed) = sample_of(&serde_json::json!({
+        "temperature": 0.7,
+        "top_p": 0.9,
+        "top_k": 20,
+        "min_p": 0.05,
+        "presence_penalty": 1.5,
+        "seed": 77
+    }))
+    .unwrap();
+    assert!((scfg.temp - 0.7).abs() < 1e-6);
+    assert!((scfg.presence_penalty - 1.5).abs() < 1e-6);
+    assert_eq!(seed, 77);
 }
 
 /// Issue #181: an omitted `temperature` must sample (OpenAI / Anthropic default to 1), not decode
@@ -863,7 +921,10 @@ fn qwen4_sse_stream_separates_reasoning_content_and_applies_stops() {
                 match delta {
                     OpenAiDelta::Reasoning(s) => reasoning.push_str(&s),
                     OpenAiDelta::Content(s) => content.push_str(&s),
-                    OpenAiDelta::ToolCall { .. } => panic!("unexpected tool call"),
+                    OpenAiDelta::ToolCall { .. }
+                    | OpenAiDelta::ToolCallStart { .. }
+                    | OpenAiDelta::ToolCallArgsDelta { .. }
+                    | OpenAiDelta::ToolCallEnd { .. } => panic!("unexpected tool call"),
                 }
                 true
             },
@@ -933,6 +994,9 @@ fn qwen4_sse_stream_parses_single_and_parallel_tool_calls() {
                     OpenAiDelta::ToolCall { index, name, arguments } => {
                         tools.push((index, name, serde_json::from_str(&arguments).unwrap()));
                     }
+                    OpenAiDelta::ToolCallStart { .. }
+                    | OpenAiDelta::ToolCallArgsDelta { .. }
+                    | OpenAiDelta::ToolCallEnd { .. } => {}
                 }
                 true
             },
@@ -987,6 +1051,9 @@ fn qwen35_sse_stream_parses_tool_calls() {
                     OpenAiDelta::ToolCall { index, name, arguments } => {
                         tools.push((index, name, serde_json::from_str(&arguments).unwrap()));
                     }
+                    OpenAiDelta::ToolCallStart { .. }
+                    | OpenAiDelta::ToolCallArgsDelta { .. }
+                    | OpenAiDelta::ToolCallEnd { .. } => {}
                 }
                 true
             },
@@ -1038,6 +1105,9 @@ fn qwen35_sse_stream_drops_post_call_content() {
                     OpenAiDelta::ToolCall { index, name, arguments } => {
                         tools.push((index, name, serde_json::from_str(&arguments).unwrap()));
                     }
+                    OpenAiDelta::ToolCallStart { .. }
+                    | OpenAiDelta::ToolCallArgsDelta { .. }
+                    | OpenAiDelta::ToolCallEnd { .. } => {}
                 }
                 true
             },
@@ -1090,7 +1160,10 @@ fn qwen35_tool_ids_must_be_paired() {
                 match delta {
                     OpenAiDelta::Content(s) => content.push_str(&s),
                     OpenAiDelta::Reasoning(_) => panic!("unexpected reasoning"),
-                    OpenAiDelta::ToolCall { .. } => {
+                    OpenAiDelta::ToolCall { .. }
+                    | OpenAiDelta::ToolCallStart { .. }
+                    | OpenAiDelta::ToolCallArgsDelta { .. }
+                    | OpenAiDelta::ToolCallEnd { .. } => {
                         panic!("an unpaired <tool_call> token must not be parsed as a tool call")
                     }
                 }
@@ -1213,6 +1286,9 @@ fn qwen35_preserves_whitespace_only_pre_call_content() {
                     OpenAiDelta::ToolCall { index, name, arguments } => {
                         tools.push((index, name, serde_json::from_str(&arguments).unwrap()));
                     }
+                    OpenAiDelta::ToolCallStart { .. }
+                    | OpenAiDelta::ToolCallArgsDelta { .. }
+                    | OpenAiDelta::ToolCallEnd { .. } => {}
                 }
                 true
             },
@@ -1336,6 +1412,9 @@ fn qwen35_malformed_and_unclosed_tool_calls_drop_without_leaking_markup() {
                         OpenAiDelta::Content(s) => content.push_str(&s),
                         OpenAiDelta::ToolCall { .. } => tools += 1,
                         OpenAiDelta::Reasoning(_) => {}
+                        OpenAiDelta::ToolCallStart { .. }
+                        | OpenAiDelta::ToolCallArgsDelta { .. }
+                        | OpenAiDelta::ToolCallEnd { .. } => {}
                     }
                     true
                 },
@@ -1497,7 +1576,10 @@ fn generic_chat_and_messages_route_only_a_leading_reasoning_span() {
                     match delta {
                         OpenAiDelta::Reasoning(s) => reasoning.push_str(&s),
                         OpenAiDelta::Content(s) => content.push_str(&s),
-                        OpenAiDelta::ToolCall { .. } => panic!("unexpected tool call for a non-Qwen4 tokenizer"),
+                        OpenAiDelta::ToolCall { .. }
+                        | OpenAiDelta::ToolCallStart { .. }
+                        | OpenAiDelta::ToolCallArgsDelta { .. }
+                        | OpenAiDelta::ToolCallEnd { .. } => panic!("unexpected tool call for a non-Qwen4 tokenizer"),
                     }
                     true
                 },
@@ -2259,6 +2341,9 @@ fn inkling_sse_stream_separates_thinking_and_tool_calls() {
                     OpenAiDelta::ToolCall { index, name, arguments } => {
                         tools.push((index, name, serde_json::from_str(&arguments).unwrap()));
                     }
+                    OpenAiDelta::ToolCallStart { .. }
+                    | OpenAiDelta::ToolCallArgsDelta { .. }
+                    | OpenAiDelta::ToolCallEnd { .. } => {}
                 }
                 true
             },
@@ -2309,7 +2394,10 @@ fn inkling_sse_stream_separates_thinking_and_answer_content() {
                 match delta {
                     OpenAiDelta::Reasoning(s) => reasoning.push_str(&s),
                     OpenAiDelta::Content(s) => content.push_str(&s),
-                    OpenAiDelta::ToolCall { .. } => panic!("unexpected tool call"),
+                    OpenAiDelta::ToolCall { .. }
+                    | OpenAiDelta::ToolCallStart { .. }
+                    | OpenAiDelta::ToolCallArgsDelta { .. }
+                    | OpenAiDelta::ToolCallEnd { .. } => panic!("unexpected tool call"),
                 }
                 true
             },
@@ -2970,6 +3058,9 @@ fn mistral_v15_chat_render_thinking_tool_calls_and_sse_stream() {
                     OpenAiDelta::Reasoning(s) => r_out.push_str(&s),
                     OpenAiDelta::Content(s) => c_out.push_str(&s),
                     OpenAiDelta::ToolCall { index, name, arguments } => t_out.push((index, name, arguments)),
+                    OpenAiDelta::ToolCallStart { .. }
+                    | OpenAiDelta::ToolCallArgsDelta { .. }
+                    | OpenAiDelta::ToolCallEnd { .. } => {}
                 }
                 true
             },
@@ -3018,7 +3109,10 @@ fn glimmer_effort_rendering_and_multi_recipient_stream_parser() {
             match d {
                 OpenAiDelta::Reasoning(s) => r1.push_str(&s),
                 OpenAiDelta::Content(s) => c1.push_str(&s),
-                OpenAiDelta::ToolCall { .. } => panic!("unexpected tool call"),
+                OpenAiDelta::ToolCall { .. }
+                    | OpenAiDelta::ToolCallStart { .. }
+                    | OpenAiDelta::ToolCallArgsDelta { .. }
+                    | OpenAiDelta::ToolCallEnd { .. } => panic!("unexpected tool call"),
             }
         }
     }
@@ -3026,7 +3120,10 @@ fn glimmer_effort_rendering_and_multi_recipient_stream_parser() {
         match d {
             OpenAiDelta::Reasoning(s) => r1.push_str(&s),
             OpenAiDelta::Content(s) => c1.push_str(&s),
-            OpenAiDelta::ToolCall { .. } => panic!("unexpected tool call"),
+            OpenAiDelta::ToolCall { .. }
+                    | OpenAiDelta::ToolCallStart { .. }
+                    | OpenAiDelta::ToolCallArgsDelta { .. }
+                    | OpenAiDelta::ToolCallEnd { .. } => panic!("unexpected tool call"),
         }
     }
     assert_eq!(r1, "plan step");
@@ -3050,7 +3147,10 @@ fn glimmer_effort_rendering_and_multi_recipient_stream_parser() {
             match d {
                 OpenAiDelta::Reasoning(s) => r2.push_str(&s),
                 OpenAiDelta::Content(s) => c2.push_str(&s),
-                OpenAiDelta::ToolCall { .. } => panic!("unexpected tool call"),
+                OpenAiDelta::ToolCall { .. }
+                    | OpenAiDelta::ToolCallStart { .. }
+                    | OpenAiDelta::ToolCallArgsDelta { .. }
+                    | OpenAiDelta::ToolCallEnd { .. } => panic!("unexpected tool call"),
             }
         }
     }
@@ -3058,7 +3158,10 @@ fn glimmer_effort_rendering_and_multi_recipient_stream_parser() {
         match d {
             OpenAiDelta::Reasoning(s) => r2.push_str(&s),
             OpenAiDelta::Content(s) => c2.push_str(&s),
-            OpenAiDelta::ToolCall { .. } => panic!("unexpected tool call"),
+            OpenAiDelta::ToolCall { .. }
+                    | OpenAiDelta::ToolCallStart { .. }
+                    | OpenAiDelta::ToolCallArgsDelta { .. }
+                    | OpenAiDelta::ToolCallEnd { .. } => panic!("unexpected tool call"),
         }
     }
     assert_eq!(r2, "plan step");
@@ -3093,4 +3196,145 @@ fn pick_batched_slot_honours_prefix_hint() {
     let mut free = vec![1, 2];
     assert_eq!(serve::pick_batched_slot(&mut free, Some(99)), 2);
     assert_eq!(free, vec![1]);
+}
+
+#[test]
+fn glimmer_tool_calling_pure_prompt_and_stream_integration() {
+    use serve::glimmer_chat::{
+        GlimmerControl, GlimmerEvent, GlimmerStreamParser, GlimmerToolRegistry,
+    };
+    use serve::http::prepare_prompt;
+    use serve::{GenReq, ModelDialect};
+    use serde_json::{json, Map, Value};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut vocab = Map::new();
+    let mut extra_idx = 0u32;
+    for b in 0u8..=255u8 {
+        let cpt = if (33..=126).contains(&b) || (161..=172).contains(&b) || (174..=255).contains(&b) {
+            b as u32
+        } else {
+            let c = 256 + extra_idx;
+            extra_idx += 1;
+            c
+        };
+        vocab.insert(char::from_u32(cpt).unwrap().to_string(), json!(b as u32));
+    }
+    let added: Vec<Value> = [
+        (256u32, "<|begin_of_text|>"),
+        (257, "<|end_of_text|>"),
+        (258, "<|eom|>"),
+        (259, "<|eot|>"),
+        (260, "<|start|>"),
+        (261, "<|message|>"),
+    ]
+    .iter()
+    .map(|(id, content)| json!({"id": id, "content": content, "special": true}))
+    .collect();
+    std::fs::write(
+        dir.path().join("tokenizer.json"),
+        json!({"model": {"type": "BPE", "vocab": vocab, "merges": []}, "added_tokens": added}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("config.json"),
+        json!({"model_type": "muse_glimmer"}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("tokenizer_config.json"),
+        json!({"eos_token": "<|end_of_text|>"}).to_string(),
+    )
+    .unwrap();
+    let tok = tokenizer::Tokenizer::from_hf_dir(dir.path()).unwrap();
+
+    let tools = json!([
+        {
+            "type": "function",
+            "function": {
+                "name": "lookup",
+                "description": "Look up a key.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "key": {"type": "string"},
+                        "limit": {"type": "integer"}
+                    },
+                    "required": ["key"]
+                }
+            }
+        }
+    ]);
+    let raw = json!({
+        "messages": [
+            {"role": "system", "content": "Be exact."},
+            {"role": "user", "content": "Look up alpha."}
+        ],
+        "tools": tools,
+        "reasoning_effort": "low"
+    });
+    let req = GenReq {
+        messages: vec![("user".into(), "Look up alpha.".into())],
+        system: Some("Be exact.".into()),
+        max_new: 128,
+        sample: None,
+        stream: true,
+        reasoning_effort: Some("low".into()),
+    };
+    let prep = prepare_prompt(
+        &tok,
+        ModelDialect::Glimmer,
+        false,
+        &[258, 259],
+        None,
+        &req,
+        vec![],
+        Some(&raw),
+    )
+    .unwrap();
+    assert!(prep.qwen4_thinking_open);
+    assert!(!prep.stops.contains(&258), "<|eom|> must be excluded from stops");
+    assert!(prep.prompt_hints.base_end.is_some());
+    assert!(prep.prompt_hints.pre_gen_end.is_some());
+
+    let reg = prep
+        .glimmer_tool_registry
+        .unwrap_or_else(|| GlimmerToolRegistry::from_tools(Some(&tools)).unwrap());
+    let mut parser = GlimmerStreamParser::with_config(reg, None, false, "pure".into());
+    let mut evs = Vec::new();
+    evs.extend(parser.push_text(" to=self"));
+    evs.extend(parser.push_control(GlimmerControl::Message));
+    evs.extend(parser.push_text("I should call lookup."));
+    evs.extend(parser.push_control(GlimmerControl::Eom));
+    evs.extend(parser.push_control(GlimmerControl::Start));
+    evs.extend(parser.push_text("assistant to=lookup"));
+    evs.extend(parser.push_control(GlimmerControl::Message));
+    evs.extend(parser.push_text("<atem:function_calls>\n<atem:invoke name=\"lookup\">\n<atem:parameter name=\"key\">alp"));
+    evs.extend(parser.push_text("ha</atem:parameter>\n<atem:parameter name=\"limit\">5</atem:parameter>\n</atem:invoke>\n</atem:function_calls>"));
+    evs.extend(parser.push_control(GlimmerControl::Eot));
+
+    let mut args = String::new();
+    let mut arg_deltas = 0usize;
+    let mut saw_start = false;
+    let mut saw_end = false;
+    for ev in evs {
+        match ev {
+            GlimmerEvent::ToolCallStart { name, .. } => {
+                assert_eq!(name, "lookup");
+                saw_start = true;
+            }
+            GlimmerEvent::ToolCallArgsDelta { delta, .. } => {
+                arg_deltas += 1;
+                args.push_str(&delta);
+            }
+            GlimmerEvent::ToolCallEnd { .. } => saw_end = true,
+            _ => {}
+        }
+    }
+    assert!(saw_start && saw_end);
+    assert!(arg_deltas >= 4, "expected incremental deltas, got {arg_deltas}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&args).unwrap(),
+        json!({"key": "alpha", "limit": 5})
+    );
 }

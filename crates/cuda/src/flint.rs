@@ -688,7 +688,7 @@ impl FlintScratch {
 
         Ok(Self {
             d_tokens: alloc(max_rows * 4)?,
-            d_frame: alloc(16)?,
+            d_frame: alloc((4 + max_rows + 2 * 256) * 4)?,
             d_h: alloc(max_rows * e * 4)?,
             d_xn_bf16: alloc(max_rows * e * 2)?,
             d_xn_q8: alloc(max_rows * e)?,
@@ -821,6 +821,25 @@ pub struct FlintCuda {
     vram_baseline_free: usize,
 }
 
+/// Cluster-wide parameters planned by Rank 0 for 2-node RDMA `TP=2` Flint.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FlintClusterPlan {
+    pub eff_chunk: usize,
+    pub kv_q8: bool,
+    pub n_prefix_slots: usize,
+    pub cluster_total_vram: usize,
+    pub slot_stride_elems: usize,
+    pub syncs_per_step: i32,
+}
+
+/// Optional cluster-synced overrides for [`FlintCuda::open_single_tp_rank`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FlintRankOverrides {
+    pub kv_q8: Option<bool>,
+    pub n_prefix_slots: Option<usize>,
+    pub cluster_total_vram: Option<usize>,
+}
+
 impl FlintCuda {
     pub fn open_on_device(
         dev: Device,
@@ -831,7 +850,10 @@ impl FlintCuda {
     ) -> Result<Self> {
         let sm = Sm::from_cc(dev.compute_capability()?);
         let ctx = Context::primary(&dev)?;
-        let (free_before, _) = ctx.mem_info().unwrap_or((0, 0));
+        let free_before = ctx
+            .memory_for_slots()
+            .ok()
+            .unwrap_or_else(|| ctx.mem_info().map(|(f, _)| f).unwrap_or(0));
         let stream = Stream::new(&ctx, 0)?;
         let kernels = Kernels::load_auto(&ctx, sm)?;
         let full_cfg = FlintCudaConfig::from_gguf(g)?;
@@ -858,6 +880,82 @@ impl FlintCuda {
             None,
             free_before,
             total_vram,
+            FlintRankOverrides::default(),
+        )
+    }
+
+    /// Cluster-wide parameters planned by Rank 0 and transmitted to Rank 1 during 2-node RDMA
+    /// `TP=2` handshake so both nodes agree on chunk size, KV quantization, prefix-slot count,
+    /// and RDMA ring sizing.
+    pub(crate) fn plan_cluster_tp2_params(
+        g: &Gguf,
+        ctx_len: usize,
+        chunk: usize,
+        dev0: Device,
+    ) -> Result<FlintClusterPlan> {
+        let full_cfg = FlintCudaConfig::from_gguf(g)?;
+        let _ = full_cfg.sharded(2)?;
+        let ctx0 = Context::primary(&dev0)?;
+        let (_, total0) = ctx0.mem_info().unwrap_or((0, 0));
+        let max_ch = if total0 >= 40 * (1usize << 30) { 2048 } else { 1024 };
+        let ctx_aligned = ctx_len.next_multiple_of(32).max(64);
+        let eff_chunk = chunk.clamp(16, max_ch).min(ctx_aligned).max(16);
+        let kv_q8 = match std::env::var("FLINT_KV_Q8").ok().as_deref() {
+            Some("0") | Some("false") => false,
+            Some("1") | Some("true") => true,
+            _ => !(total0 >= 80 * (1usize << 30) && ctx_aligned <= 131_072),
+        };
+        let n_prefix_slots = if total0 >= 40 * (1usize << 30) { 4usize } else { 2usize };
+        let syncs_per_step = ((2 * full_cfg.n_layer as usize + 8) as i32).max(TP2_DEFAULT_SYNCS_PER_STEP);
+        let slot_stride_elems = (eff_chunk.max(16) * (full_cfg.n_embd as usize).max(256)).next_multiple_of(128);
+        Ok(FlintClusterPlan {
+            eff_chunk,
+            kv_q8,
+            n_prefix_slots,
+            cluster_total_vram: total0,
+            slot_stride_elems,
+            syncs_per_step,
+        })
+    }
+
+    /// Open a single `TP=2` rank (`rank = 0` or `1`) bound to a caller-supplied `TpRankEndpoints`
+    /// (used by 2-node RoCEv2 RDMA cluster `TP=2`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn open_single_tp_rank(
+        dev: Device,
+        g: &Gguf,
+        sc: &Sidecar,
+        ctx_len: usize,
+        eff_chunk: usize,
+        tp_ep: TpRankEndpoints,
+        overrides: FlintRankOverrides,
+    ) -> Result<Self> {
+        let rank = tp_ep.rank;
+        ensure!(rank < 2 && tp_ep.n_ranks == 2, "Flint single TP rank requires rank 0/1 of 2");
+        let full_cfg = FlintCudaConfig::from_gguf(g)?;
+        let local_cfg = full_cfg.sharded(2)?;
+        let sm = Sm::from_cc(dev.compute_capability()?);
+        let ctx = Context::primary(&dev)?;
+        let (free_before, total_vram) = ctx.mem_info().unwrap_or((0, 0));
+        let stream = Stream::new(&ctx, 0)?;
+        let kernels = Kernels::load_auto(&ctx, sm)?;
+        let weights = FlintWeights::load(&ctx, g, sc, &full_cfg, &local_cfg, None, rank, 2)?;
+        let cluster_total_vram = overrides.cluster_total_vram.unwrap_or(total_vram);
+        Self::finish_open(
+            dev,
+            sm,
+            ctx,
+            stream,
+            kernels,
+            full_cfg,
+            local_cfg,
+            weights,
+            ctx_len,
+            eff_chunk,
+            Some(tp_ep),
+            free_before,
+            cluster_total_vram,
+            overrides,
         )
     }
 
@@ -915,6 +1013,7 @@ impl FlintCuda {
             Some(comm.endpoints[0].clone()),
             free0_before,
             cluster_total_vram,
+            FlintRankOverrides::default(),
         )?;
         let r1 = Self::finish_open(
             devices[1],
@@ -930,6 +1029,7 @@ impl FlintCuda {
             Some(comm.endpoints[1].clone()),
             free1_before,
             cluster_total_vram,
+            FlintRankOverrides::default(),
         )?;
         Ok((r0, r1, comm))
     }
@@ -949,18 +1049,19 @@ impl FlintCuda {
         tp_ep: Option<TpRankEndpoints>,
         free_before: usize,
         cluster_total_vram: usize,
+        overrides: FlintRankOverrides,
     ) -> Result<Self> {
         let _ = weights.w_output.enable_q6kp_screen(&ctx, &kernels, &stream)?;
         weights.enable_nvfp4_rep_sm120(&ctx, &kernels, &stream)?;
         let ctx_aligned = ctx_len.next_multiple_of(32).max(64);
         let eff_chunk = chunk.min(ctx_aligned).max(16);
-        let kv_q8 = match std::env::var("FLINT_KV_Q8").ok().as_deref() {
+        let kv_q8 = overrides.kv_q8.unwrap_or_else(|| match std::env::var("FLINT_KV_Q8").ok().as_deref() {
             Some("0") | Some("false") => false,
             Some("1") | Some("true") => true,
             // Lossless FP16 KV on >=80 GiB cards / 128 GB GB10 up to 128K (+22% 32K prefill);
             // keep Q8_0 KV default on 16-48 GiB cards so 128K still fits a single 24 GiB GPU.
             _ => !(cluster_total_vram >= 80 * (1usize << 30) && ctx_aligned <= 131_072),
-        };
+        });
         let nkv = local_cfg.n_kv as usize;
         let hd = local_cfg.head_dim as usize;
         let kv_head_u32 = if kv_q8 { 34usize } else { hd / 2 };
@@ -974,7 +1075,9 @@ impl FlintCuda {
 
         // `FlintPrefixSlot` only copies the 513-token SWA window (~10 MiB/slot), so keep 2 slots
         // on 16 GiB GPUs for full Turn-2 prefix-cache hit rate.
-        let n_prefix_slots = if cluster_total_vram >= 40 * (1usize << 30) { 4usize } else { 2usize };
+        let n_prefix_slots = overrides
+            .n_prefix_slots
+            .unwrap_or_else(|| if cluster_total_vram >= 40 * (1usize << 30) { 4usize } else { 2usize });
         let mut prefix_slots = Vec::with_capacity(n_prefix_slots);
         for _ in 0..n_prefix_slots {
             prefix_slots.push(FlintPrefixSlot {
@@ -1039,17 +1142,18 @@ impl FlintCuda {
 
     pub fn attach_dflash(&mut self, draft_path: &std::path::Path, g_tgt: &Gguf, sc_tgt: &Sidecar) -> Result<()> {
         self.ctx.bind()?;
-        let (free_b, _) = self.ctx.mem_info().unwrap_or((0, 0));
+        let free_b = self
+            .ctx
+            .memory_for_slots()
+            .ok()
+            .unwrap_or_else(|| self.ctx.mem_info().map(|(f, _)| f).unwrap_or(0));
         check_flint_dflash_vram_headroom(free_b, env_flag("LUNATIC_FORCE_DFLASH"))?;
         let lm_name = if sc_tgt.tensor("output.weight").is_some() {
             "output.weight"
         } else {
             "token_embd.weight"
         };
-        let sc_f = g_tgt
-            .tensor_bytes(&format!("{lm_name}.scale"))
-            .ok()
-            .and_then(|b| (b.len() >= 4).then(|| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+        let sc_f = read_weight_scale_scalar(g_tgt, lm_name)?;
         let was_q6kp = self.weights.w_output.is_q6kp();
         if was_q6kp {
             self.weights.w_output = if self.tp_ep.is_some() {
@@ -1067,13 +1171,16 @@ impl FlintCuda {
             } else {
                 QscLinear::upload_full(&self.ctx, sc_tgt, lm_name, sc_f, false)?
             };
+            self.weights.w_output.enable_nvfp4_rep_sm120(&self.ctx, &self.kernels, &self.stream)?;
             self.graph_m1 = [None, None];
             self.graph_verify = Default::default();
             self.m1_warmed = [false, false];
             self.verify_warmed = [false; 7];
         }
         let dflash_w_out = if self.tp_ep.is_some() {
-            Some(QscLinear::upload_full(&self.ctx, sc_tgt, lm_name, sc_f, false)?)
+            let mut w = QscLinear::upload_full(&self.ctx, sc_tgt, lm_name, sc_f, false)?;
+            w.enable_nvfp4_rep_sm120(&self.ctx, &self.kernels, &self.stream)?;
+            Some(w)
         } else {
             None
         };
@@ -1134,10 +1241,7 @@ impl FlintCuda {
             } else {
                 "token_embd.weight"
             };
-            let sc_f = g_tgt
-                .tensor_bytes(&format!("{lm_name}.scale"))
-                .ok()
-                .and_then(|b| (b.len() >= 4).then(|| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+            let sc_f = read_weight_scale_scalar(g_tgt, lm_name)?;
             self.weights.w_output = QscLinear::upload_submatrix(
                 &self.ctx,
                 sc_tgt,
@@ -1149,6 +1253,7 @@ impl FlintCuda {
                 sc_f,
                 false,
             )?;
+            self.weights.w_output.enable_nvfp4_rep_sm120(&self.ctx, &self.kernels, &self.stream)?;
             self.graph_m1 = [None, None];
             self.graph_verify = Default::default();
             self.m1_warmed = [false, false];
@@ -1166,7 +1271,8 @@ impl FlintCuda {
     }
 
     pub fn vram_used_bytes(&self) -> usize {
-        let (free_now, total) = self.ctx.mem_info().unwrap_or((0, 0));
+        let (raw_free, total) = self.ctx.mem_info().unwrap_or((0, 0));
+        let free_now = self.ctx.memory_for_slots().unwrap_or(raw_free);
         if self.vram_baseline_free > free_now {
             self.vram_baseline_free - free_now
         } else {
@@ -1264,13 +1370,17 @@ impl FlintCuda {
     }
 
     pub fn restore_prefix_or_reset(&mut self, prompt: &[u32]) -> Result<usize> {
+        self.restore_prefix_or_reset_ex(prompt, false)
+    }
+
+    fn restore_prefix_or_reset_ex(&mut self, prompt: &[u32], allow_exact: bool) -> Result<usize> {
         let need_df = self.dflash.is_some();
         let mut best: Option<(usize, usize)> = None;
         let mut had_mode_mismatch = false;
         let mut had_kv_evicted = false;
         for (si, ps) in self.prefix_slots.iter().enumerate() {
             let l = ps.tokens.len();
-            if l == 0 || l >= prompt.len() {
+            if l == 0 || (allow_exact && l > prompt.len()) || (!allow_exact && l >= prompt.len()) {
                 continue;
             }
             if prompt[..l] != ps.tokens[..l] {
@@ -1324,6 +1434,16 @@ impl FlintCuda {
     }
 
     fn launch_trunk_body_ex(&self, m: usize, head: FlintHead, capture_taps: bool) -> Result<()> {
+        self.launch_trunk_body_seg(m, head, capture_taps, None)
+    }
+
+    fn launch_trunk_body_seg(
+        &self,
+        m: usize,
+        head: FlintHead,
+        capture_taps: bool,
+        seg: Option<(usize, usize)>,
+    ) -> Result<()> {
         if let Some(ep) = &self.tp_ep {
             ep.launch_begin_step(&self.kernels, &self.stream)?;
         }
@@ -1340,9 +1460,9 @@ impl FlintCuda {
         let sk = Some((self.scratch.d_splitk.ptr(), self.scratch.d_splitk.len()));
         // Shared-expert calls run on `stream_aux`, so they must not touch `d_splitk`.
         let sk_aux = Some((self.scratch.d_splitk_aux.ptr(), self.scratch.d_splitk_aux.len()));
-        // On GB10 (`Sm121a`) `m >= 128` prefill, use `OMMA.SF.16864` `W4A4` on the repacked dense
+        // On Blackwell (`sm_120a` / `sm_121a`) `m >= 128` prefill, use `OMMA.SF.16864` `W4A4` on the repacked dense
         // projections (2x tensor-core throughput and 0.5x activation traffic vs `MXFP8`).
-        let use_w4a4_pf = self.sm == Sm::Sm121a && m >= 128;
+        let use_w4a4_pf = seg.is_none() && self.sm.has_nvfp4_hw() && m >= 128 && !env_flag("LUNATIC_NO_FLINT_W4A4_PF");
 
         // 1. Token embedding lookup -> d_h [M, e] + Layer 0 attn_norm -> d_xn_{bf16,q8,ds}
         let mut emb = FlintElemArgs {
@@ -1407,7 +1527,8 @@ impl FlintCuda {
             let sk_flags = (split_k as i32)
                 | if self.kv_q8 { 0x10000 } else { 0 }
                 | if lw.use_rope { 0x20000 } else { 0 }
-                | if fused_qkv { 0x40000 } else { 0 };
+                | if fused_qkv { 0x40000 } else { 0 }
+                | if seg.is_some() { 0x80000 } else { 0 };
             let mut aa = FlintAttnArgs {
                 q: self.scratch.d_q.ptr(),
                 k_in: self.scratch.d_k.ptr(),
@@ -1435,7 +1556,18 @@ impl FlintCuda {
             let gqa_rep = nh / nkv;
             unsafe {
                 self.kernels.launch("fl_qk_norm_rope_kv", &pdl_cfg([(nh + nkv) as u32, m as u32, 1], [128, 1, 1], &self.stream, use_pdl), &mut aa)?;
-                if m <= 8 && gqa_rep <= 8 {
+                if let Some((n_segs, max_seg_len)) = seg {
+                    let toks_per_cta = (128 / gqa_rep).max(1);
+                    self.kernels.launch(
+                        "fl_attn_prefill_tc",
+                        &LaunchConfig::new(
+                            [(max_seg_len as u32).div_ceil(toks_per_cta as u32), nkv as u32, n_segs as u32],
+                            [256, 1, 1],
+                            &self.stream,
+                        ),
+                        &mut aa,
+                    )?;
+                } else if m <= 8 && gqa_rep <= 8 {
                     self.kernels.launch("fl_attn_decode_gqa8_part", &pdl_cfg([nkv as u32, split_k as u32, m as u32], [256, 1, 1], &self.stream, use_pdl), &mut aa)?;
                     self.kernels.launch("fl_attn_reduce_sink_q8", &pdl_cfg([nh as u32, m as u32, 1], [128, 1, 1], &self.stream, use_pdl), &mut aa)?;
                 } else if m > 8 && gqa_rep <= 128 && (128 % gqa_rep) == 0 {
@@ -1450,7 +1582,7 @@ impl FlintCuda {
             // Output projection `W_o` (+ TP=2 AllReduce #1, fused with F32 residual + ffn_norm at M=1!)
             lw.w_o.launch_prequant_ex(&self.kernels, &self.stream, self.scratch.d_attn_bf16.ptr(), self.scratch.d_attn_q8.ptr(), self.scratch.d_attn_ds.ptr(), self.scratch.d_attn_out.ptr(), m, partial_mode, 0.0, 0, sk)?;
             if let Some(ep) = &self.tp_ep {
-                if m == 1 {
+                if m <= 8 {
                     ep.launch_allreduce_bf16(
                         &self.kernels,
                         &self.stream,
@@ -1462,7 +1594,7 @@ impl FlintCuda {
                         self.scratch.d_xn_bf16.ptr(),
                         self.scratch.d_xn_q8.ptr(),
                         self.scratch.d_xn_ds.ptr(),
-                        1,
+                        m,
                         e,
                         -eps, // negative eps => F32 in-place residual + F32 norm_w fusion!
                     )?;
@@ -1507,7 +1639,7 @@ impl FlintCuda {
             // FFN (Dense lead or MoE + Shared Expert) + next norm
             let next_norm_ptr = if il + 1 < n_layer {
                 self.weights.layers[il + 1].attn_norm.ptr()
-            } else if head != FlintHead::Skip {
+            } else if head != FlintHead::Skip || seg.is_some() {
                 self.weights.out_norm.ptr()
             } else {
                 0
@@ -1543,7 +1675,7 @@ impl FlintCuda {
                     }
                     w_down.launch_prequant_w4a4(&self.kernels, &self.stream, self.scratch.d_ffn_bf16.ptr(), self.scratch.d_ffn_q8.ptr(), self.scratch.d_ffn_ds.ptr(), self.scratch.d_ffn_down.ptr(), m, partial_mode, 0.0, 0, use_w4a4_pf, sk)?;
                     if let Some(ep) = &self.tp_ep {
-                        if m == 1 {
+                        if m <= 8 {
                             ep.launch_allreduce_bf16(
                                 &self.kernels,
                                 &self.stream,
@@ -1555,7 +1687,7 @@ impl FlintCuda {
                                 self.scratch.d_xn_bf16.ptr(),
                                 self.scratch.d_xn_q8.ptr(),
                                 self.scratch.d_xn_ds.ptr(),
-                                1,
+                                m,
                                 e,
                                 -eps,
                             )?;
@@ -1673,7 +1805,7 @@ impl FlintCuda {
                         self.kernels.launch("fl_moe_shexp_combine", &pdl_cfg([m as u32, 1, 1], [256, 1, 1], &self.stream, use_pdl), &mut ma)?;
                     }
                     if let Some(ep) = &self.tp_ep {
-                        if m == 1 {
+                        if m <= 8 {
                             ep.launch_allreduce_bf16(
                                 &self.kernels,
                                 &self.stream,
@@ -1685,7 +1817,7 @@ impl FlintCuda {
                                 self.scratch.d_xn_bf16.ptr(),
                                 self.scratch.d_xn_q8.ptr(),
                                 self.scratch.d_xn_ds.ptr(),
-                                1,
+                                m,
                                 e,
                                 -eps,
                             )?;
@@ -1939,6 +2071,12 @@ impl FlintCuda {
         self.scratch.d_frame.write_async(0, bytemuck::cast_slice(&frame), &self.stream)?;
 
         let slot = m - 2;
+        if self.dflash.is_none() {
+            self.launch_trunk_body_ex(m, head, false)?;
+            self.stream.synchronize()?;
+            self.last_head_row0 = 0;
+            return Ok(());
+        }
         let use_graph = !env_flag("FLINT_NO_GRAPH");
         let is_logits = head == FlintHead::VerifyLogits;
         if use_graph {
@@ -2060,7 +2198,7 @@ impl FlintCuda {
         if prefix.len() < 16 {
             return Ok(0);
         }
-        let hit = self.restore_prefix_or_reset(prefix)?;
+        let hit = self.restore_prefix_or_reset_ex(prefix, true)?;
         let suffix = &prefix[hit..];
         if !suffix.is_empty() {
             let _ = self.prefill(suffix)?;
@@ -2078,6 +2216,178 @@ impl FlintCuda {
         }
         let logits = self.read_local_logits()?;
         Ok((logits, hit))
+    }
+
+    /// Segmented read-only multi-question decision batching for `/v1/decisions` and `/v1/systemone`.
+    /// Evaluates `prefix` once, then packs independent `suffixes` into shared trunk passes while
+    /// keeping `[0..prefix.len())` KV read-only and isolating every segment's RoPE & attention.
+    pub fn eval_logits_batch(
+        &mut self,
+        prefix: &[u32],
+        suffixes: &[&[u32]],
+    ) -> Result<(Vec<Vec<f32>>, usize)> {
+        if suffixes.is_empty() {
+            return Ok((Vec::new(), 0));
+        }
+        ensure!(
+            !suffixes.iter().any(|s| s.is_empty()),
+            "empty suffix in eval_logits_batch"
+        );
+        let gqa_rep = self.local_cfg.n_head as usize / self.local_cfg.n_kv as usize;
+        let can_tc = gqa_rep <= 128 && (128 % gqa_rep) == 0;
+        let seq_fallback = |this: &mut Self| -> Result<(Vec<Vec<f32>>, usize)> {
+            let mut out = Vec::with_capacity(suffixes.len());
+            let mut total_cached = 0usize;
+            for suf in suffixes {
+                let mut full = Vec::with_capacity(prefix.len() + suf.len());
+                full.extend_from_slice(prefix);
+                full.extend_from_slice(suf);
+                let (logits, hit) = this.eval_local_logits(&full)?;
+                total_cached += hit;
+                out.push(logits);
+            }
+            Ok((out, total_cached))
+        };
+        if self.tp_ep.is_some() || !can_tc || prefix.is_empty() || suffixes.len() == 1 {
+            return seq_fallback(self);
+        }
+        let pos0 = prefix.len();
+        for suf in suffixes {
+            ensure!(
+                pos0 + suf.len() <= self.ctx_cap,
+                "prompt len {} exceeds ctx {}",
+                pos0 + suf.len(),
+                self.ctx_cap
+            );
+        }
+        let swa_free = self.swa_ring_len.saturating_sub(self.full_cfg.n_swa as usize);
+        let glob_free = self.ctx_cap.saturating_sub(pos0);
+        let eff_cap = self.chunk.min(swa_free).min(glob_free);
+        if eff_cap == 0 {
+            return seq_fallback(self);
+        }
+
+        // 1. Ensure `prefix` sits live at `[0..pos0)` (reusing exact or partial prefix cache).
+        let exact_live = self.tok_hist.len() == pos0
+            && self.tok_hist.as_slice() == prefix
+            && self.gpu_kv_tokens.len() >= pos0
+            && self.gpu_kv_tokens[..pos0] == *prefix;
+        let prefix_hit = if exact_live {
+            pos0
+        } else {
+            let hit = self.restore_prefix_or_reset_ex(prefix, true)?;
+            if hit < pos0 {
+                let _ = self.prefill(&prefix[hit..])?;
+                let _ = self.save_prefix_ckpt();
+            }
+            hit
+        };
+        // Truncate `gpu_kv_tokens` to `pos0`: segmented suffix writes overwrite slots `[pos0..)`
+        // without corrupting `[0..pos0)`.
+        self.gpu_kv_tokens.truncate(pos0);
+
+        let e = self.full_cfg.n_embd as usize;
+        let mut results: Vec<Option<Vec<f32>>> = vec![None; suffixes.len()];
+        let mut pending: Vec<usize> = (0..suffixes.len()).collect();
+        let mut total_cached = prefix_hit;
+        let mut oversized: Vec<usize> = Vec::new();
+        pending.retain(|&i| {
+            if suffixes[i].len() > eff_cap {
+                oversized.push(i);
+                false
+            } else {
+                true
+            }
+        });
+
+        self.ctx.bind()?;
+        let mut cursor = 0usize;
+        while cursor < pending.len() {
+            let mut batch: Vec<usize> = Vec::new();
+            let mut sub_n = 0usize;
+            while cursor < pending.len() && batch.len() < 256 {
+                let idx = pending[cursor];
+                let slen = suffixes[idx].len();
+                if !batch.is_empty() && sub_n + slen > eff_cap {
+                    break;
+                }
+                batch.push(idx);
+                sub_n += slen;
+                cursor += 1;
+            }
+            if batch.len() == 1 {
+                oversized.push(batch[0]);
+                continue;
+            }
+
+            let n_segs = batch.len();
+            let mut toks_i32 = Vec::with_capacity(sub_n);
+            let mut frame = vec![0u32; 4 + sub_n + 2 * n_segs];
+            let stab = 4 + sub_n;
+            frame[0] = pos0 as u32;
+            frame[1] = 0;
+            frame[2] = stab as u32;
+            frame[3] = sub_n as u32;
+            let mut seg_off = 0usize;
+            let mut max_seg_len = 0usize;
+            let mut last_rows = Vec::with_capacity(n_segs);
+            for (s, &idx) in batch.iter().enumerate() {
+                let suf = suffixes[idx];
+                for (lt, &t) in suf.iter().enumerate() {
+                    toks_i32.push(t as i32);
+                    frame[4 + seg_off + lt] = (pos0 + lt) as u32;
+                }
+                frame[stab + 2 * s] = seg_off as u32;
+                frame[stab + 2 * s + 1] = suf.len() as u32;
+                last_rows.push(seg_off + suf.len() - 1);
+                max_seg_len = max_seg_len.max(suf.len());
+                seg_off += suf.len();
+            }
+
+            self.scratch.d_tokens.write_async(0, bytemuck::cast_slice(&toks_i32), &self.stream)?;
+            self.scratch.d_frame.write_async(0, bytemuck::cast_slice(&frame), &self.stream)?;
+            self.launch_trunk_body_seg(sub_n, FlintHead::Skip, false, Some((n_segs, max_seg_len)))?;
+
+            for (&idx, &row) in batch.iter().zip(&last_rows) {
+                self.weights.w_output.launch_prequant(
+                    &self.kernels,
+                    &self.stream,
+                    self.scratch.d_xn_bf16.ptr() + (row * e * 2) as u64,
+                    self.scratch.d_xn_q8.ptr() + (row * e) as u64,
+                    self.scratch.d_xn_ds.ptr() + (row * (e / 16) * 8) as u64,
+                    self.scratch.d_logits.ptr(),
+                    1,
+                    1,
+                    0.0,
+                    0,
+                )?;
+                self.stream.synchronize()?;
+                let mut logits = vec![0.0f32; self.weights.local_vocab];
+                self.scratch.d_logits.read(0, bytemuck::cast_slice_mut(&mut logits))?;
+                results[idx] = Some(logits);
+            }
+            if total_cached == prefix_hit && n_segs > 1 {
+                total_cached += (n_segs - 1) * pos0;
+            } else {
+                total_cached += n_segs * pos0;
+            }
+        }
+
+        // Prefix `[0..pos0)` remains live and valid; handle any oversized/singleton suffixes sequentially.
+        for idx in oversized {
+            let mut full = Vec::with_capacity(pos0 + suffixes[idx].len());
+            full.extend_from_slice(prefix);
+            full.extend_from_slice(suffixes[idx]);
+            let (logits, hit) = self.eval_local_logits(&full)?;
+            total_cached += hit;
+            results[idx] = Some(logits);
+        }
+
+        let out = results
+            .into_iter()
+            .map(|r| r.expect("every suffix produced logits"))
+            .collect();
+        Ok((out, total_cached))
     }
 
     pub fn generate_stream(
@@ -2101,16 +2411,22 @@ impl FlintCuda {
     ) -> Result<CudaSpecStats> {
         ensure!(!prompt.is_empty(), "empty prompt");
         let mut stats = CudaSpecStats::default();
-        let sampling = sample.filter(|(cfg, _)| cfg.temp > 0.0);
+        let has_pp = sample.is_some_and(|(cfg, _)| cfg.has_presence_penalty());
+        let sampling = sample.filter(|(cfg, _)| !cfg.is_greedy());
         let mut rng = sample.map(|(_, seed)| seed).unwrap_or(1);
+        let mut pp = model::sample::PresencePenalty::new(
+            sampling.map_or(0.0, |(c, _)| c.presence_penalty),
+            self.weights.local_vocab,
+        );
 
         let t0 = std::time::Instant::now();
         let mut next_tok = self.prefill(prompt)?;
         let mut logits = Vec::new();
         if let Some((cfg, _)) = sampling {
             logits = self.read_local_logits()?;
-            next_tok = sample_host_logits(&logits, cfg, &mut rng);
+            next_tok = crate::runner::sample_host_logits_with_presence(&mut logits, cfg, &mut rng, &pp);
         }
+        pp.record(next_tok);
         let _ = self.save_prefix_ckpt();
         stats.prefill_secs = t0.elapsed().as_secs_f64();
 
@@ -2121,7 +2437,7 @@ impl FlintCuda {
         let mut pos = self.tok_hist.len();
 
         // External block-8 `Flint-DFlash2` speculative decoding (`T = 0` greedy & `T > 0` exact point-mass rejection sampling)!
-        if self.dflash.is_some() && self.tp_ep.is_none() && !env_flag("LUNATIC_NO_DFLASH") {
+        if !has_pp && self.dflash.is_some() && self.tp_ep.is_none() && !env_flag("LUNATIC_NO_DFLASH") {
             let e = self.full_cfg.n_embd as usize;
             let lv = self.weights.local_vocab;
             let cfg_bs = self.dflash.as_ref().unwrap().dflash.cfg.block_size;
@@ -2340,10 +2656,11 @@ impl FlintCuda {
             next_tok = if let Some((cfg, _)) = sampling {
                 self.advance_m1(next_tok, pos, FlintHead::LastLogits)?;
                 self.scratch.d_logits.read(0, bytemuck::cast_slice_mut(&mut logits))?;
-                sample_host_logits(&logits, cfg, &mut rng)
+                crate::runner::sample_host_logits_with_presence(&mut logits, cfg, &mut rng, &pp)
             } else {
                 self.step_m1(next_tok, pos)?
             };
+            pp.record(next_tok);
             stats.verify_secs += tv.elapsed().as_secs_f64();
             stats.rounds += 1;
             pos += 1;
@@ -2366,10 +2683,39 @@ impl FlintCuda {
         draft_sync: (&crate::qwen4::TpDraftSync, bool),
         sink: &mut dyn FnMut(u32) -> bool,
     ) -> Result<CudaSpecStats> {
+        self.generate_stream_dflash_synced_ex(prompt, max_new, None, draft_sync, sink)
+    }
+
+    /// Lockstep `TP=2` greedy (`sample == None`) or exact point-mass rejection-sampled (`T > 0`)
+    /// DFlash-2 speculative decoding over `TpDraftSync`.
+    pub fn generate_stream_dflash_synced_ex(
+        &mut self,
+        prompt: &[u32],
+        max_new: usize,
+        sample: Option<(&CudaSampleCfg, u64)>,
+        draft_sync: (&crate::qwen4::TpDraftSync, bool),
+        sink: &mut dyn FnMut(u32) -> bool,
+    ) -> Result<CudaSpecStats> {
         let (sync, is_leader) = draft_sync;
+        let sampling = sample.filter(|(c, _)| c.temp > 0.0);
+        let mut rng = sampling.map_or(1u64, |(_, s)| s.max(1));
         let mut stats = CudaSpecStats::default();
         let t0 = std::time::Instant::now();
         let mut next_tok = self.prefill(prompt)?;
+        if let Some((cfg, _)) = sampling {
+            if is_leader {
+                let mut full = self.read_local_logits()?;
+                let Some(l1) = sync.wait_peer_logits(1) else {
+                    return Ok(stats);
+                };
+                full.extend_from_slice(&l1);
+                full.truncate(self.full_cfg.vocab_size as usize);
+                next_tok = sample_host_logits(&full, cfg, &mut rng);
+            } else {
+                let l1 = self.read_local_logits()?;
+                sync.publish_peer_logits(1, l1);
+            }
+        }
         let _ = self.save_prefix_ckpt();
         stats.prefill_secs = t0.elapsed().as_secs_f64();
 
@@ -2385,10 +2731,12 @@ impl FlintCuda {
         }
         let mut emitted = 1usize;
         let mut pos = self.tok_hist.len();
-        let mut round = 0u64;
+        let mut round = 1u64; // round 1 reserved for prefill peer logits
 
         if is_leader {
             let e = self.full_cfg.n_embd as usize;
+            let lv = self.weights.local_vocab;
+            let full_v = self.full_cfg.vocab_size as usize;
             let cfg_bs = self.dflash.as_ref().context("Flint DFlash not attached")?.dflash.cfg.block_size;
             let req_bs: usize = std::env::var("LUNATIC_DFLASH_BLOCK")
                 .ok()
@@ -2399,7 +2747,9 @@ impl FlintCuda {
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0.45);
+            let mut row_buf = if sampling.is_some() { Vec::with_capacity(full_v) } else { Vec::new() };
 
+            let mut sent_done = false;
             while emitted < max_new && pos < self.ctx_cap {
                 round += 1;
                 let rem_ctx = self.ctx_cap - pos;
@@ -2408,7 +2758,18 @@ impl FlintCuda {
                 if block_len < 2 {
                     sync.publish_batch(round, 1, 0, &[next_tok]);
                     let tv = std::time::Instant::now();
-                    next_tok = self.step_m1(next_tok, pos)?;
+                    if let Some((cfg, _)) = sampling {
+                        self.advance_m1(next_tok, pos, FlintHead::LastLogits)?;
+                        let mut full = self.read_local_logits()?;
+                        let Some(l1) = sync.wait_peer_logits(round) else {
+                            break;
+                        };
+                        full.extend_from_slice(&l1);
+                        full.truncate(full_v);
+                        next_tok = sample_host_logits(&full, cfg, &mut rng);
+                    } else {
+                        next_tok = self.step_m1(next_tok, pos)?;
+                    }
                     stats.verify_secs += tv.elapsed().as_secs_f64();
                     stats.rounds += 1;
                     pos += 1;
@@ -2416,6 +2777,7 @@ impl FlintCuda {
                     let stop = !sink(next_tok) || emitted >= max_new || pos >= self.ctx_cap;
                     sync.publish_post(round, 1, next_tok as usize, stop);
                     if stop {
+                        sent_done = true;
                         break;
                     }
                     continue;
@@ -2451,11 +2813,46 @@ impl FlintCuda {
                 sync.publish_batch(round, batch.len(), d_use, &batch);
 
                 let tv = std::time::Instant::now();
-                self.verify_dflash_tapped(&batch, pos, FlintHead::VerifyAll)?;
-                let mut preds = vec![0u32; batch.len()];
-                self.scratch.d_argmax.read(0, bytemuck::cast_slice_mut(&mut preds))?;
-                let n_acc = (0..d_use).take_while(|&j| preds[j] == batch[j + 1]).count();
-                let bonus = preds[n_acc];
+                let (n_acc, bonus) = if let Some((cfg, _)) = sampling {
+                    self.verify_dflash_tapped(&batch, pos, FlintHead::VerifyLogits)?;
+                    let mut l0 = vec![0.0f32; batch.len() * lv];
+                    self.scratch.d_logits.read(0, bytemuck::cast_slice_mut(&mut l0))?;
+                    let Some(l1) = sync.wait_peer_logits(round) else {
+                        break;
+                    };
+                    let lv1 = l1.len() / batch.len();
+                    let mut acc = 0usize;
+                    let mut bon = 0u32;
+                    let mut rejected = false;
+                    for j in 0..d_use {
+                        row_buf.clear();
+                        row_buf.extend_from_slice(&l0[j * lv..(j + 1) * lv]);
+                        row_buf.extend_from_slice(&l1[j * lv1..(j + 1) * lv1]);
+                        row_buf.truncate(full_v);
+                        let (ok, tok) = crate::runner::accept_or_resample_host(&row_buf, batch[j + 1], cfg, &mut rng);
+                        if ok {
+                            acc += 1;
+                        } else {
+                            bon = tok;
+                            rejected = true;
+                            break;
+                        }
+                    }
+                    if !rejected {
+                        row_buf.clear();
+                        row_buf.extend_from_slice(&l0[d_use * lv..(d_use + 1) * lv]);
+                        row_buf.extend_from_slice(&l1[d_use * lv1..(d_use + 1) * lv1]);
+                        row_buf.truncate(full_v);
+                        bon = sample_host_logits(&row_buf, cfg, &mut rng);
+                    }
+                    (acc, bon)
+                } else {
+                    self.verify_dflash_tapped(&batch, pos, FlintHead::VerifyAll)?;
+                    let mut preds = vec![0u32; batch.len()];
+                    self.scratch.d_argmax.read(0, bytemuck::cast_slice_mut(&mut preds))?;
+                    let acc = (0..d_use).take_while(|&j| preds[j] == batch[j + 1]).count();
+                    (acc, preds[acc])
+                };
                 stats.verify_secs += tv.elapsed().as_secs_f64();
 
                 let mut stopped_at: Option<usize> = None;
@@ -2494,10 +2891,181 @@ impl FlintCuda {
                 };
                 sync.publish_post(round, eff_keep, bonus as usize, done);
                 if done {
+                    sent_done = true;
                     break;
                 }
             }
+            if !sent_done {
+                sync.abort();
+            }
+        } else {
+            let lv = self.weights.local_vocab;
+            let mut batch = [0u32; 16];
+            loop {
+                round += 1;
+                let Some((verify_m, _d_use)) = sync.wait_batch(round, &mut batch) else {
+                    break;
+                };
+                if verify_m == 1 {
+                    if sampling.is_some() {
+                        self.advance_m1(batch[0], pos, FlintHead::LastLogits)?;
+                        let l1 = self.read_local_logits()?;
+                        sync.publish_peer_logits(round, l1);
+                    } else {
+                        let _ = self.step_m1(batch[0], pos)?;
+                    }
+                    pos += 1;
+                    let Some((_keep, _bonus, done)) = sync.wait_post(round) else {
+                        break;
+                    };
+                    if done {
+                        break;
+                    }
+                    continue;
+                }
+                if sampling.is_some() {
+                    self.verify_dflash_tapped(&batch[..verify_m], pos, FlintHead::VerifyLogits)?;
+                    let mut l1 = vec![0.0f32; verify_m * lv];
+                    self.scratch.d_logits.read(0, bytemuck::cast_slice_mut(&mut l1))?;
+                    sync.publish_peer_logits(round, l1);
+                } else {
+                    let _ = self.verify_batch(&batch[..verify_m], pos)?;
+                }
+                let Some((eff_keep, _bonus, done)) = sync.wait_post(round) else {
+                    break;
+                };
+                self.record_kv_written(pos, &batch[..eff_keep]);
+                self.tok_hist.extend_from_slice(&batch[..eff_keep]);
+                pos += eff_keep;
+                if done {
+                    break;
+                }
+            }
+        }
+
+        let _ = self.save_prefix_ckpt();
+        Ok(stats)
+    }
+
+    /// Lockstep `TP=2` greedy `BurstEdit` / `"prediction"` speculative decoding:
+    /// Rank 0 (`is_leader == true`) owns `ShadowBurstDrafter` + `SpecGovernor` and broadcasts
+    /// proposed bursts & commit lengths via `TpDraftSync`; Rank 1 mirrors trunk verification
+    /// and KV bookkeeping in exact lockstep.
+    pub fn generate_stream_burst_synced(
+        &mut self,
+        prompt: &[u32],
+        max_new: usize,
+        prediction_tokens: Option<&[u32]>,
+        shadow_views: &[Vec<u32>],
+        draft_sync: (&crate::qwen4::TpDraftSync, bool),
+        sink: &mut dyn FnMut(u32) -> bool,
+    ) -> Result<CudaSpecStats> {
+        let (sync, is_leader) = draft_sync;
+        let mut stats = CudaSpecStats::default();
+        let t0 = std::time::Instant::now();
+        let mut next_tok = self.prefill(prompt)?;
+        let _ = self.save_prefix_ckpt();
+        stats.prefill_secs = t0.elapsed().as_secs_f64();
+
+        if max_new == 0 {
+            if is_leader {
+                sync.abort();
+            }
+            return Ok(stats);
+        }
+        if is_leader && !sink(next_tok) {
             sync.abort();
+            return Ok(stats);
+        }
+        let mut emitted = 1usize;
+        let mut pos = self.tok_hist.len();
+        let mut round = 0u64;
+
+        if is_leader {
+            let mut drafter = model::burst_draft::ShadowBurstDrafter::new(
+                &self.tok_hist,
+                prediction_tokens,
+                shadow_views,
+            );
+            let mut gov = model::burst_draft::SpecGovernor::new();
+            let mut sent_done = false;
+            while emitted < max_new && pos < self.ctx_cap {
+                round += 1;
+                let cap = crate::host::max_burst_draft_tokens(emitted, max_new, pos, self.ctx_cap);
+                if let Some(prop) = (cap > 0)
+                    .then(|| drafter.propose(next_tok, cap))
+                    .flatten()
+                    .filter(|p| gov.allow_spec(p))
+                {
+                    let n_draft = prop.tokens.len().min(15);
+                    let mut batch = Vec::with_capacity(1 + n_draft);
+                    batch.push(next_tok);
+                    batch.extend_from_slice(&prop.tokens[..n_draft]);
+                    sync.publish_batch(round, batch.len(), n_draft, &batch);
+
+                    let tv = std::time::Instant::now();
+                    let preds = self.verify_batch(&batch, pos)?;
+                    let elapsed = tv.elapsed().as_secs_f64();
+                    stats.verify_secs += elapsed;
+                    stats.rounds += 1;
+                    stats.drafted += n_draft;
+
+                    let n_acc = (0..n_draft).take_while(|&j| preds[j] == batch[j + 1]).count();
+                    stats.accepted += n_acc;
+                    let bonus = preds[n_acc];
+
+                    let mut stopped_at: Option<usize> = None;
+                    for (j, &dt) in batch[1..1 + n_acc].iter().enumerate() {
+                        emitted += 1;
+                        if !sink(dt) {
+                            stopped_at = Some(j + 1);
+                            break;
+                        }
+                    }
+                    let eff_keep = stopped_at.unwrap_or(n_acc + 1);
+                    self.tok_hist.extend_from_slice(&batch[..eff_keep]);
+                    self.record_kv_written(pos, &batch[..eff_keep]);
+                    pos += eff_keep;
+                    drafter.record_outcome(&prop, n_acc, bonus);
+                    drafter.push_committed(&batch[..eff_keep]);
+                    gov.record_spec_step(elapsed * 1e3, eff_keep);
+
+                    let done = if stopped_at.is_some() || emitted >= max_new {
+                        true
+                    } else {
+                        emitted += 1;
+                        next_tok = bonus;
+                        !sink(bonus) || emitted >= max_new || pos >= self.ctx_cap
+                    };
+                    sync.publish_post(round, eff_keep, bonus as usize, done);
+                    if done {
+                        sent_done = true;
+                        break;
+                    }
+                    continue;
+                }
+
+                sync.publish_batch(round, 1, 0, &[next_tok]);
+                let tv = std::time::Instant::now();
+                let pred = self.step_m1(next_tok, pos)?;
+                let elapsed = tv.elapsed().as_secs_f64();
+                stats.verify_secs += elapsed;
+                stats.rounds += 1;
+                drafter.push_committed(&[next_tok]);
+                gov.record_plain_step(elapsed * 1e3);
+                pos += 1;
+                emitted += 1;
+                next_tok = pred;
+                let done = !sink(next_tok) || emitted >= max_new || pos >= self.ctx_cap;
+                sync.publish_post(round, 1, next_tok as usize, done);
+                if done {
+                    sent_done = true;
+                    break;
+                }
+            }
+            if !sent_done {
+                sync.abort();
+            }
         } else {
             let mut batch = [0u32; 16];
             loop {
