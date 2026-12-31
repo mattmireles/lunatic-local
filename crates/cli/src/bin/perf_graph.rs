@@ -59,6 +59,59 @@ EXAMPLES:
     let graph = GpuDecode::new(&g, &cfg, &sc, &gpu, ctx_cap)?;
     println!("graph built in {:?} ({} dispatches/token)", t0.elapsed(), graph.steps());
 
+    // Per-matvec-shape kernel timing: back-to-back dispatches of one matvec
+    // without a barrier (throughput) and with one (drained, as in the graph).
+    if std::env::args().any(|a| a == "--matvec-bench") {
+        let shapes = graph.matvec_shapes(&sc);
+        // `blk.7.ffn_down.weight` and `blk.12.ffn_down.weight` are the same shape: time one of each
+        let stem = |n: &str| {
+            n.strip_prefix("blk.")
+                .and_then(|r| r.split_once('.'))
+                .map(|(_, rest)| format!("blk.N.{rest}"))
+                .unwrap_or_else(|| n.to_string())
+        };
+        let mut reps: Vec<(String, u32, u64, usize, usize)> = Vec::new(); // (stem, groups, bytes, first index, count per token)
+        for (i, (name, groups, bytes)) in shapes.iter().enumerate() {
+            let s = stem(name);
+            if let Some(r) = reps.iter_mut().find(|r| r.0 == s && r.1 == *groups && r.2 == *bytes) {
+                r.4 += 1;
+            } else {
+                reps.push((s, *groups, *bytes, i, 1));
+            }
+        }
+        let iters = 12u32;
+        let mut rows = Vec::new();
+        for (s, groups, bytes, i, count) in &reps {
+            let nb = graph.bench_matvec(&gpu, *i, iters, 3, false)? * 1e6;
+            let bar = graph.bench_matvec(&gpu, *i, iters, 3, true)? * 1e6;
+            rows.push(serde_json::json!({
+                "tensor": s, "groups": groups, "bytes": bytes, "count": count,
+                "us_nobar": nb, "us_bar": bar,
+                "gbs_nobar": *bytes as f64 / nb / 1e3, "gbs_bar": *bytes as f64 / bar / 1e3,
+                "ms_per_token": bar * *count as f64 / 1e3,
+            }));
+        }
+        rows.sort_by(|a, b| b["ms_per_token"].as_f64().unwrap_or(0.0).total_cmp(&a["ms_per_token"].as_f64().unwrap_or(0.0)));
+        let total: f64 = rows.iter().map(|r| r["ms_per_token"].as_f64().unwrap_or(0.0)).sum();
+        println!("matvecs drained one by one: {total:.3} ms/token over {} dispatches", graph.matvec_shapes(&sc).len());
+        println!("  {:<28} {:>5} {:>9} {:>7} {:>8} {:>9} {:>10}", "tensor", "x", "MiB", "g", "us/bar", "GB/s bar", "ms/token");
+        for r in rows.iter().take(40) {
+            println!(
+                "  {:<28} {:>5} {:>9.2} {:>7} {:>8.1} {:>9.0} {:>10.3}",
+                r["tensor"].as_str().unwrap_or(""),
+                r["count"],
+                r["bytes"].as_f64().unwrap_or(0.0) / 1048576.0,
+                r["groups"],
+                r["us_bar"],
+                r["gbs_bar"],
+                r["ms_per_token"]
+            );
+        }
+        let out_path = std::env::var("PERF_MATVEC_BENCH_OUT").unwrap_or_else(|_| "tmp/matvec-bench.json".to_string());
+        std::fs::write(&out_path, serde_json::to_vec_pretty(&serde_json::json!({"model": model.display().to_string(), "drained_ms_per_token": total, "rows": rows}))?)?;
+        println!("wrote {out_path}");
+    }
+
     if let Some(ppi) = std::env::args().position(|a| a == "--pp") {
         let n_pp: usize = std::env::args()
             .nth(ppi + 1)

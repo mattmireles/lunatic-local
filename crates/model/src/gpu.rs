@@ -60,6 +60,8 @@ pub struct GpuDecode {
     pub(crate) gdn_f16: bool,
     reset_idx: Vec<(usize, usize)>, // (keep index, BYTES) of per-sequence state
     matvec_pipes: Vec<usize>,
+    /// pipe index of `matvecs[i]`
+    matvec_pipe_of: Vec<usize>,
     pub(crate) matvecs: Vec<kernels::MatvecMeta>, // keeps matvec buffers alive
     pub(crate) scale: f32,
     pub(crate) vocab: u32,
@@ -1053,6 +1055,7 @@ impl GpuDecode {
             cmd_m1,
             reset_idx,
             matvec_pipes: mv_idx.values().copied().collect(),
+            matvec_pipe_of: matvecs.iter().map(|m| mv_idx[&m.name]).collect(),
             keep,
             kv_idx,
             i_ssm,
@@ -1221,6 +1224,32 @@ impl GpuDecode {
 
     pub fn steps(&self) -> usize {
         self.steps.len()
+    }
+
+    /// debug: one row per matvec, in graph order: (tensor name, groups, tensor bytes)
+    pub fn matvec_shapes(&self, sc: &Sidecar) -> Vec<(String, u32, u64)> {
+        self.matvecs
+            .iter()
+            .map(|m| {
+                let bytes = kernels::Resident::plan(sc, &m.name).map(|p| p.bytes).unwrap_or(0);
+                (m.name.clone(), m.groups, bytes)
+            })
+            .collect()
+    }
+
+    /// debug: seconds for one dispatch of matvec `i`, the best of `rounds`
+    /// submissions of `iters` back-to-back dispatches. `barrier` puts the buffer
+    /// barrier between them, so they drain one by one as in the decode graph.
+    pub fn bench_matvec(&self, gpu: &Gpu, i: usize, iters: u32, rounds: u32, barrier: bool) -> Result<f64> {
+        let m = self.matvecs.get(i).context("matvec index")?;
+        let pipe = &self.pipes[*self.matvec_pipe_of.get(i).context("matvec pipe")?];
+        let items: Vec<vk::Item> = (0..iters).map(|_| vk::Item::Dispatch2(pipe, &m.push, m.groups, 1, barrier)).collect();
+        let _ = gpu.run_items(&items, 2)?;
+        let mut best = f64::MAX;
+        for _ in 0..rounds {
+            best = best.min(gpu.run_items(&items, 1)?);
+        }
+        Ok(best / iters as f64)
     }
 
     /// debug: one row per dispatch in token order: (is_matvec, pipe index,
