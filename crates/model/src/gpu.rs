@@ -1254,7 +1254,7 @@ impl GpuDecode {
 
     /// debug: one row per dispatch in token order: (is_matvec, pipe index,
     /// first push word = elementwise op id or `u32::MAX`, groups). Feeds the
-    /// prefix-truncation per-dispatch cost curve in `perf_graph --breakdown`.
+    /// per-op ablation arms of `perf_graph --breakdown`.
     pub fn step_table(&self) -> Vec<(bool, usize, u32, u32)> {
         self.steps
             .iter()
