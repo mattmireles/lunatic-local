@@ -1154,12 +1154,26 @@ fn batched_slot_hint_picks_prefix_slot() -> Result<()> {
     short_ext.extend([11u32, 12, 13]);
 
     let mut eng = open_batch(&path, "2")?;
-    eng.prefill_ragged_slots(&[(0, a.as_slice(), None), (1, d.as_slice(), None)])?;
+    // Separate idle drains recreate the same free list on each admission.
+    let free = [1, 0];
+    assert_eq!(eng.batched_slot_victim(&free), Some(0));
+    eng.prefill_ragged_slots(&[(0, a.as_slice(), None)])?;
+    assert_eq!(eng.batched_slot_victim(&free), Some(1));
+    eng.prefill_ragged_slots(&[(1, d.as_slice(), None)])?;
+    assert_eq!(eng.batched_slot_victim(&free), Some(0));
     assert_eq!(eng.batched_slot_hint(&b, &[0, 1]), Some(0), "slot 0 holds A, a prefix of B");
     assert_eq!(eng.batched_slot_hint(&d_ext, &[0, 1]), Some(1), "slot 1 holds D, a prefix of D++extra");
     assert_eq!(eng.batched_slot_hint(&c, &[0, 1]), None, "C extends neither cached prompt");
     assert_eq!(eng.batched_slot_hint(&b, &[1]), None, "only candidate slots are considered");
     assert_eq!(eng.batched_slot_hint(&a, &[0, 1]), None, "an exact match is not a proper prefix");
+    eng.reset_seq_slot(0)?;
+    eng.prefill_ragged_slots(&[(0, b.as_slice(), None)])?;
+    assert_eq!(eng.last_batch_prefix_hits(), &[a.len()]);
+    assert_eq!(eng.batched_slot_victim(&free), Some(1));
+    eng.reset_seq_slot(1)?;
+    eng.prefill_ragged_slots(&[(1, d_ext.as_slice(), None)])?;
+    assert_eq!(eng.last_batch_prefix_hits(), &[d.len()]);
+    assert_eq!(eng.batched_slot_victim(&free), Some(0));
     // A cached prompt shorter than `Q35_BATCH_PREFIX_MIN` is never offered.
     eng.reset_seq_slot(0)?;
     eng.prefill_ragged_slots(&[(0, short.as_slice(), None)])?;

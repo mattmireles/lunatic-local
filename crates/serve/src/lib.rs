@@ -259,6 +259,13 @@ impl CudaGraph {
             _ => None,
         }
     }
+    fn batched_slot_victim(&self, candidates: &[usize]) -> Option<usize> {
+        match self {
+            Self::Engine(r) => r.batched_slot_victim(candidates),
+            _ => None,
+        }
+    }
+
     pub fn last_batch_prefix_hits(&self) -> &[usize] {
         match self {
             Self::Engine(r) => r.last_batch_prefix_hits(),
@@ -6682,18 +6689,23 @@ impl MetalGlimmerSlot {
 
 /// Query each request against the remaining free slots in admission order.
 /// A miss must not consume a later request's cached prefix. Reserve every hit
-/// first, then fill the holes in the usual last-free order without reordering rows.
+/// first, then apply the backend’s miss policy without reordering rows.
 fn assign_batched_slots(
     free: &mut Vec<usize>,
     wave: Vec<QueuedGenReq>,
     mut hint: impl FnMut(&[u32], &[usize]) -> Option<usize>,
+    mut victim: impl FnMut(&[usize]) -> Option<usize>,
 ) -> Vec<(usize, QueuedGenReq)> {
     let reserved: Vec<_> = wave.iter().map(|req| {
         let candidate = hint(&req.ids, free);
         reserve_batched_hint(free, candidate)
     }).collect();
     reserved.into_iter().zip(wave).map(|(slot, req)| {
-        (slot.unwrap_or_else(|| free.pop().expect("free batched slot")), req)
+        let slot = slot.unwrap_or_else(|| {
+            let cold = victim(free);
+            pick_batched_slot(free, cold)
+        });
+        (slot, req)
     }).collect()
 }
 
@@ -6751,7 +6763,7 @@ fn drive_batched_slots(
         }
         let to_admit = assign_batched_slots(&mut free_slots, wave, |ids, free| {
             call(BatchedSlotCall::Hint(ids, free)).ok().and_then(|v| v.first().map(|&s| s as usize))
-        });
+        }, |_| None);
 
         if !to_admit.is_empty() {
             let mut ok = true;
@@ -7877,7 +7889,12 @@ pub fn drain_generation_queue(
                         wave.push(req);
                     }
                 }
-                let to_admit = assign_batched_slots(&mut free_slots, wave, |ids, free| runner.batched_slot_hint(ids, free));
+                let to_admit = assign_batched_slots(
+                    &mut free_slots,
+                    wave,
+                    |ids, free| runner.batched_slot_hint(ids, free),
+                    |free| runner.batched_slot_victim(free),
+                );
 
                 if !to_admit.is_empty() {
                     let mut ok = true;
@@ -8807,9 +8824,32 @@ mod queue_order_tests {
                 60 => None,
                 _ => Some(0),
             }
-        });
+        }, |_| None);
         assert_eq!(rows.iter().map(|(s, _)| *s).collect::<Vec<_>>(), [2, 3, 0]);
         assert_eq!(free, [4]);
+    }
+
+    #[test]
+    fn reserve_all_hits_before_asking_for_a_cold_victim() {
+        let (a, _rx0) = req("cold", 50);
+        let (b, _rx1) = req("warm", 60);
+        let (c, _rx2) = req("cold", 70);
+        let mut free = vec![3, 2, 0];
+        let mut calls = 0;
+        let rows = super::assign_batched_slots(
+            &mut free,
+            vec![a, b, c],
+            |ids, _| (ids.len() == 60).then_some(0),
+            |available| {
+                calls += 1;
+                assert!(!available.contains(&0));
+                assert!(!available.contains(&1));
+                Some(3) // stale on the second miss, fall back to the remaining slot
+            },
+        );
+        assert_eq!(calls, 2);
+        assert_eq!(rows.iter().map(|(s, _)| *s).collect::<Vec<_>>(), [3, 0, 2]);
+        assert!(free.is_empty());
     }
 
     #[test]

@@ -6,6 +6,8 @@ include!(concat!(env!("OUT_DIR"), "/cubins.rs"));
 pub mod config;
 pub mod host;
 pub use model::nemochonk_config;
+#[cfg(any(feature = "cuda", test))]
+mod prefix_lru;
 pub mod qwen4_config;
 #[cfg(feature = "cuda")]
 pub mod qwen4_slots;
