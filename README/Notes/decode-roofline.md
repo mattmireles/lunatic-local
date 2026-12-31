@@ -69,6 +69,21 @@ Three readings:
 
 The ordering cost agrees with the Qween measurement for its own decoder: about 5.1 us per dependent dispatch on an M2 Ultra and 2.5 to 4.3 us on a base M2 (Qween `README/guides/apple-silicon/dependent-dispatch-chain-cost-large-apple-gpus.md`). That engine reaches its floor when the same dispatches run unordered, so ordering is its limiter. Lunatic's M2 Ultra matvecs do not, so the K-quant matvec kernel has a second problem there.
 
+### Threadgroup geometry of the K-quant matvec
+
+`LUNATIC_MV_TWO_ROWS=0` gives each simdgroup one output row instead of two. Isolated Botnet runs, three repetitions per configuration, greedy output identical to stock for every configuration on every chip:
+
+| Chip | Model | Stock ms | One row per simdgroup | Change |
+| --- | --- | ---: | ---: | ---: |
+| M2 Ultra | 4B | 10.35 | 9.43 | -9.0 percent |
+| | 0.8B | 3.73 | 3.46 | -7.1 percent |
+| M1 | 4B | 54.8 | 53.5 | -2.5 percent |
+| | 0.8B | 12.11 | 12.06 | -0.4 percent |
+| M4 Max | 4B | 10.30 | 10.25 | -0.5 percent |
+| | 0.8B | 2.83 | 2.76 | -2.2 percent |
+
+Changing only the threadgroup size (64 to 1024 threads) moved nothing outside 1 percent on these three chips. The M5 Ultra, M6, M1 Air and M2 Air sweeps are still queued.
+
 ### Root cause
 
 - **Barrier bubbles.** Metal must finish every threadgroup of one kernel before it starts the next. The last threadgroups of a matvec finish well after the rest, and nothing else runs meanwhile. With no barrier the next matvec's first threadgroups use those idle cores. The bubble is the tail of the first kernel plus the launch of the second. Halving the rows per threadgroup (`LUNATIC_MV_TWO_ROWS=0`, one row per simdgroup) cut the 4B bubbles from 1.84 to 1.31 ms but made the overlapped matvecs 4 percent slower (3.05 to 3.18 ms): the whole token improved 3.4 percent (5.74 to 5.55 ms).
