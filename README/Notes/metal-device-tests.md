@@ -111,6 +111,24 @@ LUNATIC_DECODE_AHEAD=1 cargo test --release --locked --features metal -p model \
 
 The case needs a device with the required matrix units. It exercises a deterministic stopped sink and the selected KV encoding. It does not exercise NVFP4 weights. The M5 Ultra run of all sixteen contributions on `bb7b9da` at tree `19d5be0` returned 1,438 passed, the same 48 failures and 158 ignored. The Metal 4 compiler checked eight shader configurations and arm64 packaging succeeded.
 
+## NVFP4 tests after upstream #404
+
+[LunaRoute #404](https://github.com/lunaroute/lunatic-local/pull/404) changes which engine handles Qwen3.5 weights containing NVFP4 on Metal. The 0.8B Q4_K_M cache timings use the original engine path. On `1a821b1`, the two-row dense test still missed by 506.1 in both the default and Metal 3 runs. The streaming HTTP test still rejected a valid 128-wide BF16 expert. All three checks passed with the changes above. The serial NVFP4 cases reported the same cosine and maximum-error figures before and after.
+
+On `73c3c8d`, [#407](https://github.com/lunaroute/lunatic-local/pull/407) isolates the six cases in one test executable. The Qwen3.5 engine reads `LUNATIC_SLOTS` even when the batch dimension is explicit. The snapshot header includes that slot count. Another test can change it between writing and reading. A separate prefix opt-out can also reach Qwen4 before its cold-slot check. Run the following on a physical M5 Ultra. Confirm the output contains the snapshot round-trip and both prefix reports.
+
+```sh
+unset LUNATIC_FORCE_NO_GPU LUNATIC_REQUIRE_GPU LUNATIC_SLOTS LUNATIC_NO_BATCH_PREFIX
+check_nvfp4_fixture() {
+    cargo test --release --locked --features metal -p model --test moe_nvfp4_vk -- --nocapture --test-threads="$1"
+}
+check_nvfp4_fixture 1
+check_nvfp4_fixture 6
+LUNATIC_SLOTS=7 LUNATIC_NO_BATCH_PREFIX=1 check_nvfp4_fixture 6
+```
+
+Each serial run passed. Both cases failed together in all nine parallel controls and all three controls with inherited settings. All 72 parallel checks passed with `65b8dfe`. This isolates the six tests from each other. A local lock cannot protect unrelated readers of the process environment. A separate file now holds the corrupt header so that a valid snapshot with the wrong slot count is tested independently.
+
 ## Unresolved issues
 
 The server lane suite failed 20 of 33 tests even on the original revision. The fixture requested six slots, selecting another mode. Matching the server’s lane count got past initialization but four token checks still failed. An experimental single-slot history fixture also left seven Qwen4 tests failing. Neither fixture change is part of the upstream contributions. Dory2 parity and a compact LM head rejection threshold also failed on the original revision. Preserve the existing thresholds when investigating these failures.
