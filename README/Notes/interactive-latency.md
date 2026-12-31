@@ -141,6 +141,50 @@ vs 14). Schema views are ordinary `shadow_views`; `prediction_tokens`/`from_pred
 explicit `prediction`. The fleet gate (5 alternating paired repeats, 22 tool/recovery cases + 12 JSON cases,
 plus supplied-prediction arm) is queued on M1/M1 Air/M2 Ultra/M4/M6.
 
+## Phase 2 schema drafting gate (M2 Ultra and M4 Max, Qwen3.5-0.8B Q4_K_M)
+
+Five alternating stock/candidate repeats, resident server, 34 gate cases (13 tool-schema
+cases, 12 JSON-schema/response-format cases, 9 recovery/no-tool/cap/stop/seeded/cancel cases)
+plus 3 calibration and 3 supplied-prediction cases. Stock binary 76bb2079…, schema candidate
+2b8a3f33…, both release `--no-draft --ctx 8192 --no-mmproj`. `schema_shadow_views` adds only
+ordinary shadow views; explicit prediction stays on `prediction_tokens`/`from_prediction`.
+
+Calibration (three prompts, one `get_weather(city)` tool; same engine counts on both hosts):
+stock uses 14/14/15 decode passes (3 spec + 11/11/12 plain), `proposed=45`, `accepted=11`,
+`proposed_pred=0`; automatic schema uses 5/5/6 passes (2 spec + 3/3/4 plain), `proposed=20`,
+`accepted=20`, `proposed_pred=0`; stock supplied-oracle prediction uses 3/3/4 passes with
+`proposed_pred=22`, `accepted_pred=22`. Send-to-usable-call medians on M2 Ultra:
+228.2→176.9→173.0 ms (p1), 141.5→95.2→86.9 (p2), 146.3→99.5→88.8 (p3);
+M4 Max: 138.6→98.6→96.2, 94.4→58.0→51.2, 98.3→61.3→52.0.
+
+Held-out gate medians (5 pairs; time is send-to-usable-call for tools and send-to-complete-
+valid-JSON for JSON; all 11 valid JSON tasks and all eligible tool calls improved ≥10%):
+
+| Host | Tool calls valid / cases | Tool time median | Tool passes | JSON valid / cases | JSON time median | JSON passes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| M1 | 11 / 13 | -22.2% (range -28.7..-12.7) | 15–32 → 6–18 | 11 / 12 | -29.5% (min -21.6) | 23–42 → 11–29 |
+| M2 Ultra | 11 / 13 | -23.9% (range -29.4..-11.8) | 15–32 → 6–18 | 11 / 12 | -25.4% (min -19.1) | 23–42 → 11–29 |
+| M4 Max | 12 / 13 | -25.8% (range -34.7..-18.1) | 15–32 → 6–18 | 11 / 12 | -28.8% (min -23.4) | 23–42 → 11–29 |
+
+All eligible tool calls/JSON tasks had identical raw greedy IDs, parsed arguments/content,
+finish reasons and usage; non-call model outputs (M2 Ultra t07/t12, both hosts j12 token-cap
+truncation) also matched content/finish/usage (j12 is `length` and invalid JSON in both arms).
+Seeded fallback (r08, T=0.6/seed42) and stop-point (r07, stop=Paris) outputs matched raw IDs;
+passes fell 14→5 and time fell -51.2% / -55.3% (M2 Ultra) and -58.6% / -61.8% (M4 Max).
+Caps max_tokens 1/5/15 matched content/finish/usage (stock's early-return path has no ID log;
+candidate records one token; content identical). Cancellation disconnected at the first delta
+in 10/10 runs per host and `/v1/models` stayed alive; the following request succeeded.
+No-tool/history cases produced identical outputs with identical passes (r01/r02/r03
+unchanged; M4 r03 +3.2% median = +1.0 ms over 30–38 ms samples, raw IDs identical).
+Schema reasons: 150 `ok`, 15 `no_tools_or_schema` per host (tool_choice=none drops tools
+before prompt prep); candidate had zero accepted drafts only on those recovery/no-call cases.
+SSE parser cost median 5.8–6.9 µs (max 56–60 µs); interval from first `<tool_call>` token
+action to parseable arguments median 28.8 ms (M4) / 41.5 ms (M2 Ultra), max 84.6 / 150.4 ms.
+M1 calibration times: p1/p2/p3 valid-call medians 631.7→492.3→467.2, 358.1→216.4→190.9,
+365.0→226.4→190.2 ms (stock→automatic→supplied prediction); M1 parser median 7.3 µs (max
+86.9 µs), first-call-token-to-parseable median 108.8 ms (max 333.2 ms). M1 Air/M6/M5 remain
+queued and M2 Air offline.
+
 ## Speculative verifier exactness probe (2026-12-31)
 
 The existing Qwen3.5 Metal burst verifier is not bit-exact with plain `M=1` decode on
@@ -163,6 +207,17 @@ given in the prompt matched raw IDs in the local screen, but exact raw-ID parity
 claimed for every prompt while the batch verifier arithmetic differs from `M=1`. Record the
 open-ended code prompt as a failed exactness workload; keep `LUNATIC_SUFFIX=0` as the escape
 hatch and compare matched structured gates separately.
+
+## Footprint integration (52c44f8 / cherry-picked 64990827)
+
+Cherry-picked the M6 reviewer's `GpuDecode::new_light` / `Qwen35MetalEngine::open_with_verify`
+text-only skip (verify lanes v/v8/MTP unused by Qwen35Metal), FP16 `i_logits_spec` sizing
+(-7.9 MB), and exact FP16 `snap_ssm` sizing (-28 MB 0.8B / -75 MB 4B). Their paired M6 Mini
+(`--no-draft`, memory sidecar, alternating base/cand): 0.8B peak footprint 1060→963–967 MB,
+max RSS 1125→1104 MB, 4B peak 3788–3821→3574–3577 MB, max RSS 3865→3837 MB, startup
+0.55–0.71→0.43–0.72 s (0.8B) and 0.97–1.49→0.75–0.86 s (4B), identical greedy hashes,
+first_ms unchanged. Their follow-up M6 PR #424 (separate branch) reports further sidecar and
+NAX GDN prefill gains; not part of this branch's control.
 
 ## Related
 
