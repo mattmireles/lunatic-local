@@ -40,16 +40,23 @@ cat README/Notes/fixtures/pin_metal.rs >> "$dest/crates/model/src/qwen35_metal.r
 
 The test opens one to three older conversations before B and C, caps the cache at the size of three initial banks and extends B from 128 to 145 tokens. It checks bank identity, both surviving prompts and five restores after clearing the live cursor. It then extends B again by 17 rows. Each comparison checks all 248,320 finite logits in the final row against a reference with matching prompt boundaries.
 
-On an M4 Max with upstream `bb7b9da`, the first case failed with two banks left and active index 1 instead of 0. On M2 Ultra and M4 Max, `e5e8b03` passed all three cases per device. The first B extension reused 128 tokens. Subsequent hits were 128, 145, 128, 128, 128 and 145 rows.
+On an M4 Max with upstream `bb7b9da`, the first case failed with two banks left and active index 1 instead of 0. On M1, M2 Ultra and M4 Max, `e5e8b03` passed all three cases per device. The first B extension reused 128 tokens. Subsequent hits were 128, 145, 128, 128, 128 and 145 rows.
 
 ### Long prompts on the reduced patch
 
-On each chip, the fixed and growing shapes below each used five pairs of fresh servers in alternating order, preceded by separate warmup servers. See the four-prompt procedure under “Returning to a long prompt with the default budget”. The growing shape shortens only the initial D to 8,192 tokens. All 200 measured prompt pairs matched by decoded output hash, completion length and finish reason. Across both builds, all 220 exact returns hit 15,872 rows, and all 20 extensions hit 8,192. Engine, response header and usage counts agreed.
+On each chip, the fixed and growing shapes below each used five pairs of fresh servers in alternating order, preceded by separate warmup servers. See the four-prompt procedure under “Returning to a long prompt with the default budget”. The growing shape shortens only the initial D to 8,192 tokens. All 300 measured prompt pairs matched by decoded output hash, completion length and finish reason. Across both builds, all 330 exact returns hit 15,872 rows, and all 30 extensions hit 8,192. Engine, response header and usage counts agreed.
 
-Each cell is the median client time in milliseconds over five process medians with their range. Cold covers the first four requests. ABC covers three exact returns to the other conversations. D covers three exact returns for the fixed shape and two after extension for the growing shape. Wins count faster paired runs. RSS is maximum process memory across the five runs. None of 14 group medians exceeded a 3% slowdown. The largest increase was 1.62%. The test checks for replay of previously saved rows. It cannot establish a throughput gain.
+Each cell is the median client time in milliseconds over five process medians with their range. Cold covers the first four requests. ABC covers three exact returns to the other conversations. D covers three exact returns for the fixed shape and two after extension for the growing shape. Wins count faster paired runs. RSS is maximum process memory across the five runs. None of 21 group medians exceeded a 3% slowdown. The largest increase was 2.90%. The test checks for replay of previously saved rows. It cannot establish a throughput gain.
 
 | Chip | Shape | Group | Upstream ms | Corrected ms | Change | Wins | Peak RSS MiB |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| M1 | fixed | cold | 40,581.345 (40,535.555–40,643.160) | 40,570.061 (40,544.243–40,584.348) | -0.03% | 4/5 | 1,233.8 → 1,230.3 |
+| M1 | fixed | ABC | 10.152 (8.859–10.689) | 10.447 (8.910–11.095) | +2.90% | 1/5 | 1,233.8 → 1,230.3 |
+| M1 | fixed | D | 10.016 (8.946–10.206) | 10.211 (8.902–10.655) | +1.94% | 1/5 | 1,233.8 → 1,230.3 |
+| M1 | grow | cold | 40,534.990 (40,491.806–40,886.528) | 40,564.934 (40,528.155–40,590.328) | +0.07% | 3/5 | 1,232.7 → 1,231.2 |
+| M1 | grow | ABC | 9.257 (8.935–10.289) | 9.368 (9.296–10.140) | +1.20% | 2/5 | 1,232.7 → 1,231.2 |
+| M1 | grow | D | 9.116 (8.900–10.186) | 9.316 (8.659–10.052) | +2.19% | 3/5 | 1,232.7 → 1,231.2 |
+| M1 | grow | extension | 25,964.403 (25,952.688–26,137.734) | 26,048.578 (26,000.035–26,056.879) | +0.32% | 1/5 | 1,232.7 → 1,231.2 |
 | M2 Ultra | fixed | cold | 7,264.650 (7,258.966–7,267.938) | 7,259.045 (7,250.632–7,265.903) | -0.08% | 4/5 | 1,240.8 → 1,241.9 |
 | M2 Ultra | fixed | ABC | 2.406 (2.372–2.704) | 2.419 (2.254–2.714) | +0.56% | 2/5 | 1,240.8 → 1,241.9 |
 | M2 Ultra | fixed | D | 2.414 (2.354–2.482) | 2.453 (2.311–2.667) | +1.62% | 3/5 | 1,240.8 → 1,241.9 |
