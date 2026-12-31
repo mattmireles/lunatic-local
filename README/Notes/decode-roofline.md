@@ -125,14 +125,16 @@ The tile change is the larger result of this note. One row per simdgroup in the 
 
 `footprint` after one 128-token reply, stock 0.9.0 on the M5 Ultra, weights laid out in memory (`--sidecar auto`), no drafter:
 
-| Model | Context | `info` total | Measured | Largest classes |
-| --- | ---: | ---: | ---: | --- |
-| 0.8B | 2,048 | 1.01 GiB | 1.37 GiB | weights 0.50 GiB wired, 0.50 GiB of Metal runtime memory, 0.24 GiB graphics buffers, 0.14 GiB malloc, 0.21 GiB mapped file |
-| | 32,768 | 1.36 GiB | 1.73 GiB | |
-| 4B | 2,048 | 3.13 GiB | 3.70 GiB | weights 2.54 GiB wired, 0.50 GiB of Metal runtime memory, 0.50 GiB graphics buffers, 0.14 GiB malloc |
-| | 32,768 | 4.07 GiB | 4.66 GiB | graphics buffers 0.70 GiB |
+| Model | Context | `info` total | Measured footprint |
+| --- | ---: | ---: | ---: |
+| 0.8B | 2,048 | 1.01 GiB | 1.37 GiB |
+| | 8,192 | 1.08 GiB | 1.44 GiB |
+| | 32,768 | 1.36 GiB | 1.73 GiB |
+| 4B | 2,048 | 3.13 GiB | 3.70 GiB |
+| | 8,192 | 3.32 GiB | 3.89 GiB |
+| | 32,768 | 4.07 GiB | 4.66 GiB |
 
-The `fixed 0.48 GiB` line of `info` is real: a Lunatic process that has only opened the Metal device and made a few pipelines already owns 0.19 GiB of "unmapped graphics" memory and 0.11 GiB of graphics buffers, and a bare Metal program that makes one queue and one buffer owns 4 MB. The 0.5 GiB is Metal runtime memory that scales with what Lunatic creates, not Lunatic's own buffers. Measured minus `info` is a constant 0.36 GiB for the 0.8B and 0.57 GiB for the 4B across the three context sizes.
+Measured minus the `info` total is 0.36 to 0.37 GiB for the 0.8B and 0.57 to 0.59 GiB for the 4B at every context size, so the estimate tracks the real allocation. `info` reports a fixed 0.48 GiB for both models; a Lunatic process that has only opened the Metal device and made a few pipelines already owns 0.30 GiB, against 4 MB for a bare Metal program with one queue and one buffer. That part is Metal runtime memory, not model data. The `footprint` class table counts wired memory twice (as dirty and as wired), so this note does not split the remainder by class.
 
 ### Verification
 
@@ -158,3 +160,5 @@ cargo build --release --locked --features metal --bin perf_graph --bin chain_ben
 
 - `perf_graph --breakdown` per-op ablations overstate a class's cost: skipping an op also removes the barrier between its two neighbouring matvecs.
 - Per-op cost arms are only comparable within one interleaved run. Another GPU process on the same Mac changed the 4B token between 5.5 and 33 ms during this session.
+- A dev-run finds its inputs in `$DEV_RUN_INPUTS`, not in the repo root; a command that names an input bare fails with exit 127 before any measurement.
+- The stash list is shared by every worktree of this repository, so `git stash` in one worktree can pop another lane's entry. Build a variant from an explicit revision instead.
