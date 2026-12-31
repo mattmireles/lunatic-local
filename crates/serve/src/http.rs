@@ -893,6 +893,7 @@ fn status_json(model: &str, started_ms: u128, s: crate::status::StatusSnapshot) 
         "metrics": {
             "decode_tokens": s.decode_tokens,
             "decode_wall_ms": s.decode_wall_ms,
+            "emitted_tokens": s.emitted_tokens,
         },
     })
 }
@@ -8395,13 +8396,14 @@ pub(crate) mod tests {
             failed: 0,
             decode_tokens: 511,
             decode_wall_ms: 7300,
+            emitted_tokens: 540,
         };
         let v = status_json("m", 1_797_350_000_123, s);
         assert_eq!(v["status"], "ok");
         assert_eq!(v["model"], "m");
         assert_eq!(v["started_ms"], 1_797_350_000_123u64);
         assert_eq!(v["requests"], json!({"submitted": 3, "completed": 2, "cancelled": 1, "failed": 0}));
-        assert_eq!(v["metrics"], json!({"decode_tokens": 511, "decode_wall_ms": 7300}));
+        assert_eq!(v["metrics"], json!({"decode_tokens": 511, "decode_wall_ms": 7300, "emitted_tokens": 540}));
     }
 
 }
