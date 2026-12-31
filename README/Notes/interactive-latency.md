@@ -113,6 +113,11 @@ bytes, 18 full-logit rows, 17 teacher-forced steps, fixed-seed draws, 9-row `ver
 cold prefill and greedy/seeded streams against zero-filled KV. It passed on M5 Ultra (`nax=true`), M1, M4 and
 M2 Ultra (`nax=false`); M6/M1 Air queued.
 
+Post-1a long-miss screen (M5 Ultra local under the lock, `tmp/candidate2/a/cli`): 15,872-token miss
+receipt→first submit 2.17 ms, restore 0.90 ms, GPU wait 62.46 ms; extension 0.56 ms submit
+(93.4 ms TTFT), return 0.56 ms submit (94.4 ms TTFT). No ≥5 ms pre-submit host window remains
+for a request-receipt wake; Test 1's post-1a condition holds on the long prompt.
+
 ## Larger resident model (Qwen3.5-4B-Q4_K_M, 16K context)
 
 One-observation-per-cell stock `stages` binary, same short/long protocol with `--ctx 16384 --no-draft`:
@@ -184,6 +189,13 @@ M1 calibration times: p1/p2/p3 valid-call medians 631.7→492.3→467.2, 358.1�
 365.0→226.4→190.2 ms (stock→automatic→supplied prediction); M1 parser median 7.3 µs (max
 86.9 µs), first-call-token-to-parseable median 108.8 ms (max 333.2 ms). M1 Air/M6/M5 remain
 queued and M2 Air offline.
+
+M5 Ultra local under the GPU lock (final combined binary 3ba3004… with footprint
+skip-verify graphs, not an isolated Botnet row), five alternating repeats: tool calls
+median -37.2% (range -42.6..-21.8, 11 valid/13), JSON median -30.3% (min -12.0, 11 valid/12);
+passes identical to the table; all structured raw IDs/args/content/finish/usage matched;
+canonical/controls IDs matched (r03 plain 31.5→21.3 ms, passes identical); 10/10 cancel
+disconnect+alive.
 
 ## Speculative verifier exactness probe (2026-12-31)
 
