@@ -13,7 +13,7 @@ Quick filter: `grep -n "— Active" README/Notes/decode-roofline.md`
 
 ### Summary
 
-Plain single-stream decode of dense Qwen3.5 on Metal runs at 2.3 times the weight-read floor for the 4B model and 5.5 times for the 0.8B model on an M5 Ultra. Reading weights is 51 percent of the 4B token and 31 percent of the 0.8B token. The rest is time when most GPU cores idle between dependent dispatches.
+Plain single-stream decode of dense Qwen3.5 on Metal runs at 1.8 to 2.4 times the weight-read floor for the 4B model and 3.8 to 5.5 times for the 0.8B model on an M5 Ultra. Reading weights is 51 to 53 percent of the 4B token and 31 to 32 percent of the 0.8B token. The rest is time when most GPU cores idle between dependent dispatches.
 
 ### Symptom
 
@@ -42,13 +42,13 @@ The token therefore splits into three parts:
 | Drain bubbles at the barrier before a dependent matvec: `matvecs_bar` minus `matvecs` | 1.76 ms, 30 percent | 0.88 ms, 32 percent |
 | Small kernels between matvecs: `items` minus `matvecs_bar` | 0.95 ms, 16 percent | 0.92 ms, 34 percent |
 
-A second run of the same arms two minutes later gave 5.74, 3.05, 4.89 and 6.78 ms for the 4B model. Treat each part as a share, not as a constant.
+A second run of the same arms two minutes later gave 5.74, 3.05, 4.89 and 6.78 ms for the 4B model. Treat each part as a share, not as a constant. A third run with the stock build of [PR 420](https://github.com/lunaroute/lunatic-local/pull/420)'s branch, GPU lock held, three repetitions, gave a 4B token of 5.87 ms (5.83 to 6.12) made of 3.11 matvecs, 1.62 drain time and 1.14 small kernels, and a 0.8B token of 2.36 ms (2.28 to 2.48) made of 0.74, 0.81 and 0.80.
 
 A 4B token has 436 dispatches, 249 of them matvecs. A 0.8B token has 328. Each barrier between dependent matvecs costs about 10 us for the 4B shapes and 5 us for the 0.8B shapes.
 
 ### Scoreboard by chip
 
-Isolated Botnet runs of the stock engine on the same two models, three repetitions each, medians. The M5 Ultra row is the local run above and is the least reliable. The floor is the weight bytes divided by the best uint4 streaming read measured on the same chip in the same job (`memstream`, 4 GiB).
+Isolated Botnet runs of the stock engine on the same two models, three repetitions each, medians. The M5 Ultra rows are two local runs on a shared Mac, the second with the GPU lock held, and are the least reliable. The floor is the weight bytes divided by the best uint4 streaming read measured on the same chip in the same job (`memstream`, 4 GiB); on the M5 Ultra that read ranged from 0.86 to 1.12 TB/s across the session, so its floor is a range.
 
 | Chip | Streaming read | Model | Token ms | Matvecs ms (share, GB/s) | Bubbles ms | Small ms | Floor ms | Token over floor |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -58,14 +58,16 @@ Isolated Botnet runs of the stock engine on the same two models, three repetitio
 | | | 4B | 10.29 | 6.26 (61 percent, 438) | 2.44 | 1.59 | 3.62 | 2.85 |
 | M4 Max | 387 GB/s | 0.8B | 2.96 | 1.69 (57 percent, 315) | 0.64 | 0.63 | 1.38 | 2.15 |
 | | | 4B | 10.57 | 8.09 (76 percent, 339) | 1.43 | 1.06 | 7.09 | 1.49 |
-| M5 Ultra | about 1,070 GB/s | 0.8B | 2.72 | 0.85 (31 percent, 620) | 0.88 | 0.92 | 0.49 | 5.5 |
+| M5 Ultra, first local run | about 1,070 GB/s | 0.8B | 2.72 | 0.85 (31 percent, 620) | 0.88 | 0.92 | 0.49 | 5.5 |
 | | | 4B | 5.80 | 2.97 (51 percent, 920) | 1.76 | 0.95 | 2.55 | 2.3 |
+| M5 Ultra, second local run, GPU lock held | 0.86 TB/s in that run | 0.8B | 2.36 | 0.74 (32 percent, 716) | 0.81 | 0.80 | 0.47 to 0.62 | 3.8 to 5.0 |
+| | | 4B | 5.87 | 3.11 (53 percent, 881) | 1.62 | 1.14 | 2.45 to 3.19 | 1.8 to 2.4 |
 
 Three readings:
 
 - **Small chips are near the roof.** On the M1 the matvec kernels stream at 87 to 90 percent of the measured read bandwidth and everything that is not a matvec is 16 percent of the 0.8B token and 7 percent of the 4B token. A faster decode there needs fewer weight bytes, not fewer dispatches.
-- **Ultra and Max chips leave most of the token outside the matvecs.** Bubbles and small kernels are 43 to 66 percent of a 0.8B token and 24 to 47 percent of a 4B token on the M2 Ultra, the M4 Max and the M5 Ultra.
-- **The M2 Ultra also streams slowly inside the matvecs**: 383 to 438 GB/s against 758 GB/s measured at the same time, 51 to 58 percent. The M4 Max reaches 81 to 88 percent and the M5 Ultra 86 percent on the 4B shapes.
+- **Ultra and Max chips leave most of the token outside the matvecs.** Bubbles and small kernels are 43 to 68 percent of a 0.8B token and 24 to 47 percent of a 4B token on the M2 Ultra, the M4 Max and the M5 Ultra.
+- **The M2 Ultra also streams slowly inside the matvecs**: 383 to 438 GB/s against 758 GB/s measured at the same time, 51 to 58 percent. The M4 Max reaches 81 to 88 percent and the M5 Ultra 82 to 86 percent on the 4B shapes.
 
 The ordering cost agrees with the Qween measurement for its own decoder: about 5.1 us per dependent dispatch on an M2 Ultra and 2.5 to 4.3 us on a base M2 (Qween `README/guides/apple-silicon/dependent-dispatch-chain-cost-large-apple-gpus.md`). That engine reaches its floor when the same dispatches run unordered, so ordering is its limiter. Lunatic's M2 Ultra matvecs do not, so the K-quant matvec kernel has a second problem there.
 
