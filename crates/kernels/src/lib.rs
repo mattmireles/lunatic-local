@@ -828,7 +828,7 @@ pub fn matvec_with_metal_tiles_opts(
         let hy_q6_512 = cfg!(target_os = "macos") && hy_mt3 && matches!(k, 2048 | 6144) && fmt == 7;
         let nb1_q6 = cfg!(target_os = "macos") && allow_metal_2row && fmt == 7 && k == 256;
         let two_rows = cfg!(target_os = "macos")
-            && MV_TWO_ROWS.unwrap_or(hy_mt3)
+            && MV_TWO_ROWS.unwrap_or(hy_mt3 || k >= 4096)
             && ((hy_mt3 && matches!(k, 2048 | 6144) && fmt == 5)
                 || (allow_metal_2row && matches!(fmt, 5 | 6) && plan.rows >= 512 && k % 256 == 0));
         let spec5 = if nb1_q6 {
@@ -878,7 +878,7 @@ pub fn matvec_with_metal_tiles_opts(
             };
             let nb1_q6 = cfg!(target_os = "macos") && allow_metal_2row && fmt == 7 && k == 256;
             let two_rows = cfg!(target_os = "macos")
-            && MV_TWO_ROWS.unwrap_or(hy_mt3)
+            && MV_TWO_ROWS.unwrap_or(hy_mt3 || k >= 4096)
                 && allow_metal_2row
                 && matches!(fmt, 5 | 6)
                 && plan.rows >= 512
