@@ -3662,13 +3662,13 @@ impl QscLinear {
 
 pub(crate) struct QscMoeScratch {
     pub router: DeviceBuffer,
-    ids: DeviceBuffer,
-    weights: DeviceBuffer,
-    offsets: DeviceBuffer,
-    dst2src: DeviceBuffer,
-    mid_q8: DeviceBuffer,
-    mid_ds: DeviceBuffer,
-    partials: DeviceBuffer,
+    pub(crate) ids: DeviceBuffer,
+    pub(crate) weights: DeviceBuffer,
+    pub(crate) offsets: DeviceBuffer,
+    pub(crate) dst2src: DeviceBuffer,
+    pub(crate) mid_q8: DeviceBuffer,
+    pub(crate) mid_ds: DeviceBuffer,
+    pub(crate) partials: DeviceBuffer,
 }
 
 impl QscMoeScratch {

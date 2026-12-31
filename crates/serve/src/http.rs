@@ -567,6 +567,7 @@ pub fn reasoning_effort_levels_for(dialect: ModelDialect, is_qwen4: bool, decisi
         ModelDialect::Hunyuan | ModelDialect::NemotronDecision => &[],
         // `none` turns thinking off; `low`/`medium` set the template's `medium_effort` flag.
         ModelDialect::Dory2 => &["none", "low", "medium", "high"],
+        ModelDialect::Glm5 => &["none", "low", "medium", "high", "max"],
     }
 }
 
@@ -2165,6 +2166,26 @@ pub fn prepare_prompt(
         ModelDialect::Hunyuan => crate::Engine::render_chat_hunyuan(req.system.as_deref(), &req.messages),
         ModelDialect::Flint => crate::Engine::render_chat_flint_effort(req.system.as_deref(), &req.messages, effort),
         ModelDialect::Qwen => crate::Engine::render_chat_effort(req.system.as_deref(), &req.messages, effort),
+        ModelDialect::Glm5 => {
+            let mut msgs: Vec<crate::glm5_chat::Glm5Message> = Vec::with_capacity(req.messages.len() + 1);
+            if let Some(sys) = req.system.as_deref() {
+                msgs.push(crate::glm5_chat::Glm5Message {
+                    role: "system".into(),
+                    content: sys.into(),
+                    reasoning: None,
+                    tool_calls: Vec::new(),
+                });
+            }
+            for (role, content) in &req.messages {
+                msgs.push(crate::glm5_chat::Glm5Message {
+                    role: role.clone(),
+                    content: content.clone(),
+                    reasoning: None,
+                    tool_calls: Vec::new(),
+                });
+            }
+            crate::glm5_chat::render_chat_prompt(&msgs, None, effort, true)
+        }
     };
     let (ids, mm) = if images.is_empty() {
         let ids = tok
@@ -2183,7 +2204,7 @@ pub fn prepare_prompt(
     // offset into them is valid.
     let base_text: String = {
         let sys_block = |sys: &str| match dialect {
-            ModelDialect::Flint => format!("<|system|>{sys}"),
+            ModelDialect::Flint | ModelDialect::Glm5 => format!("<|system|>{sys}"),
             _ => format!("<|im_start|>system\n{sys}<|im_end|>\n"),
         };
         match req.system.as_deref() {
@@ -2234,7 +2255,7 @@ pub fn prepare_prompt(
         }),
     };
     let mut stops = vec![tok.eos()];
-    if matches!(dialect, ModelDialect::Qwen | ModelDialect::Flint | ModelDialect::Glimmer | ModelDialect::Hunyuan) {
+    if matches!(dialect, ModelDialect::Qwen | ModelDialect::Flint | ModelDialect::Glimmer | ModelDialect::Hunyuan | ModelDialect::Glm5) {
         let skip_eom = glimmer_recipient_open.then(|| tok.special_id("<|eom|>")).flatten();
         for &st in extra_stops {
             if Some(st) != skip_eom {
@@ -2599,7 +2620,7 @@ fn enqueue_prepared(
         tok: ctx.tok.clone(),
         model: ctx.model_name.clone(),
         is_qwen4: ctx.is_qwen4,
-        split_reasoning: matches!(ctx.dialect, ModelDialect::Qwen | ModelDialect::Flint | ModelDialect::Dory2),
+        split_reasoning: matches!(ctx.dialect, ModelDialect::Qwen | ModelDialect::Flint | ModelDialect::Dory2 | ModelDialect::Glm5),
         qwen4_thinking_open: prepared.qwen4_thinking_open,
         is_inkling: ctx.dialect == ModelDialect::Inkling,
         inkling_thinking_open: prepared.inkling_thinking_open,
