@@ -76,6 +76,20 @@ The following inter-token gaps come from successful server sends. Each arm had 1
 | M2 Ultra | 12.996 / 13.558 / 42.627 | 12.967 / 13.565 / 49.401 | 883.781 → 880.344 |
 | M4 Max | 7.665 / 8.307 / 8.547 | 7.719 / 8.418 / 8.764 | 880.359 → 883.406 |
 
+### Reusing recurrent buffers failed the client latency check
+
+The [history patch](https://github.com/lunaroute/lunatic-local/pull/392) already reclaims discarded recurrent and convolution buffers at capacity. A separate experiment also reused them when new allocations would have fit. M1 and M2 Ultra recovered the same handles after a conversation switch, with byte-identical state and 17 subsequent logit rows at both the 151-row prefill checkpoint and the 144-row decode checkpoint.
+
+The timing control was the history patch, with its binary reproduced byte for byte in a fresh build. The trial changed only buffer selection. Repeating the five alternating pairs per chip above gave 690 more requests. All 330 complete response pairs and all 345 engine reports matched across builds.
+
+| Chip | Lower retry residuals | Median paired change | Lower text-return residuals | Client medians over +3% |
+| --- | ---: | ---: | ---: | ---: |
+| M1 | 13/20 | −0.890 ms | 11/20 | 6 |
+| M2 Ultra | 19/20 | −0.291 ms | 6/20 | 2 |
+| M4 Max | 17/20 | −0.185 ms | 7/20 | 5 |
+
+The residual subtracts elapsed time to the last server send from total client time. It includes setup, transport and teardown. M1 missed the exploratory threshold of 16 lower retry residuals out of 20. All three chips failed the client check. On M1, median sampled text return time rose from 137.817 to 147.521 ms. On M4 Max the sampled chat return rose from 79.099 to 84.087 ms. Keep the experiment separate. These timings cannot isolate allocator cost.
+
 ### A penalty can leave the draft behind
 
 On a draft-loaded Qwen3.5 engine, a presence penalty sends generation through the target alone. Its 17 generated tokens extend the target state without extending the draft. A checkpoint that credits those rows on the next turn would skip the work needed to rebuild the draft.
