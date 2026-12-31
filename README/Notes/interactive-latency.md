@@ -103,9 +103,13 @@ information only. Paired 5-pair results (outputs identical in every pair; peak R
 | M1 | 90.79→82.39 ms (-9.3%, 5/5) | 115.45→108.65 ms (-5.9%, 4/5) | +0.4% / sub-ms |
 | M2 Ultra | 41.84→34.42 ms (-17.7%, 5/5) | 95.07→84.28 ms (-11.4%, 3/5) | -0.1% / sub-ms |
 | M4 Max | 23.47→19.84 ms (-15.5%, 5/5) | 70.90→46.90 ms (-33.8%, 4/5) | +0.3% / sub-ms |
+| M6 Mini (independent local run) | 27.90→18.41 ms (-34.0%, 5/5) | 76.49→61.35 ms (-19.8%, 4/5) | +0.1 ms / +0.06 ms (sub-ms noise) |
 
 Restore fell 12.25→3.35 ms (M1), 9.10→1.76 ms (M2 Ultra), 4.05→0.94 ms (M4) while GPU wait stayed flat;
-M4's 30 s idle cell is now a win instead of the skip-zero regression. M6/M1 Air/M5 pairs remain queued.
+M4's 30 s idle cell is now a win instead of the skip-zero regression. M6 Mini independent run: `miss_128_i0`
+27.68→18.89 ms (-31.8%, 5/5), `ext_1_i30` 63.64→47.99 ms (-24.6%, 5/5), exact 0.40→0.46 ms
+(sub-ms noise); outputs match 5/5 in every cell; RSS 1170→1160 MiB. M1 Air/M5 pairs remain
+queued/busy (M1 Air host headroom 3.3 GiB / swapouts; no isolated lane claim).
 
 The `poisoned_kv_is_never_read_after_cold_reset` test fills KV with f16 quiet NaN, checks valid KV/conv/SSM
 bytes, 18 full-logit rows, 17 teacher-forced steps, fixed-seed draws, 9-row `verify_batch_tree_opts`, wide
@@ -196,6 +200,41 @@ median -37.2% (range -42.6..-21.8, 11 valid/13), JSON median -30.3% (min -12.0, 
 passes identical to the table; all structured raw IDs/args/content/finish/usage matched;
 canonical/controls IDs matched (r03 plain 31.5→21.3 ms, passes identical); 10/10 cancel
 disconnect+alive.
+
+## Open-ended-value parity sweep (five repeats, M1/M2 Ultra/M4 Max)
+
+Follow-up to the second-opinion review: 10 additional prompts whose generated values are not
+given in the request (code JSON, write_file/edit_file generated code, email body, risks JSON,
+binary-search JSON, haiku JSON, CSV script, explanation JSON, PR comment). Same binaries and
+5 alternating repeats as the gate; arms `stockA`, `stockB`, `candidate automatic`.
+
+- StockA vs stockB raw IDs matched 5/5 and stockA was identical across repeats 5/5 on all 30
+  host/case cells: stock was stable in this sweep (no observed SpecGovernor run-to-run flip).
+- Automatic schema views matched stockA raw IDs/args/content/finish/usage 5/5 on 7/10 prompts
+  (`write_file` generated code, `edit_file`, email body, binary-search JSON, haiku JSON,
+  explanation JSON, PR comment) on all three hosts.
+- Automatic diverged 5/5 on 3/10 prompts every host:
+  - `o01-codejson` (open-ended code_lines array): M1/M2 Ultra stock `stop` at 71 ids vs
+    automatic `length` at 128 ids; M4 Max stock itself was `length` 128 (chip-specific stock
+    difference) while automatic stopped at 71 (`stop`) with different code tokens. Parsed
+    finish reason changes both ways; this is a real failing workload.
+  - `o05-risks` (free-text summary + risks array): raw IDs/content differ 5/5 on all hosts
+    (e.g. "a number" vs "all decimal"), finish stays `length`.
+  - `o08-writefile2` (generated CSV script in a tool call, truncated at max_tokens=128): raw
+    IDs differ 5/5 on all hosts while visible tool args/content are empty/identical because
+    the truncated call never closes; raw-ID gate still fails.
+- On matching open prompts automatic still reduced time (M1 `o02` 1282→1050 ms, `o04`
+  1357→1105, `o10` 1181→949; M2 Ultra/M4 similar ~15–25%).
+
+Decision after this sweep and the two-model second-opinion reviews (gemini-4-neon,
+claude-opus-5-5): **do not promote automatic schema drafting by default**. The frozen
+structured gate remains implementation evidence, but the open-ended-value gate fails raw-ID
+parity against a stable stock control, so the feature is **opt-in only**
+(`LUNATIC_SCHEMA_DRAFT=1` on macOS Metal); default stock behavior is unchanged. Record
+`o01-codejson`/`o05-risks`/`o08-writefile2` as failed parity workloads; track bit-exact
+batched-verify kernels as the follow-up needed for default promotion. `LUNATIC_SUFFIX=0`
+suppresses automatic lookup/schema views but does not disable `qwen35_metal.rs`'s raw-prompt
+3-gram lookup; do not describe it as a full M=1 escape hatch.
 
 ## Speculative verifier exactness probe (2026-12-31)
 

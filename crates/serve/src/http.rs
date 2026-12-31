@@ -1615,6 +1615,75 @@ fn automatic_shadow_source(messages: &[(String, String)]) -> Option<&str> {
 }
 
 /// Build lazy JSON-escaped and unified-diff shadow tokenizations for code/tool-edit prompts.
+/// Whether automatic Qwen3.5 schema drafting is opted in (`LUNATIC_SCHEMA_DRAFT=1`).
+///
+/// Default off: the frozen open-ended-value parity sweep showed raw greedy ID/finish
+/// differences against stable stock on code/risks/write_file prompts because the existing
+/// batched verifier is not bit-exact with plain M=1 on near-ties. Explicit client
+/// `prediction` and stock lookup views remain unchanged when this is off.
+fn schema_draft_enabled() -> bool {
+    matches!(std::env::var("LUNATIC_SCHEMA_DRAFT").ok().as_deref(), Some("1" | "true"))
+}
+
+/// Build automatic schema views for a Qwen3.5 prompt, returning `(views, reason)`.
+/// Shared by the tool renderer and the generic Qwen3.5 renderer so both apply the same
+/// eligibility rules and fallback reasons.
+fn schema_views_for_qwen35(
+    tok: &tokenizer::Tokenizer,
+    raw_body: Option<&Value>,
+    tools_norm: &[Value],
+    ids: &[u32],
+    mm_present: bool,
+) -> (Vec<Vec<u32>>, &'static str) {
+    let response_schema = raw_body
+        .and_then(|v| v.get("response_format"))
+        .filter(|rf| rf.get("type").and_then(Value::as_str) == Some("json_schema"))
+        .and_then(|rf| rf.get("json_schema")?.get("schema"));
+    let tool_choice_none = raw_body
+        .and_then(|v| v.get("tool_choice"))
+        .and_then(Value::as_str)
+        == Some("none");
+    let presence_penalty = raw_body
+        .and_then(|v| v.get("presence_penalty"))
+        .and_then(Value::as_f64)
+        .is_some_and(|p| p != 0.0);
+    if !cfg!(target_os = "macos") {
+        return (Vec::new(), "non_macos");
+    }
+    if mm_present {
+        return (Vec::new(), "multimodal");
+    }
+    if tool_choice_none {
+        return (Vec::new(), "tool_choice_none");
+    }
+    if presence_penalty {
+        return (Vec::new(), "sampler_unsupported");
+    }
+    if tools_norm.is_empty() && response_schema.is_none() {
+        return (Vec::new(), "no_tools_or_schema");
+    }
+    if !model::suffix::suffix_enabled() {
+        return (Vec::new(), "suffix_disabled");
+    }
+    if !schema_draft_enabled() {
+        return (Vec::new(), "schema_draft_disabled");
+    }
+    let mut views = Vec::new();
+    if !tools_norm.is_empty() {
+        match crate::qwen35_chat::schema_shadow_views(tok, tools_norm, ids) {
+            Ok(v) => views.extend(v),
+            Err(_) => return (Vec::new(), "tokenize_error"),
+        }
+    }
+    if let Some(schema) = response_schema {
+        match crate::qwen35_chat::json_schema_shadow_views(tok, schema, ids) {
+            Ok(v) => views.extend(v),
+            Err(_) => return (Vec::new(), "tokenize_error"),
+        }
+    }
+    (views, "ok")
+}
+
 fn build_shadow_views(
     tok: &tokenizer::Tokenizer,
     messages: &[(String, String)],
@@ -1973,52 +2042,13 @@ pub fn prepare_prompt(
             } else {
                 (None, Vec::new())
             };
-            // Phase 2 schema drafting: append template/schema-derived views only when suffix
-            // speculation is enabled and the request declares tools. Explicit prediction_tokens
-            // stay reserved for client `prediction` and are never used here.
-            let response_schema = raw_body
-                .and_then(|v| v.get("response_format"))
-                .filter(|rf| rf.get("type").and_then(Value::as_str) == Some("json_schema"))
-                .and_then(|rf| rf.get("json_schema")?.get("schema"));
-            let tool_choice_none = raw_body
-                .and_then(|v| v.get("tool_choice"))
-                .and_then(Value::as_str)
-                == Some("none");
-            let presence_penalty = raw_body
-                .and_then(|v| v.get("presence_penalty"))
-                .and_then(Value::as_f64)
-                .is_some_and(|p| p != 0.0);
-            let mut schema_views = 0usize;
-            let mut schema_reason = "ok";
-            if !cfg!(target_os = "macos") {
-                schema_reason = "non_macos";
-            } else if mm.is_some() {
-                schema_reason = "multimodal";
-            } else if tool_choice_none {
-                schema_reason = "tool_choice_none";
-            } else if presence_penalty {
-                schema_reason = "sampler_unsupported";
-            } else if tools_norm.is_empty() && response_schema.is_none() {
-                schema_reason = "no_tools_or_schema";
-            } else if !model::suffix::suffix_enabled() {
-                schema_reason = "suffix_disabled";
-            } else {
-                let mut views = Vec::new();
-                if !tools_norm.is_empty() {
-                    match crate::qwen35_chat::schema_shadow_views(tok, &tools_norm, &ids) {
-                        Ok(v) => views.extend(v),
-                        Err(_) => schema_reason = "tokenize_error",
-                    }
-                }
-                if let Some(schema) = response_schema {
-                    match crate::qwen35_chat::json_schema_shadow_views(tok, schema, &ids) {
-                        Ok(v) => views.extend(v),
-                        Err(_) => schema_reason = "tokenize_error",
-                    }
-                }
-                schema_views = views.len();
-                shadow_views.extend(views);
-            }
+            // Phase 2 schema drafting is opt-in (`LUNATIC_SCHEMA_DRAFT=1`) after the
+            // open-ended-value parity sweep; explicit prediction_tokens stay reserved for
+            // client `prediction` and are never used here.
+            let (schema_views_vec, schema_reason) =
+                schema_views_for_qwen35(tok, raw_body, &tools_norm, &ids, mm.is_some());
+            let schema_views = schema_views_vec.len();
+            shadow_views.extend(schema_views_vec);
             if std::env::var_os("LUNATIC_LOG_BURST").is_some() {
                 eprintln!(
                     "q35 schema tools={} views={} reason={}",
@@ -2360,35 +2390,10 @@ pub fn prepare_prompt(
         (None, Vec::new())
     };
     if qwen35_tool_family {
-        let response_schema = raw_body
-            .and_then(|v| v.get("response_format"))
-            .filter(|rf| rf.get("type").and_then(Value::as_str) == Some("json_schema"))
-            .and_then(|rf| rf.get("json_schema")?.get("schema"));
-        let mut schema_views = 0usize;
-        let mut schema_reason = "ok";
-        let presence_penalty = raw_body
-            .and_then(|v| v.get("presence_penalty"))
-            .and_then(Value::as_f64)
-            .is_some_and(|p| p != 0.0);
-        if !cfg!(target_os = "macos") {
-            schema_reason = "non_macos";
-        } else if mm.is_some() {
-            schema_reason = "multimodal";
-        } else if presence_penalty {
-            schema_reason = "sampler_unsupported";
-        } else if response_schema.is_none() {
-            schema_reason = "no_tools_or_schema";
-        } else if !model::suffix::suffix_enabled() {
-            schema_reason = "suffix_disabled";
-        } else if let Some(schema) = response_schema {
-            match crate::qwen35_chat::json_schema_shadow_views(tok, schema, &ids) {
-                Ok(v) => {
-                    schema_views = v.len();
-                    shadow_views.extend(v);
-                }
-                Err(_) => schema_reason = "tokenize_error",
-            }
-        }
+        let (schema_views_vec, schema_reason) =
+            schema_views_for_qwen35(tok, raw_body, &[], &ids, mm.is_some());
+        let schema_views = schema_views_vec.len();
+        shadow_views.extend(schema_views_vec);
         if std::env::var_os("LUNATIC_LOG_BURST").is_some() {
             eprintln!("q35 schema tools=0 views={} reason={}", schema_views, schema_reason);
         }
