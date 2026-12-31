@@ -84,6 +84,23 @@ The ordering cost agrees with the Qween measurement for its own decoder: about 5
 
 Changing only the threadgroup size (64 to 1024 threads) moved nothing outside 1 percent on these three chips. The M5 Ultra, M6, M1 Air and M2 Air sweeps are still queued.
 
+### Matvec duration by shape
+
+`perf_graph --matvec-bench` repeats one matvec of the decode graph with the buffer barrier between repeats, so each repeat drains as it does in the graph. Stock 0.9.0 with two rows per simdgroup, isolated runs, Qwen3.5-4B:
+
+| Tensor | Size | Threadgroups | M2 Ultra (758 GB/s read) | M4 Max (387 GB/s read) |
+| --- | ---: | ---: | ---: | ---: |
+| `ffn_gate`, `ffn_up` (32 each) | 12.7 MiB | 576 | 51 to 54 us, 247 to 258 GB/s | 95 to 96 us, 138 to 139 GB/s |
+| `attn_qkv` (24) | 13.8 MiB | 512 | 67 us, 214 GB/s | 97 us, 149 GB/s |
+| `attn_gate` (24) | 5.6 MiB | 256 | 42 us, 139 GB/s | 85 us, 69 GB/s |
+| `ffn_down` (16 + 16) | 12.7 and 18.5 MiB | 160 and 320 | 64 and 53 us | 56 and 53 us |
+| `ssm_alpha`, `ssm_beta` (24 each) | 0.08 MiB | 32 | 18 to 20 us each | 13 us each |
+| `token_embd` (the head, 1) | 497 MiB | 31,040 | 746 us, 699 GB/s | 1,376 us, 379 GB/s |
+
+The head streams at 92 percent of the measured read on the M2 Ultra and 98 percent on the M4 Max. Every medium matrix takes a nearly fixed 40 to 100 us whatever its size between 5.6 and 18.5 MiB: at the head's rate the 12.7 MiB matvecs would take 17 us on the M2 Ultra and 34 us on the M4 Max. A 4B token has 144 such medium dispatches, so this floor is the largest remaining cost on those chips. The two 80 KiB projections in each linear layer cost 0.9 ms per token on the M2 Ultra and 0.6 ms on the M4 Max when drained one by one; in the graph they share a submission with the larger input projection.
+
+Removing four block pairs of loads in flight per lane in `gemv_kq` (loads issued four pairs ahead of their math, same arithmetic order) made the 4B token 22 percent slower on the M5 Ultra (median 5.52 against 6.77 ms in five pairs); two pairs ahead changed nothing. More loads in flight per lane is not the fix.
+
 ### Root cause
 
 - **Barrier bubbles.** Metal must finish every threadgroup of one kernel before it starts the next. The last threadgroups of a matvec finish well after the rest, and nothing else runs meanwhile. With no barrier the next matvec's first threadgroups use those idle cores. The bubble is the tail of the first kernel plus the launch of the second. Halving the rows per threadgroup (`LUNATIC_MV_TWO_ROWS=0`, one row per simdgroup) cut the 4B bubbles from 1.84 to 1.31 ms but made the overlapped matvecs 4 percent slower (3.05 to 3.18 ms): the whole token improved 3.4 percent (5.74 to 5.55 ms).
@@ -101,6 +118,21 @@ chain_bench --op 23 --n 2560:   generic loop 13.42 us per dispatch, fixed path 4
 ```
 
 In the whole 4B token the gain is small: five alternating pairs on the M5 Ultra gave a median of 5.66 ms on stock and 5.61 ms with the fix, and the 0.8B token did not change. The kernel's time is mostly overlapped with the matvec before it; what stays is the launch and the barrier.
+
+The tile change is the larger result of this note. One row per simdgroup in the K-quant matvec is [PR 421](https://github.com/lunaroute/lunatic-local/pull/421) against LunaRoute `3e84acb`; the two `perf_graph` modes are [PR 420](https://github.com/lunaroute/lunatic-local/pull/420). Branch `perf/decode-roofline-01a2` on the fork carries both, the norm path above, the experiment switches and the receipts.
+
+### Memory footprint of a resident server
+
+`footprint` after one 128-token reply, stock 0.9.0 on the M5 Ultra, weights laid out in memory (`--sidecar auto`), no drafter:
+
+| Model | Context | `info` total | Measured | Largest classes |
+| --- | ---: | ---: | ---: | --- |
+| 0.8B | 2,048 | 1.01 GiB | 1.37 GiB | weights 0.50 GiB wired, 0.50 GiB of Metal runtime memory, 0.24 GiB graphics buffers, 0.14 GiB malloc, 0.21 GiB mapped file |
+| | 32,768 | 1.36 GiB | 1.73 GiB | |
+| 4B | 2,048 | 3.13 GiB | 3.70 GiB | weights 2.54 GiB wired, 0.50 GiB of Metal runtime memory, 0.50 GiB graphics buffers, 0.14 GiB malloc |
+| | 32,768 | 4.07 GiB | 4.66 GiB | graphics buffers 0.70 GiB |
+
+The `fixed 0.48 GiB` line of `info` is real: a Lunatic process that has only opened the Metal device and made a few pipelines already owns 0.19 GiB of "unmapped graphics" memory and 0.11 GiB of graphics buffers, and a bare Metal program that makes one queue and one buffer owns 4 MB. The 0.5 GiB is Metal runtime memory that scales with what Lunatic creates, not Lunatic's own buffers. Measured minus `info` is a constant 0.36 GiB for the 0.8B and 0.57 GiB for the 4B across the three context sizes.
 
 ### Verification
 
