@@ -67,6 +67,25 @@ Forcing GPU initialization off is a different test. Thirty Glimmer tests then re
 
 The 50 remaining failures split across the compact LM head (1), Dory2 (2), Qwen4 lanes (2), Qwen4 Q4_K_M (24), Qwen multislot (1) and server lanes (20). The earlier six-PR run is a comparison point. Reproduction on a clean upstream tree is separate evidence and covers only selected failures.
 
+## Automatic Qwen4 history banks
+
+[PR #401](https://github.com/lunaroute/lunatic-local/pull/401) tests one live sequence rotating through four history banks. Passing four concurrent slots skips that path. With the corrected fixture alone, all three Macs (M2 Ultra, M4 Max and M5 Ultra) saved only D after four 5,000-token prompts. The cap allows two grown 16,384-row banks, but each evicted bank held 4,096 rows instead of its original 512. Both the fit calculation and the actual eviction have to use the same floor, including in lane preparation.
+
+After the fix the saved lengths are `[0, 0, 5000, 5000]` on all three. The first logits from C and D after restoration match cold evaluation at the same split bit for bit. Default, F16, Q8 and NVFP4 settings passed. Test the no-room case before growing the banks. Resetting the cache keeps allocated capacity. The memory checks sample after each turn and cannot rule out transient peaks.
+
+## Reserving KV before opening a sidecar
+
+[PR #402](https://github.com/lunaroute/lunatic-local/pull/402) shares context alignment, format and concurrent slot count with the Metal allocator. The old device-independent estimator assumes long-context Q8. An inline MTP layer can be disabled, and two concurrent slots require three full regions with scratch. The placement check allows for concurrent fallback and a possible MTP head before the drafter loads. Actual usage can be smaller if lanes or DFlash are selected. The change can affect automatic sidecar placement near a memory boundary.
+
+With a 16K to 32K increase on M5 Ultra, the default KV reservation grew 18,874,368 bytes with MTP, 9,437,184 without MTP and 28,311,552 with two concurrent slots and no MTP. Including auxiliary storage the corresponding measured growth was 21,102,592, 10,616,832 and 31,588,352 bytes. All 24 combinations met the original bounds. Test the default and separate processes with `QWEN4_EXACT_VERIFY=1|0`, `QWEN4_KV_FMT=q8|f16|nvfp4` and `QWEN4_KV_Q8=1|0`.
+
+```sh
+cargo test --release --locked --features metal -p model --test qwen4_q4km \
+  qwen4_growing_banks_evict_instead_of_passing_the_memory_cap -- --exact --nocapture
+cargo test --release --locked --features metal -p model --test qwen4_q4km \
+  kv_estimate_follows_what_the_engine_allocates -- --exact --nocapture
+```
+
 ## Unresolved issues
 
 The server lane suite failed 20 of 33 tests even on the original revision. The fixture requested six slots, selecting another mode. Matching the server’s lane count got past initialization but four token checks still failed. An experimental single-slot history fixture also left seven Qwen4 tests failing. Neither fixture change is part of the upstream contributions. Dory2 parity and a compact LM head rejection threshold also failed on the original revision. Preserve the existing thresholds when investigating these failures.

@@ -104,6 +104,16 @@ Check the counters even when the diagnostic exits successfully. The three `upgra
 
 Combining #392 and #398 at tree `6c88585` kept all 200 paired one-token replies and 240 return counts on M4 Max and M2 Ultra in the four-conversation test above. The M2 Ultra ABC returns after extending D regressed from 2.513 ms to 2.668 ms against `bb7b9da` (+6.17%, slower in four of five pairs), exceeding the 3% control limit. On M4 Max that group went from 2.154 to 2.176 ms (+1.04%). Treat these as correctness findings and preserve the regression when reporting further comparisons.
 
+To isolate #398, compare #392 against #392 plus #398. With the same prompts, ordering and five process pairs on each machine, all 200 paired replies and 240 return counts matched. The M2 Ultra growing ABC median changed by −0.39%. Other groups crossed the 3% limit.
+
+| Device and history | #392 alone | #392 with #398 | Change | Slower pairs |
+| --- | ---: | ---: | ---: | ---: |
+| M2 Ultra fixed ABC | 2.387 ms | 2.836 ms | +18.78% | 4/5 |
+| M2 Ultra fixed D | 2.380 ms | 2.691 ms | +13.08% | 4/5 |
+| M4 Max growing D | 2.079 ms | 2.151 ms | +3.44% | 3/5 |
+
+Each of these groups has only two or three returns per process. Client time includes request handling. The measurement does not isolate device copy time.
+
 ### Growth under pressure in the withdrawn draft
 
 A test using the [original draft’s host cache fixtures at `edd9fe9`](https://github.com/lunaroute/lunatic-local/pull/392/commits/edd9fe942d8db0f38f6b0d787b09cd13512a6cb5) kept two 192-byte banks in a 576-byte budget. Adding token 17 required doubling the pinned bank’s KV capacity. The reservation refused before the first allocator call because the two old banks and a new 256-byte KV block total 640 bytes. Removing the unpinned LRU first made the same reservation succeed at a peak of 512 bytes. That includes the old pinned bank (192), new KV (256) and new recurrent pair (64).
