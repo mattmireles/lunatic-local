@@ -110,6 +110,14 @@ In [the server](../../crates/serve/src/lib.rs), reserve free slots for the longe
 
 Only the row that actually performed the work knows the restored count. Publish its report before checking for an immediate stop. Test a miss and hit in both orders. An identical prompt is ineligible for strict chat restore. In-wave duplication and the Qwen4 HF multi-slot bypass get zero cross-request credit.
 
+### Measure slot selection before counting GPU hits
+
+The [reservation fix in #391](https://github.com/lunaroute/lunatic-local/pull/391) delays assignment of misses until the engine has had a chance to reserve each available hit. A host check compared its Rust planner and the CUDA Qwen3.5 and Qwen4 slot hints with an independent reference that sorts all eligible request and slot pairs. The reference enforces strict extensions, a 16-row minimum and the candidate order used to break ties.
+
+The matrix used three free slots and one busy slot. Each free slot started with one of six tags, including empty, 15 rows, 16 rows and conflicting 17-row extensions. All six free-list orders and all ordered waves of zero to three requests drawn from seven prompts gave **518,400 inputs**, including 1,296 empty waves. Both Qwen variants matched the reference on every assignment. Compared with the [original last-free policy](https://github.com/lunaroute/lunatic-local/blob/bb7b9dad412fb4887fa9b45853baa204cb2198bb/crates/serve/src/lib.rs#L124-L136), the patch assigned more eligible prefix rows in 73,812 waves, the same in 444,588 and fewer in zero.
+
+These are counts before duplicate-prompt handling. A count of eligible rows establishes neither work skipped by the GPU nor the next turn’s cache retention. Check both on the actual server. This PR preserves the old order for misses and does not implement eviction by recency.
+
 ## Related checks
 
 - [Fast Weight Attention for Continual Learning](../Papers/fast-weight-attention-for-continual-learning.md), Appendices C.5 and C.7: distinguish a fresh sequence from a continuation. In the paper's shifted sliding update, the same matrix without the previous key and window tail is not the same checkpoint.
