@@ -273,7 +273,9 @@ impl GpuDecode {
             role!("sa_xn_dbg", sa_xn, e / 32);
             role!("conv_state", i_conv_state, n_gdn * 3 * cd);
         }
-        // per-sequence state to zero between requests, in BYTES (KV is f16)
+        // Recurrent state and KV to zero between requests, in BYTES. Zeroing in
+        // place avoids a temporary host Vec and double write while preserving
+        // the resident-page behavior observed on idle misses.
         let mut reset_idx: Vec<(usize, usize)> = vec![
             (i_ssm, ssm_f32_words * 4),
             (i_conv_state, n_gdn * 3 * cd * 4),
@@ -1293,11 +1295,30 @@ impl GpuDecode {
         true // ADD steps are only emitted via the shared add pipe
     }
 
-    /// Zero all per-sequence state (SSM, conv, KV) between generations.
+    /// Write zero or f16 quiet-NaN over both K and V caches (test-only poison control).
+    #[cfg(test)]
+    pub(crate) fn fill_kv_test(&self, gpu: &Gpu, nan: bool) -> Result<()> {
+        for &(ik, iv) in &self.kv_idx {
+            for idx in [ik, iv] {
+                let size = self.keep[idx].size as usize;
+                gpu.write_buf_with(&self.keep[idx], 0, size, |dst| {
+                    if nan {
+                        for pair in dst.chunks_exact_mut(2) {
+                            pair.copy_from_slice(&0x7E00u16.to_le_bytes());
+                        }
+                    } else {
+                        dst.fill(0);
+                    }
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Zero per-sequence state (SSM, conv, KV) in place between generations.
     pub fn reset_state(&self, gpu: &Gpu) -> Result<()> {
         for (i, nbytes) in &self.reset_idx {
-            let zeros = vec![0u8; *nbytes];
-            gpu.write_buf(&self.keep[*i], &zeros)?;
+            gpu.write_buf_with(&self.keep[*i], 0, *nbytes, |dst| dst.fill(0))?;
         }
         Ok(())
     }

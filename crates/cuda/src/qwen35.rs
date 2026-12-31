@@ -21,10 +21,14 @@ use anyhow::{bail, ensure, Context as _, Result};
 use gguf::{Gguf, GgufType};
 use half::bf16;
 use model::qwen35::{Qwen35Config, Qwen35Ffn};
+use prefix_cache::{MissReason, PrefixReport};
 use quant::{dequant_row, Canonical};
 use sidecar::Sidecar;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+#[path = "qwen35_fork.rs"]
+mod fork;
 
 pub const QWEN35_DEFAULT_CHUNK: usize = 512;
 const Q35_SPLIT_K: usize = 16;
@@ -1269,6 +1273,19 @@ struct Q35BatchSlotCache {
 }
 
 
+/// Actual work in one batched prefill wave. Fork time includes synchronizing
+/// every destination before the source starts its private suffix.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Q35BatchPrefillStats {
+    /// All trunk rows, including shared rows and any work before cancellation.
+    pub processed_rows: usize,
+    /// Shared trunk rows evaluated once on source slots.
+    pub shared_rows: usize,
+    pub forked_slots: usize,
+    pub fork_bytes: usize,
+    pub fork_time: std::time::Duration,
+}
+
 /// Lockstep mailbox for `TP=2` DFlash / calibrated tree verification between Rank 0 and Rank 1.
 ///
 /// On `Remote`, `step` uses `RdmaMailbox` slot `0` (`wire_seq = (epoch << 28) | (round << 2) | 0`)
@@ -1707,6 +1724,7 @@ pub struct Qwen35Cuda {
     batch_cache: Vec<Q35BatchSlotCache>,
     last_batch_prefix_hit: usize,
     last_batch_prefix_hits: Vec<usize>,
+    last_batch_prefill_stats: Q35BatchPrefillStats,
     // Optional external GGUF DFlash / DFlash 2 block drafter (`0 MiB` when None!)
     dflash: Option<Q35DFlashState>,
     // Captured CUDA Graphs
@@ -2391,6 +2409,7 @@ impl Qwen35Cuda {
             batch_cache,
             last_batch_prefix_hit: 0,
             last_batch_prefix_hits: Vec::new(),
+            last_batch_prefill_stats: Q35BatchPrefillStats::default(),
             dflash: None,
             graph_m1: [None, None],
             graph_verify: [None, None, None],
@@ -2865,15 +2884,44 @@ impl Qwen35Cuda {
         self.n_batch_slots > 0
     }
 
-    /// Length of the longest prefix of the most recent batched prefill that was restored from
-    /// `batch_cache` (`0` = the prompt was prefilled in full).
+    /// Rows restored from a prior prompt snapshot by the last completed slot.
     pub fn last_batch_prefix_hit(&self) -> usize {
         self.last_batch_prefix_hit
     }
 
-    /// Per-slot cached prefix lengths reused by the most recent `prefill_ragged_slots` call.
+    /// Per-request rows restored from prior prompt snapshots, in input order.
     pub fn last_batch_prefix_hits(&self) -> &[usize] {
         &self.last_batch_prefix_hits
+    }
+
+    pub fn last_batch_prefill_stats(&self) -> Q35BatchPrefillStats {
+        self.last_batch_prefill_stats
+    }
+
+    fn batch_snapshot_len(&self, slot: usize, ids: &[u32]) -> Option<usize> {
+        let cached = &self.batch_cache.get(slot)?.tokens;
+        (cached.len() >= Q35_BATCH_PREFIX_MIN && ids.len() > cached.len() && ids.starts_with(cached))
+            .then_some(cached.len())
+    }
+
+    fn batch_prefix_report(&self, slot: usize, ids: &[u32]) -> PrefixReport {
+        let Some(cache) = self.batch_cache.get(slot) else {
+            return PrefixReport::disabled(ids.len());
+        };
+        let lcp = cache.tokens.iter().zip(ids).take_while(|(a, b)| a == b).count();
+        let reason = if cache.tokens.is_empty() {
+            MissReason::ColdEmpty
+        } else if lcp < Q35_BATCH_PREFIX_MIN {
+            MissReason::DivergedEarly
+        } else {
+            MissReason::AnchorGap
+        };
+        PrefixReport {
+            prompt_tokens: ids.len(),
+            best_lcp_tokens: lcp,
+            reason,
+            ..Default::default()
+        }
     }
 
     /// The free slot in `candidates` whose cached prompt is the longest non-empty proper prefix of `ids`
@@ -2882,11 +2930,7 @@ impl Qwen35Cuda {
     pub fn batched_slot_hint(&self, ids: &[u32], candidates: &[usize]) -> Option<usize> {
         candidates
             .iter()
-            .filter_map(|&slot| {
-                let cached = &self.batch_cache.get(slot)?.tokens;
-                (cached.len() >= Q35_BATCH_PREFIX_MIN && ids.len() > cached.len() && ids.starts_with(cached))
-                    .then_some((slot, cached.len()))
-            })
+            .filter_map(|&slot| self.batch_snapshot_len(slot, ids).map(|len| (slot, len)))
             .max_by_key(|&(_, len)| len)
             .map(|(slot, _)| slot)
     }
@@ -4864,9 +4908,9 @@ impl Qwen35Cuda {
         Ok(next_tok)
     }
 
-    /// Serial slot-aware prefill of one prompt into the batched arena's `slot`; returns the last row's
-    /// greedy argmax (`Head::LastLogits` leaves the logits in `scratch.d_logits` row 0 instead).
-    fn prefill_batched_slot_head(&mut self, slot: usize, ids: &[u32], last_head: Head) -> Result<u32> {
+    /// Restore a proper-prefix snapshot or start from zero. A fork child
+    /// bypasses this step: its live state was initialized by the source.
+    fn start_batched_slot(&mut self, slot: usize, ids: &[u32]) -> Result<usize> {
         ensure!(self.n_batch_slots > 0, "batched prefill requires LUNATIC_SLOTS >= 2");
         ensure!(slot < self.n_batch_slots, "slot {slot} >= num_slots {}", self.n_batch_slots);
         ensure!(!ids.is_empty(), "empty prefill prompt");
@@ -4878,20 +4922,14 @@ impl Qwen35Cuda {
         let gdn_off = (slot * self.gdn_slot_bytes_batch) as u64;
         // The snapshot is the slot's arena state after its last prefill, so it is only valid when the
         // cached tokens are a proper prefix of `ids`; otherwise the slot's stale state is zeroed first.
-        let reuse = self
-            .batch_cache
-            .get(slot)
-            .filter(|c| {
-                c.tokens.len() >= Q35_BATCH_PREFIX_MIN && ids.len() > c.tokens.len() && ids.starts_with(&c.tokens)
-            })
-            .map(|c| c.tokens.len());
+        let reuse = self.batch_snapshot_len(slot, ids);
         // Drop the tag before touching the arena: a failing restore or a chunk error part-way through the
         // loop leaves a mix of old and new KV that still looks like the old prompt. The success path
         // below re-assigns `tokens` once the snapshot copy has synced.
         if let Some(c) = self.batch_cache.get_mut(slot) {
             c.tokens.clear();
         }
-        let mut off = match reuse {
+        let off = match reuse {
             Some(pos0) => {
                 let c = &self.batch_cache[slot];
                 copy_dtod_async(conv_base + conv_off, c.conv_copy.ptr(), self.conv_slot_bytes, &self.stream)?;
@@ -4904,9 +4942,26 @@ impl Qwen35Cuda {
                 0
             }
         };
-        self.last_batch_prefix_hit = off;
+        Ok(off)
+    }
+
+    /// Run up to a cut, with no intermediate snapshot or vocabulary projection
+    /// for a shared cut. Return the actual cursor, including a cancelled slice.
+    fn prefill_batched_rows(
+        &self,
+        slot: usize,
+        ids: &[u32],
+        mut off: usize,
+        last_head: Head,
+        stop: impl Fn() -> bool,
+    ) -> Result<usize> {
         while off < ids.len() {
             cancel::check_single_rank(self.tp_ep.is_some())?;
+            if stop() {
+                // An asynchronous restore or zero may still be pending.
+                self.stream.synchronize()?;
+                break;
+            }
             let m = (ids.len() - off).min(self.chunk);
             let is_last = off + m == ids.len();
             let slice = &ids[off..off + m];
@@ -4919,6 +4974,14 @@ impl Qwen35Cuda {
             self.stream.synchronize()?;
             off += m;
         }
+        Ok(off)
+    }
+
+    fn finish_batched_slot(&mut self, slot: usize, ids: &[u32], last_head: Head) -> Result<u32> {
+        let conv_base = self.d_conv_batch.as_ref().expect("batched arena conv").ptr();
+        let gdn_base = self.d_gdn_batch.as_ref().expect("batched arena GDN").ptr();
+        let conv_off = (slot * self.conv_slot_bytes) as u64;
+        let gdn_off = (slot * self.gdn_slot_bytes_batch) as u64;
         if let Some(c) = self.batch_cache.get_mut(slot) {
             // Save the post-prefill state so a later turn whose prompt extends `ids` reuses it. A prompt
             // shorter than `Q35_BATCH_PREFIX_MIN` can never be reused, so skip its snapshot copy.
@@ -4926,7 +4989,6 @@ impl Qwen35Cuda {
                 copy_dtod_async(c.conv_copy.ptr(), conv_base + conv_off, self.conv_slot_bytes, &self.stream)?;
                 copy_dtod_async(c.gdn_copy.ptr(), gdn_base + gdn_off, self.gdn_slot_bytes_batch, &self.stream)?;
                 self.stream.synchronize()?;
-                c.tokens = ids.to_vec();
             }
         }
         let mut next_tok = 0u32;
@@ -4934,6 +4996,23 @@ impl Qwen35Cuda {
             self.scratch.d_argmax.read(0, bytemuck::bytes_of_mut(&mut next_tok))?;
         }
         Ok(next_tok)
+    }
+
+    fn commit_batch_snapshot(&mut self, slot: usize, ids: &[u32]) {
+        if ids.len() >= Q35_BATCH_PREFIX_MIN {
+            if let Some(c) = self.batch_cache.get_mut(slot) {
+                c.tokens = ids.to_vec();
+            }
+        }
+    }
+
+    fn prefill_batched_slot_head(&mut self, slot: usize, ids: &[u32], last_head: Head) -> Result<u32> {
+        let off = self.start_batched_slot(slot, ids)?;
+        self.prefill_batched_rows(slot, ids, off, last_head, || false)?;
+        let tok = self.finish_batched_slot(slot, ids, last_head)?;
+        self.commit_batch_snapshot(slot, ids);
+        self.last_batch_prefix_hit = off;
+        Ok(tok)
     }
 
     pub fn prefill_batched_slot(&mut self, slot: usize, ids: &[u32]) -> Result<u32> {
@@ -4954,25 +5033,160 @@ impl Qwen35Cuda {
         self.last_batch_prefix_hits = hits;
     }
 
-    /// Serial per-slot prefill of the batched requests: greedy rows read `d_argmax`, sampled rows draw from
-    /// `scratch.d_logits` row 0 with `ink2_sample_rows_f32` (1 row).
+    fn fork_batch_prefix(&mut self, src: usize, rows: usize, children: impl Iterator<Item = usize>) -> Result<()> {
+        let layout = fork::Layout {
+            kv: self.d_kv_batch.as_ref().expect("batched arena KV").ptr(),
+            layers: self.full_cfg.n_attn_layers(),
+            ctx: self.ctx_cap,
+            token_bytes: self.kv_tok_bytes(),
+            conv: self.d_conv_batch.as_ref().expect("batched arena conv").ptr(),
+            conv_bytes: self.conv_slot_bytes,
+            gdn: self.d_gdn_batch.as_ref().expect("batched arena GDN").ptr(),
+            gdn_bytes: self.gdn_slot_bytes_batch,
+        };
+        debug_assert_eq!(
+            (layout.layers * layout.ctx * layout.token_bytes).max(16),
+            self.kv_slot_stride_batch as usize * 4
+        );
+        let start = std::time::Instant::now();
+        for dst in children {
+            cancel::check_single_rank(false)?;
+            // A cancelled child or failed copy must never advertise stale KV.
+            self.batch_cache[dst].tokens.clear();
+            for (to, from, bytes) in layout.copies(src, dst, rows) {
+                copy_dtod_async(to, from, bytes, &self.stream)?;
+                self.last_batch_prefill_stats.fork_bytes += bytes;
+            }
+            self.last_batch_prefill_stats.forked_slots += 1;
+        }
+        self.stream.synchronize()?;
+        self.last_batch_prefill_stats.fork_time += start.elapsed();
+        Ok(())
+    }
+
     pub fn prefill_ragged_slots(
         &mut self,
         reqs: &[(usize, &[u32], Option<(CudaSampleCfg, u64)>)],
     ) -> Result<Vec<u32>> {
-        let mut first = Vec::with_capacity(reqs.len());
+        self.prefill_ragged_wave(reqs, |_| false, None)
+    }
+
+    /// Complete prompts in input order. `on_ready(index, first_token, prefix_report)`
+    /// runs once the prompt's snapshot and head are complete, before the next suffix.
+    /// A cancelled request has no callback and zero token and hit entries. If a
+    /// source disconnects, only its shared prefix runs while a child needs it.
+    /// Earlier callbacks stand if a later row fails.
+    pub fn prefill_ragged_slots_with(
+        &mut self,
+        reqs: &[(usize, &[u32], Option<(CudaSampleCfg, u64)>)],
+        is_cancelled: impl Fn(usize) -> bool,
+        mut on_ready: impl FnMut(usize, u32, PrefixReport),
+    ) -> Result<Vec<u32>> {
+        self.prefill_ragged_wave(reqs, is_cancelled, Some(&mut on_ready))
+    }
+
+    fn prefill_ragged_wave(
+        &mut self,
+        reqs: &[(usize, &[u32], Option<(CudaSampleCfg, u64)>)],
+        is_cancelled: impl Fn(usize) -> bool,
+        on_ready: Option<&mut dyn FnMut(usize, u32, PrefixReport)>,
+    ) -> Result<Vec<u32>> {
+        self.last_batch_prefill_stats = Q35BatchPrefillStats::default();
         self.last_batch_prefix_hits.clear();
-        self.last_batch_prefix_hits.reserve(reqs.len());
-        for &(slot, ids, sample) in reqs {
-            let tok = match sample {
-                None => self.prefill_batched_slot(slot, ids)?,
-                Some((cfg, seed)) => {
-                    self.prefill_batched_slot_logits(slot, ids)?;
-                    self.sample_logits_rows_gpu(self.scratch.d_logits.ptr(), 1, &cfg, seed, 0)?[0]
+        self.last_batch_prefix_hits.resize(reqs.len(), 0);
+        let result = self.prefill_wave(reqs, is_cancelled, on_ready);
+        if let Err(ref prefill_error) = result {
+            // Tags were cleared before each write. Drain queued restores or
+            // copies before the scheduler can release the affected slots.
+            self.stream.synchronize().with_context(|| format!("draining failed prefill: {prefill_error:#}"))?;
+        }
+        if env_flag("LUNATIC_Q35_FORK_TRACE") {
+            let s = self.last_batch_prefill_stats;
+            eprintln!(
+                "q35 prefill requests={} processed_rows={} shared_rows={} forked_slots={} fork_bytes={} fork_us={} hits={:?}",
+                reqs.len(), s.processed_rows, s.shared_rows, s.forked_slots, s.fork_bytes,
+                s.fork_time.as_micros(), self.last_batch_prefix_hits
+            );
+        }
+        result
+    }
+
+    fn prefill_wave(
+        &mut self,
+        reqs: &[(usize, &[u32], Option<(CudaSampleCfg, u64)>)],
+        is_cancelled: impl Fn(usize) -> bool,
+        mut on_ready: Option<&mut dyn FnMut(usize, u32, PrefixReport)>,
+    ) -> Result<Vec<u32>> {
+        // Default off until same-cut parity and latency are qualified on hardware.
+        let forks = if reqs.len() > 1 && self.tp_ep.is_none() && self.moe_stream.is_none()
+            && !self.batch_cache.is_empty() && env_flag("LUNATIC_Q35_FORK")
+        {
+            fork::plan(reqs, self.n_batch_slots, self.ctx_cap, Q35_BATCH_PREFIX_MIN, |i| {
+                !is_cancelled(i) && self.batch_snapshot_len(reqs[i].0, reqs[i].1).is_none()
+            })
+        } else {
+            Vec::new()
+        };
+        // Capture lookup metadata before a source can overwrite a child's old tag.
+        let mut reports = on_ready.as_ref().map(|_| {
+            reqs.iter().map(|&(slot, ids, _)| self.batch_prefix_report(slot, ids)).collect::<Vec<_>>()
+        });
+        let mut copied = vec![0; forks.len()];
+        let mut first = vec![0; reqs.len()];
+        for (i, &(slot, ids, sample)) in reqs.iter().enumerate() {
+            let source = forks.get(i).copied().flatten().filter(|f| f.source == i);
+            let stop = || is_cancelled(i);
+            let stop_group = || stop() && !forks.iter().enumerate().any(|(j, f)| {
+                j > i && f.is_some_and(|f| f.source == i) && !is_cancelled(j)
+            });
+            if stop_group() {
+                continue;
+            }
+            let forked_rows = copied.get(i).copied().unwrap_or(0);
+            let hit = if forked_rows == 0 { self.start_batched_slot(slot, ids)? } else { 0 };
+            let mut off = hit + forked_rows;
+            if let Some(group) = source {
+                debug_assert_eq!(off, 0);
+                off = self.prefill_batched_rows(slot, &ids[..group.rows], 0, Head::Skip, stop_group)?;
+                self.last_batch_prefill_stats.shared_rows += off;
+                self.last_batch_prefill_stats.processed_rows += off;
+                if off != group.rows {
+                    continue;
                 }
-            };
-            self.last_batch_prefix_hits.push(self.last_batch_prefix_hit);
-            first.push(tok);
+                let children = forks.iter().enumerate().filter_map(|(j, f)| {
+                    if j > i && *f == source && !is_cancelled(j) {
+                        copied[j] = off;
+                        Some(reqs[j].0)
+                    } else {
+                        None
+                    }
+                });
+                self.fork_batch_prefix(slot, off, children)?;
+            }
+            let head = if sample.is_some() { Head::LastLogits } else { Head::LastArgmax };
+            let end = self.prefill_batched_rows(slot, ids, off, head, stop)?;
+            self.last_batch_prefill_stats.processed_rows += end - off;
+            if end != ids.len() || stop() {
+                continue;
+            }
+            let mut tok = self.finish_batched_slot(slot, ids, head)?;
+            if let Some((cfg, seed)) = sample {
+                tok = self.sample_logits_rows_gpu(self.scratch.d_logits.ptr(), 1, &cfg, seed, 0)?[0];
+            }
+            if !stop() {
+                self.commit_batch_snapshot(slot, ids);
+                first[i] = tok;
+                self.last_batch_prefix_hit = hit;
+                self.last_batch_prefix_hits[i] = hit;
+                if let (Some(ready), Some(reports)) = (&mut on_ready, &mut reports) {
+                    let mut report = std::mem::take(&mut reports[i]);
+                    if hit > 0 {
+                        report.restored_tokens = hit;
+                        report.reason = MissReason::PrefixHit;
+                    }
+                    ready(i, tok, report);
+                }
+            }
         }
         Ok(first)
     }

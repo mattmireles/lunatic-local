@@ -72,6 +72,7 @@ pub mod params;
 pub mod qsc_cuda;
 #[cfg(feature = "cuda")]
 pub mod qwen35;
+pub mod qwen35_segments;
 #[cfg(feature = "cuda")]
 pub mod qwen35_hf;
 #[cfg(feature = "cuda")]

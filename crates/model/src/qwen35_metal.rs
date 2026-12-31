@@ -359,6 +359,177 @@ fn scoring_an_interior_prime_keeps_both_endpoints() -> Result<()> {
     Ok(())
 }
 
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+#[ignore = "requires Metal and QWEN35_GGUF pointing to Qwen3.5-0.8B Q4_K_M"]
+fn poisoned_kv_is_never_read_after_cold_reset() -> Result<()> {
+    let path = std::env::var("QWEN35_GGUF")?;
+    let g = Gguf::open(Path::new(&path))?;
+    let gpu = Gpu::new()?;
+    let sc = crate::weight_image::open(&g, &gpu, 16384, 0)?;
+    let mut e = Qwen35MetalEngine::open(&g, &sc, &gpu, 2048, None, false)?;
+    let tok = tokenizer::Tokenizer::from_gguf(&g)?;
+    let text = tok.tokenize_protocol_segment(include_str!("../../../LICENSE"))?;
+    ensure!(text.len() >= 240, "fixture prompt too short");
+    let prompt = &text[..197];
+    let forced: Vec<u32> = (0..17).map(|i| text[(197 + i * 7) % text.len()]).collect();
+    let cfg = SampleCfg { temp: 0.6, top_k: 40, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 };
+
+    let reset_engine = |e: &mut Qwen35MetalEngine, poison: bool| -> Result<()> {
+        e.invalidate_live();
+        e.cache = GpuHistoryCache::new(8, 16, 1 << 30);
+        e.set_prompt_hints(Default::default());
+        e.dec.reset_state(&gpu)?;
+        e.dec.fill_kv_test(&gpu, poison)?;
+        Ok(())
+    };
+    let snapshot = |e: &Qwen35MetalEngine, rows: usize| -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut buf = vec![0u8; e.ssm_byte_len()];
+        gpu.read_buf(&e.dec.keep[e.dec.i_ssm], &mut buf)?;
+        out.extend_from_slice(&buf);
+        buf.resize(e.conv_byte_len(), 0);
+        gpu.read_buf(&e.dec.keep[e.dec.i_conv_state], &mut buf)?;
+        out.extend_from_slice(&buf);
+        let row_b = e.kv_row_bytes();
+        let kv_len = rows * row_b;
+        for &(ik, iv) in &e.dec.kv_idx {
+            buf.resize(kv_len, 0);
+            gpu.read_buf(&e.dec.keep[ik], &mut buf)?;
+            out.extend_from_slice(&buf);
+            gpu.read_buf(&e.dec.keep[iv], &mut buf)?;
+            out.extend_from_slice(&buf);
+        }
+        Ok(out)
+    };
+    let walk = |e: &mut Qwen35MetalEngine, poison: bool| -> Result<(Vec<Vec<f32>>, Vec<u32>, Vec<u8>)> {
+        reset_engine(e, poison)?;
+        let (first, hit) = e.eval_logits(&gpu, &g, prompt)?;
+        ensure!(hit == 0, "expected a cold miss");
+        let mut logits = vec![first];
+        let mut pos = prompt.len() as u32;
+        for &token in &forced {
+            e.dec.step(&gpu, &g, token, pos)?;
+            pos += 1;
+            logits.push(e.dec.read_role(&gpu, "logits")?);
+        }
+        let state = snapshot(e, pos as usize)?;
+        let mut rng = Rng::new(947);
+        let draws = logits.iter().map(|l| sample::sample(l, &cfg, &mut rng)).collect();
+        Ok((logits, draws, state))
+    };
+    let (zero_logits, zero_draws, zero_state) = walk(&mut e, false)?;
+    let (poison_logits, poison_draws, poison_state) = walk(&mut e, true)?;
+    ensure!(zero_logits.len() == 18 && poison_logits.len() == 18, "wrong logit count");
+    for (row, (a, b)) in zero_logits.iter().zip(&poison_logits).enumerate() {
+        ensure!(
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.is_finite() && x.to_bits() == y.to_bits()),
+            "logit row {row} differs with poisoned cold KV"
+        );
+    }
+    ensure!(zero_draws == poison_draws, "seeded draws differ with poisoned cold KV");
+    ensure!(zero_state == poison_state, "valid KV/conv/SSM bytes differ with poisoned cold KV");
+
+    // Multi-row verify writes rows in one pass and reads them through the attention kernel.
+    let verify = |e: &mut Qwen35MetalEngine, poison: bool| -> Result<(Vec<u32>, Vec<u8>)> {
+        reset_engine(e, poison)?;
+        let (_, hit) = e.eval_logits(&gpu, &g, prompt)?;
+        ensure!(hit == 0);
+        let mut req = vec![forced[0]];
+        req.extend_from_slice(&forced[1..9]);
+        let pos = prompt.len() as u32;
+        let (preds, _) = e.pf.verify_batch_tree_opts(&e.dec, &gpu, &g, &req, pos, None, true)?;
+        let state = snapshot(e, pos as usize + req.len())?;
+        Ok((preds, state))
+    };
+    let (zero_preds, zero_verify_state) = verify(&mut e, false)?;
+    let (poison_preds, poison_verify_state) = verify(&mut e, true)?;
+    ensure!(zero_preds == poison_preds, "verify predictions differ with poisoned cold KV");
+    ensure!(zero_verify_state == poison_verify_state, "verify state differs with poisoned cold KV");
+
+    // Multi-chunk cold prefill (>512 rows) exercises partial tiles and pos0 > 0.
+    let long_prompt = vec![15u32; 1554];
+    let long_cut = |e: &mut Qwen35MetalEngine, poison: bool| -> Result<(Vec<f32>, Vec<u8>)> {
+        reset_engine(e, poison)?;
+        let (logits, hit) = e.eval_logits(&gpu, &g, &long_prompt)?;
+        ensure!(hit == 0, "long cold prompt must miss");
+        let state = snapshot(e, long_prompt.len())?;
+        Ok((logits, state))
+    };
+    let (zero_long, zero_long_state) = long_cut(&mut e, false)?;
+    let (poison_long, poison_long_state) = long_cut(&mut e, true)?;
+    ensure!(
+        zero_long.len() == poison_long.len()
+            && zero_long.iter().zip(&poison_long).all(|(a, b)| a.is_finite() && a.to_bits() == b.to_bits()),
+        "long cold prefill logits differ with poisoned cold KV"
+    );
+    ensure!(zero_long_state == poison_long_state, "long cold prefill state differs with poisoned cold KV");
+
+    // Cold-miss segmented batch with two unequal suffixes exercises the is_seg addressing path.
+    let batch_cut = |e: &mut Qwen35MetalEngine, poison: bool| -> Result<Vec<Vec<f32>>> {
+        reset_engine(e, poison)?;
+        let prefix = &text[..197];
+        let suffixes: [&[u32]; 2] = [&text[197..205], &text[197..220]];
+        let (out, _) = e.eval_logits_batch(&gpu, &g, prefix, &suffixes)?;
+        ensure!(out.len() == 2, "batched suffix count");
+        Ok(out)
+    };
+    let zero_batch = batch_cut(&mut e, false)?;
+    let poison_batch = batch_cut(&mut e, true)?;
+    for (i, (a, b)) in zero_batch.iter().zip(&poison_batch).enumerate() {
+        ensure!(
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.is_finite() && x.to_bits() == y.to_bits()),
+            "segmented batch suffix {i} logits differ with poisoned cold KV"
+        );
+    }
+
+    eprintln!("poisoned_kv pipeline nax={}", gpu.has_nax());
+    if gpu.has_nax() {
+        // Wide M=32..192 burst verifier (M5+ NAX path); the 33-row request is not a tile multiple.
+        let wide = |e: &mut Qwen35MetalEngine, poison: bool| -> Result<(Vec<u32>, u32, Vec<u8>)> {
+            reset_engine(e, poison)?;
+            let (_, hit) = e.eval_logits(&gpu, &g, prompt)?;
+            ensure!(hit == 0);
+            let mut req = vec![forced[0]];
+            req.extend((0..32).map(|i| text[(400 + i * 3) % text.len()]));
+            let pos = prompt.len() as u32;
+            let sc = SampleCfg::greedy();
+            let mut rng = Rng::new(1);
+            let mut emitted = 1usize;
+            let mut touched = 0u32;
+            let (tokens, _, next, _) = e.verify_wide_burst_step(
+                &gpu, &g, &req, pos, true, &sc, &mut rng, 100, &mut emitted,
+                &mut |t| { touched = t; true },
+            )?;
+            let state = snapshot(e, pos as usize + req.len())?;
+            ensure!(touched == next, "wide verifier sink mismatch");
+            Ok((tokens, next, state))
+        };
+        let (zero_wide, zero_next, zero_wide_state) = wide(&mut e, false)?;
+        let (poison_wide, poison_next, poison_wide_state) = wide(&mut e, true)?;
+        ensure!(zero_wide == poison_wide && zero_next == poison_next, "wide verify differs with poisoned cold KV");
+        ensure!(zero_wide_state == poison_wide_state, "wide verify state differs with poisoned cold KV");
+    }
+
+    // Streaming path: greedy and seeded outputs must also match.
+    let run_stream = |e: &mut Qwen35MetalEngine, poison: bool, sample_cfg: Option<(&SampleCfg, u64)>| -> Result<Vec<u32>> {
+        reset_engine(e, poison)?;
+        let mut out = Vec::new();
+        let _ = e.generate_stream(&gpu, &g, prompt, 17, sample_cfg, None, &[], &mut |t| {
+            out.push(t);
+            true
+        })?;
+        Ok(out)
+    };
+    let greedy_zero = run_stream(&mut e, false, None)?;
+    let greedy_poison = run_stream(&mut e, true, None)?;
+    ensure!(greedy_zero == greedy_poison, "greedy stream differs with poisoned cold KV");
+    let seed_zero = run_stream(&mut e, false, Some((&cfg, 947)))?;
+    let seed_poison = run_stream(&mut e, true, Some((&cfg, 947)))?;
+    ensure!(seed_zero == seed_poison, "seeded stream differs with poisoned cold KV");
+    Ok(())
+}
+
 impl Qwen35MetalEngine {
     pub fn open(
         g: &Gguf,

@@ -1170,3 +1170,144 @@ fn batched_slot_hint_picks_prefix_slot() -> Result<()> {
     );
     Ok(())
 }
+
+/// Compare identical prefill cuts. For a 32-row prefix the natural serial cut
+/// already matches. For an unaligned cut prime that exact prefix independently
+/// on every serial slot. One warm slot is deliberately eligible in both arms.
+#[test]
+fn batch_cold_fork_matches_serial_cuts_and_warm_returns() -> Result<()> {
+    if !gpu_ready(std::env::var("LUNATIC_REQUIRE_GPU").ok().as_deref() == Some("1")) {
+        return Ok(());
+    }
+    let _lock = SLOTS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _cache = EnvGuard::unset("LUNATIC_NO_BATCH_PREFIX");
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("toy.gguf");
+    build_dense_qwen35_toy(&path, 512, 0)?;
+    build_sidecar(&path)?;
+    let sampled = CudaSampleCfg { temp: 0.8, top_k: 20, top_p: 0.95, ..Default::default() };
+    let slots = [2, 0, 3, 1];
+    for (n, kv, fp16) in [(32, "0", "1"), (29, "1", "0")] {
+        let _kv = EnvGuard::set("Q35_KV_Q8", kv);
+        let _state = EnvGuard::set("LUNATIC_GDN_FP16_STATE", fp16);
+        let prefix: Vec<_> = (0..n).map(|i| (7 * i + 3) as u32).collect();
+        let prompts: Vec<_> = [5, 1, 2, 33].into_iter().enumerate().map(|(i, len)| {
+            let mut ids = prefix.clone();
+            ids.extend((0..len).map(|j| (44 * i + j + 13) as u32));
+            ids
+        }).collect();
+        let run = |fork: bool| -> Result<_> {
+            let _mode = EnvGuard::set("LUNATIC_Q35_FORK", if fork { "1" } else { "0" });
+            let mut eng = open_batch(&path, "4")?;
+            for (i, &slot) in slots.iter().enumerate() {
+                if i == 3 || (!fork && n != 32) {
+                    eng.prefill_batched_slot(slot, &prefix)?;
+                }
+                eng.reset_seq_slot(slot)?;
+            }
+            let reqs: Vec<_> = prompts.iter().enumerate().map(|(i, ids)| {
+                (slots[i], ids.as_slice(), (i == 1).then_some((sampled, 12345)))
+            }).collect();
+            let mut ready = Vec::new();
+            let first = eng.prefill_ragged_slots_with(&reqs, |_| false, |i, tok, report| ready.push((i, tok, report.restored_tokens)))?;
+            let hits = if fork || n == 32 { [0, 0, 0, n] } else { [n; 4] };
+            assert_eq!(eng.last_batch_prefix_hits(), hits);
+            assert_eq!(ready, (0..4).map(|i| (i, first[i], hits[i])).collect::<Vec<_>>());
+            let stats = eng.last_batch_prefill_stats();
+            assert_eq!(stats.processed_rows, prompts.iter().map(Vec::len).sum::<usize>() - hits.iter().sum::<usize>() - if fork { 2 * n } else { 0 });
+            assert_eq!(stats.shared_rows, if fork { n } else { 0 });
+            assert_eq!(stats.forked_slots, if fork { 2 } else { 0 });
+            let kv_row = 2 * T3_NKV * if kv == "1" { 68 * 4 } else { T3_HD * 2 };
+            let gdn = T3_DTR * T3_DS * T3_DS * if fp16 == "1" { 2 } else { 4 };
+            assert_eq!(stats.fork_bytes, stats.forked_slots * (n * kv_row + gdn + T3_CD * 3 * 4));
+
+            let mut logits = Vec::new();
+            let mut positions: Vec<_> = prompts.iter().map(Vec::len).collect();
+            for step in 0..17 {
+                let toks = [3 + step, 17 + step, 37 + step, 57 + step];
+                let row = eng.step_batched_slots_local_logits(&slots, &toks, &positions)?;
+                assert!(row.iter().all(|x| x.is_finite()));
+                logits.extend(row.into_iter().map(f32::to_bits));
+                positions.iter_mut().for_each(|p| *p += 1);
+            }
+
+            // The source and both short-tail children must have retained their
+            // final snapshots. The intervening decode has modified live state.
+            let mut returns = Vec::new();
+            for (i, &slot) in slots.iter().enumerate() {
+                let mut ids = prompts[i].clone();
+                ids.push(91);
+                eng.reset_seq_slot(slot)?;
+                returns.push(eng.prefill_batched_slot(slot, &ids)?);
+                assert_eq!(eng.last_batch_prefix_hit(), prompts[i].len());
+            }
+            Ok((first, logits, returns))
+        };
+        let (control, reference_logits, warm) = run(false)?;
+        let (first, logits, returns) = run(true)?;
+        assert_eq!(first, control, "first token mismatch at cut {n}");
+        assert_eq!(logits.len(), reference_logits.len());
+        assert_eq!(logits.iter().zip(&reference_logits).position(|(a,b)| a != b), None, "logit mismatch at cut {n}");
+        assert_eq!(returns, warm, "warm return mismatch at cut {n}");
+    }
+    Ok(())
+}
+
+/// Cancel the source after planning, then cancel a child after the clone.
+/// Its old tag and the source's old tag must both be gone. The live sibling
+/// still consumes the synchronized prefix and receives exactly one callback.
+#[test]
+fn batch_cold_fork_cancellation_and_cache_control() -> Result<()> {
+    use std::cell::Cell;
+    if !gpu_ready(std::env::var("LUNATIC_REQUIRE_GPU").ok().as_deref() == Some("1")) {
+        return Ok(());
+    }
+    let _lock = SLOTS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _mode = EnvGuard::set("LUNATIC_Q35_FORK", "1");
+    let _cache = EnvGuard::unset("LUNATIC_NO_BATCH_PREFIX");
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("toy.gguf");
+    build_dense_qwen35_toy(&path, 512, 0)?;
+    build_sidecar(&path)?;
+    let mut eng = open_batch(&path, "4")?;
+    let old = [91; 17];
+    for slot in [1, 3] {
+        eng.prefill_batched_slot(slot, &old[..16])?;
+    }
+    let mut a = [7; 35];
+    let mut b = [7; 33];
+    let mut c = [7; 34];
+    a[32] = 1;
+    b[32] = 2;
+    c[32] = 3;
+    let reqs = [(0, &[5][..], None), (1, &a[..], None), (2, &b[..], None), (3, &c[..], None)];
+    let cancelled = Cell::new([false; 4]);
+    let mut ready = Vec::new();
+    let first = eng.prefill_ragged_slots_with(
+        &reqs,
+        |i| cancelled.get()[i],
+        |i, tok, report| {
+            ready.push((i, tok, report.restored_tokens));
+            let mut mask = cancelled.get();
+            if i == 0 { mask[1] = true; }
+            if i == 2 { mask[3] = true; }
+            cancelled.set(mask);
+        },
+    )?;
+    assert_eq!(ready, [(0, first[0], 0), (2, first[2], 0)]);
+    assert_eq!([first[1], first[3]], [0; 2]);
+    assert_eq!(eng.last_batch_prefix_hits(), [0; 4]);
+    assert_eq!(eng.last_batch_prefill_stats().processed_rows, 34);
+    assert_eq!(eng.last_batch_prefill_stats().forked_slots, 2);
+    assert_eq!(eng.batched_slot_hint(&old, &[1, 3]), None);
+    drop(eng);
+
+    let _off = EnvGuard::set("LUNATIC_NO_BATCH_PREFIX", "1");
+    let mut serial = open_batch(&path, "4")?;
+    let want = serial.prefill_ragged_slots(&reqs)?;
+    assert_eq!(first[2], want[2]);
+    assert_eq!(serial.last_batch_prefix_hits(), [0; 4]);
+    assert_eq!(serial.last_batch_prefill_stats().processed_rows, 103);
+    assert_eq!(serial.last_batch_prefill_stats().fork_bytes, 0);
+    Ok(())
+}

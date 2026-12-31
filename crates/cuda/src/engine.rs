@@ -8014,6 +8014,16 @@ impl CudaEngine {
         }
     }
 
+    /// Select immediate per-row prefill delivery on the single-rank Qwen3.5 engine.
+    pub fn qwen35_early_prefill(&mut self) -> Option<&mut Qwen35Cuda> {
+        match self {
+            Self::Qwen35Tp1 { runner, .. } if std::env::var("LUNATIC_Q35_EARLY").ok().as_deref() == Some("1") => {
+                Some(runner)
+            }
+            _ => None,
+        }
+    }
+
     pub fn prefill_ragged_slots(
         &mut self,
         reqs: &[(usize, &[u32], Option<(CudaSampleCfg, u64)>)],

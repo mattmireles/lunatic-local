@@ -600,6 +600,13 @@ impl CudaGraph {
             Self::Neutrino(_) => bail!("Neutrino-2 is text only"),
         }
     }
+    fn qwen35_early_prefill(&mut self) -> Option<&mut cuda::Qwen35Cuda> {
+        match self {
+            Self::Engine(runner) => runner.qwen35_early_prefill(),
+            _ => None,
+        }
+    }
+
     pub fn prefill_ragged_slots(
         &mut self,
         reqs: &[(usize, &[u32], Option<(cuda::CudaSampleCfg, u64)>)],
@@ -7191,6 +7198,105 @@ fn drive_batched_slots(
     }
 }
 
+#[cfg(feature = "cuda")]
+type CudaSlotSample = Option<(cuda::CudaSampleCfg, u64)>;
+
+#[cfg(feature = "cuda")]
+struct CudaSlotState {
+    slot: usize,
+    cur_tok: u32,
+    pos: usize,
+    emitted: usize,
+    max_new: usize,
+    sample: CudaSlotSample,
+    stops: Vec<u32>,
+    error_out: Option<Arc<Mutex<Option<String>>>>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    tx: status::JobSender,
+}
+
+#[cfg(feature = "cuda")]
+impl CudaSlotState {
+    fn send_first(slot: usize, req: QueuedGenReq, pos: usize, tok: u32, sample: CudaSlotSample) -> Option<Self> {
+        if req.stops.contains(&tok) || req.tx.send(tok).is_err() || req.max_new <= 1 {
+            return None;
+        }
+        Some(Self {
+            slot,
+            cur_tok: tok,
+            pos,
+            emitted: 1,
+            max_new: req.max_new,
+            sample: sample.map(|(cfg, seed)| (cfg, seed.wrapping_add(BATCH_SEED_STEP))),
+            stops: req.stops,
+            error_out: req.error_out,
+            cancel: req.cancel,
+            tx: req.tx,
+        })
+    }
+}
+
+#[cfg(feature = "cuda")]
+fn prefill_cuda_early(
+    to_admit: Vec<(usize, QueuedGenReq)>,
+    samples: &[CudaSlotSample],
+    tok: &Tokenizer,
+    active: &mut Vec<CudaSlotState>,
+    prefill: impl FnOnce(
+        &[(usize, &[u32], CudaSlotSample)],
+        &dyn Fn(usize) -> bool,
+        &mut dyn FnMut(usize, u32, prefix_cache::PrefixReport),
+    ) -> Result<Vec<u32>>,
+) -> Vec<usize> {
+    // Own the prompt buffers separately so a callback can drop a completed
+    // request's sender while the engine still borrows the wave's input slices.
+    let admissions: Vec<_> = to_admit.into_iter().map(|(slot, mut req)| {
+        (slot, std::mem::take(&mut req.ids), std::cell::RefCell::new(Some(req)))
+    }).collect();
+    let views: Vec<_> = admissions.iter().zip(samples).map(|((slot, ids, _), sample)| {
+        (*slot, ids.as_slice(), *sample)
+    }).collect();
+    let gone = |req: &QueuedGenReq| {
+        req.tx.is_closed() || req.cancel.load(std::sync::atomic::Ordering::Acquire)
+    };
+    let mut released = Vec::new();
+    let result = prefill(
+        &views,
+        &|i| admissions[i].2.borrow().as_ref().is_none_or(gone),
+        &mut |i, first, report| {
+            let (slot, ids, pending) = &admissions[i];
+            let req = pending.borrow_mut().take().expect("one prefill callback per row");
+            if !gone(&req) {
+                publish_cached_out(req.cached_out.as_deref(), report.restored_tokens);
+                publish_prefix_report(tok, report, &req.prefix_report_out);
+                if !gone(&req) {
+                    if let Some(st) = CudaSlotState::send_first(*slot, req, ids.len(), first, samples[i]) {
+                        active.push(st);
+                        return;
+                    }
+                }
+            }
+            released.push(*slot);
+        },
+    );
+    let error = result.err().map(|err| {
+        let msg = format!("{err:#}");
+        eprintln!("cuda prefill_ragged_slots failed: {msg}");
+        msg
+    });
+    // Only unfinished rows inherit a prefill error. Completed senders may
+    // already have delivered tokens or closed, and their slots must keep decoding.
+    for (slot, _, pending) in admissions {
+        if let Some(req) = pending.into_inner() {
+            if !gone(&req) {
+                set_gen_error(&req.error_out, error.as_deref().unwrap_or("CUDA prefill did not complete"));
+            }
+            released.push(slot);
+        }
+    }
+    released
+}
+
 /// Drain `queue` continuously:
 /// - Single request alone -> runs full single-stream `chat_tokens` (adaptive DSpark + PLD!).
 /// - 2..=N concurrent requests -> packs them into `InklingGpu`'s multi-slot continuous batcher
@@ -8361,17 +8467,7 @@ pub fn drain_generation_queue(
         #[cfg(feature = "cuda")]
         #[allow(irrefutable_let_patterns)]
         if let Backend::Cuda { graph: runner, .. } = &mut eng.backend {
-            struct CudaSlotState {
-                slot: usize,
-                cur_tok: u32,
-                pos: usize,
-                emitted: usize,
-                max_new: usize,
-                sample: Option<(cuda::CudaSampleCfg, u64)>,
-                stops: Vec<u32>,
-                error_out: Option<Arc<Mutex<Option<String>>>>,
-                tx: status::JobSender,
-            }
+            let early_delivery = runner.qwen35_early_prefill().is_some();
             let slot_ctx_cap = runner.slot_ctx_cap();
             let mut free_slots: Vec<usize> = (0..max_slots).rev().collect();
             let mut active: Vec<CudaSlotState> = Vec::with_capacity(max_slots);
@@ -8404,7 +8500,40 @@ pub fn drain_generation_queue(
                         wave.push(req);
                     }
                 }
-                let to_admit = assign_batched_slots(&mut free_slots, wave, |ids, free| runner.batched_slot_hint(ids, free));
+                let mut to_admit = assign_batched_slots(&mut free_slots, wave, |ids, free| runner.batched_slot_hint(ids, free));
+
+                // Pass the client seed unchanged so the batched prefill sampler gets the
+                // same first seed as the c=1 path; slot/arrival jitter broke explicit-seed
+                // reproducibility. Each later step advances by `BATCH_SEED_STEP` below.
+                let admit_samples: Vec<Option<(cuda::CudaSampleCfg, u64)>> = to_admit
+                    .iter()
+                    .map(|(_, r)| {
+                        r.sample.as_ref().map(|(c, seed)| {
+                            (
+                                cuda::CudaSampleCfg {
+                                    temp: c.temp,
+                                    top_k: c.top_k as usize,
+                                    top_p: c.top_p,
+                                    min_p: c.min_p,
+                                    presence_penalty: c.presence_penalty,
+                                },
+                                *seed,
+                            )
+                        })
+                    })
+                    .collect();
+
+                if !to_admit.is_empty() {
+                    if let Some(q35) = runner.qwen35_early_prefill() {
+                        let released = prefill_cuda_early(
+                            std::mem::take(&mut to_admit), &admit_samples, &eng_tok, &mut active,
+                            |views, gone, ready| q35.prefill_ragged_slots_with(views, gone, ready),
+                        );
+                        // Qwen3.5 prepares each slot in prefill. Recycle only
+                        // after all GPU work and any dependent copies have drained.
+                        free_slots.extend(released);
+                    }
+                }
 
                 if !to_admit.is_empty() {
                     let mut ok = true;
@@ -8421,26 +8550,6 @@ pub fn drain_generation_queue(
                         }
                     }
                     if ok {
-                        // Pass the client seed unchanged so the batched prefill sampler gets the
-                        // same first seed as the c=1 path; slot/arrival jitter broke explicit-seed
-                        // reproducibility. Each later step advances by `BATCH_SEED_STEP` below.
-                        let admit_samples: Vec<Option<(cuda::CudaSampleCfg, u64)>> = to_admit
-                            .iter()
-                            .map(|(_, r)| {
-                                r.sample.as_ref().map(|(c, seed)| {
-                                    (
-                                        cuda::CudaSampleCfg {
-                                            temp: c.temp,
-                                            top_k: c.top_k as usize,
-                                            top_p: c.top_p,
-                                            min_p: c.min_p,
-                                            presence_penalty: c.presence_penalty,
-                                        },
-                                        *seed,
-                                    )
-                                })
-                            })
-                            .collect();
                         let prefill_res = {
                             let req_views: Vec<(usize, &[u32], Option<(cuda::CudaSampleCfg, u64)>)> = to_admit
                                 .iter()
@@ -8469,22 +8578,12 @@ pub fn drain_generation_queue(
                                     {
                                         let hit = hits.get(idx).copied().unwrap_or(0);
                                         publish_batched_prefix(eng_tok.as_ref(), &req, hit);
-                                        if req.stops.contains(&tok0) || req.tx.send(tok0).is_err() || req.max_new <= 1 {
+                                        let pos = req.ids.len();
+                                        if let Some(st) = CudaSlotState::send_first(sl, req, pos, tok0, cs) {
+                                            active.push(st);
+                                        } else {
                                             let _ = runner.reset_seq_slot(sl);
                                             free_slots.push(sl);
-                                        } else {
-                                            let next_cs = cs.map(|(cfg, s)| (cfg, s.wrapping_add(BATCH_SEED_STEP)));
-                                            active.push(CudaSlotState {
-                                                slot: sl,
-                                                cur_tok: tok0,
-                                                pos: req.ids.len(),
-                                                emitted: 1,
-                                                max_new: req.max_new,
-                                                sample: next_cs,
-                                                stops: req.stops,
-                                                error_out: req.error_out,
-                                                tx: req.tx,
-                                            });
                                         }
                                     }
                                 }
@@ -8509,6 +8608,18 @@ pub fn drain_generation_queue(
                             free_slots.push(*sl);
                         }
                     }
+                }
+
+                if early_delivery {
+                    active.retain(|st| {
+                        if st.tx.is_closed() || st.cancel.load(std::sync::atomic::Ordering::Acquire) {
+                            let _ = runner.reset_seq_slot(st.slot);
+                            free_slots.push(st.slot);
+                            false
+                        } else {
+                            true
+                        }
+                    });
                 }
 
                 if active.is_empty() {
@@ -8647,7 +8758,9 @@ pub fn drain_generation_queue(
                 let mut next_active = Vec::with_capacity(active.len());
                 for (mut st, tok) in active.into_iter().zip(preds) {
                     st.pos += 1;
-                    if st.stops.contains(&tok) || st.tx.send(tok).is_err() {
+                    if (early_delivery && st.cancel.load(std::sync::atomic::Ordering::Acquire))
+                        || st.stops.contains(&tok) || st.tx.send(tok).is_err()
+                    {
                         let _ = runner.reset_seq_slot(st.slot);
                         free_slots.push(st.slot);
                         continue;
@@ -8712,6 +8825,79 @@ mod queue_order_tests {
             num_loops: None,
         };
         (r, rx)
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn cuda_early_prefill_delivers_and_closes_ready_rows_before_a_later_error() {
+        use prefix_cache::{MissReason, PrefixReport};
+        use std::sync::{atomic::{AtomicUsize, Ordering}, Mutex};
+        use tokio::sync::mpsc::error::TryRecvError;
+
+        let (mut one, mut one_rx) = req("one", 20);
+        let (mut stop, mut stop_rx) = req("stop", 9);
+        let (mut decode, mut decode_rx) = req("decode", 24);
+        let (mut cancelled, mut cancelled_rx) = req("cancelled", 30);
+        let (mut failed, mut failed_rx) = req("failed", 600);
+        let hit = Arc::new(AtomicUsize::new(0));
+        let one_report = Arc::new(Mutex::new(None));
+        let stop_report = Arc::new(Mutex::new(None));
+        let decode_error = Arc::new(Mutex::new(None));
+        let cancel_error = Arc::new(Mutex::new(None));
+        let failed_error = Arc::new(Mutex::new(None));
+        let cancel = cancelled.cancel.clone();
+
+        one.max_new = 1;
+        one.cached_out = Some(hit.clone());
+        one.prefix_report_out = Some(one_report.clone());
+        stop.stops = vec![19];
+        stop.prefix_report_out = Some(stop_report.clone());
+        decode.error_out = Some(decode_error.clone());
+        cancelled.error_out = Some(cancel_error.clone());
+        failed.error_out = Some(failed_error.clone());
+        let cfg = cuda::CudaSampleCfg { temp: 0.7, top_k: 4, top_p: 1.0, min_p: 0.0, presence_penalty: 0.0 };
+        let tok = qwen35_protocol_special_false_tokenizer();
+        let mut active = Vec::new();
+        let released = super::prefill_cuda_early(
+            vec![(4, one), (1, stop), (3, decode), (0, cancelled), (2, failed)],
+            &[None, None, Some((cfg, u64::MAX)), None, None],
+            &tok,
+            &mut active,
+            |views, gone, ready| {
+                assert_eq!(views.iter().map(|(slot, ids, _)| (*slot, ids.len())).collect::<Vec<_>>(),
+                    [(4, 20), (1, 9), (3, 24), (0, 30), (2, 600)]);
+                assert!(!gone(3));
+                // Token ID zero is ordinary data, independent of cancellation.
+                ready(0, 0, PrefixReport { prompt_tokens: 20, restored_tokens: 16, best_lcp_tokens: 16,
+                    reason: MissReason::PrefixHit, ..Default::default() });
+                assert_eq!(one_rx.try_recv(), Ok(0));
+                assert_eq!(one_rx.try_recv(), Err(TryRecvError::Disconnected));
+                assert_eq!(hit.load(Ordering::Acquire), 16);
+                assert_eq!(one_report.lock().unwrap().as_ref().unwrap().reason, MissReason::PrefixHit);
+
+                ready(1, 19, PrefixReport { prompt_tokens: 9, ..Default::default() });
+                assert_eq!(stop_rx.try_recv(), Err(TryRecvError::Disconnected));
+                assert_eq!(stop_report.lock().unwrap().as_ref().unwrap().reason, MissReason::ColdEmpty);
+
+                ready(2, 25, PrefixReport::disabled(24));
+                assert_eq!(decode_rx.try_recv(), Ok(25));
+                assert_eq!(decode_rx.try_recv(), Err(TryRecvError::Empty));
+                cancel.store(true, Ordering::Release);
+                assert!(gone(3));
+                assert!(!gone(4));
+                anyhow::bail!("late prefill failure")
+            },
+        );
+        assert_eq!(released, [4, 1, 0, 2]);
+        assert_eq!(cancelled_rx.try_recv(), Err(TryRecvError::Disconnected));
+        assert_eq!(failed_rx.try_recv(), Err(TryRecvError::Disconnected));
+        assert!(decode_error.lock().unwrap().is_none());
+        assert!(cancel_error.lock().unwrap().is_none());
+        assert_eq!(failed_error.lock().unwrap().as_deref(), Some("late prefill failure"));
+        assert_eq!(active.len(), 1);
+        let state = &active[0];
+        assert_eq!((state.slot, state.pos, state.cur_tok, state.emitted), (3, 24, 25, 1));
+        assert_eq!(state.sample.unwrap().1, u64::MAX.wrapping_add(super::BATCH_SEED_STEP));
     }
 
     #[test]
