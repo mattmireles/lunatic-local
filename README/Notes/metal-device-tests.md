@@ -1,0 +1,57 @@
+# Metal failures on M5 Ultra
+
+31 December 2026 · macOS 27.3.1 · Xcode 27.3 · Rust 1.100.1
+
+## Reproducing the failures
+
+Start from [LunaRoute bb7b9da](https://github.com/lunaroute/lunatic-local/commit/bb7b9dad412fb4887fa9b45853baa204cb2198bb). Run each command there, then on the linked change alone. Use a fresh source archive and Cargo target directory per build. A hosted runner can return early from GPU tests. Check the device and numerical output.
+
+```sh
+unset LUNATIC_FORCE_NO_GPU
+export LUNATIC_REQUIRE_GPU=1
+export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+export MACOSX_DEPLOYMENT_TARGET=15.0
+```
+
+## Glimmer vision
+
+An eight-row matrix tile also occurs on Metal. Selecting Intel XMX by tile height sent both synthetic projectors to a Vulkan shader. [#394](https://github.com/lunaroute/lunatic-local/pull/394) uses the same backend choice when constructing and dispatching the encoder. Both window layouts passed against the FP32 oracle. Maximum absolute errors were 0.026998 with default weights and 0.001634 with F16. The W8A8 test returned early.
+
+```sh
+cargo test --release --locked -p model --features metal --test glimmer_vision_vk -- --nocapture
+LUNATIC_VISION_Q8=0 cargo test --release --locked -p model --features metal --test glimmer_vision_vk -- --nocapture
+```
+
+## Dense NVFP4
+
+The Metal kernel computed the first row and ignored the extra packed inputs. The first two-token case missed the single-token reference by up to 506.1. [#395](https://github.com/lunaroute/lunatic-local/pull/395) computes all rows. All seven tests passed in both configurations. A separate check started with NaN output, set both expert strides to zero and applied a 2.25 routing weight only to the base row. The outputs were finite and within the existing tolerance in both modes. Model dispatch has not changed.
+
+```sh
+cargo test --release --locked -p kernels --test inkling_ops
+LUNATIC_MSL3=1 LUNATIC_METAL4=0 cargo test --release --locked -p kernels --test inkling_ops
+```
+
+## Attention fixtures
+
+Word 6 controls multislot dispatch. The 16-token fixture used random data there and left outputs untouched from token eight. Two other fixtures allocated only four words. [#396](https://github.com/lunaroute/lunatic-local/pull/396) initializes the mode flags. The wide test passed. Qwen3.5 passed twice with worst GQA error 0.000686 and Qwen4 passed for Q8 and F16 KV. An earlier Qwen3.5 stall remains unexplained.
+
+```sh
+cargo test --release --locked -p kernels --test qwen35_ops --test qwen4_gdn_chunk -- --nocapture
+cargo test --release --locked -p kernels --test qwen4_verify_nax_adversarial other_steps_take_16_tokens -- --exact
+```
+
+## Streamed Qwen4 experts
+
+Format validation saw a Q4K placeholder before loading a BF16 down projection with 128-wide rows. [#397](https://github.com/lunaroute/lunatic-local/pull/397) reads the actual bundle metadata. The HTTP test passed with both streaming headers and a profile written at shutdown. In a separate synthetic comparison with varied weights, streamed and resident models agreed bit for bit on 288 final logits at each of six lengths. Neither reported cached rows.
+
+```sh
+cargo test --release --locked -p serve --features metal --test moe_streaming_http -- --nocapture
+```
+
+## Remaining failures
+
+A [combined build of #388–393](https://github.com/mattmireles/lunatic-local/pull/1) on this device reported 1,427 passed, 55 failed and 155 ignored. I stopped one other stalled test binary. The four changes above were tested separately after this run.
+
+The server lane suite failed 20 of 33 tests even on the original revision. The fixture requested six slots, selecting another mode. Matching the server’s lane count got past initialization but four token checks still failed. An experimental single-slot history fixture also left seven Qwen4 tests failing. Neither fixture change is part of the upstream contributions. Dory2 parity and a compact LM head rejection threshold also failed on the original revision. Preserve the existing thresholds when investigating these failures.
+
+For timing methodology see the [benchmark guide](../../docs/BENCHMARKS.md). For long-prompt controls and forced eviction see the [cache results](prefix-cache.md).
