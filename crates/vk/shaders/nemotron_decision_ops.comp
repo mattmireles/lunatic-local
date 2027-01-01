@@ -42,6 +42,8 @@ const uint ND_OP_Q35_ATTN_GATE_F16     = 7u;
 const uint ND_OP_GATHER_PAIR_U32       = 8u;
 const uint ND_OP_LORA_ADD              = 9u;
 const uint ND_OP_QUANT_Q8_128          = 10u;
+const uint ND_OP_STORE_RESIDUAL        = 11u;
+const uint ND_OP_RMSNORM_TILE_F16      = 12u;
 
 shared float sm0[8];
 shared float sm_rope[256];
@@ -61,10 +63,10 @@ void main() {
     uint warp = t >> 5u;
     uint op = (SPEC_OP < 255u) ? SPEC_OP : pc.op;
 
-    if (op == ND_OP_RMSNORM_F16) {
+    if (op == ND_OP_RMSNORM_F16 || op == ND_OP_RMSNORM_TILE_F16) {
         uint tok = gl_WorkGroupID.y;
         uint n = pc.a0;
-        uint base = tok * n;
+        uint base = (tok + (op == ND_OP_RMSNORM_TILE_F16 ? pc.a1 : 0u)) * n;
         uint n2 = n >> 1u;
         uint obase = tok * n2;
         float ss = 0.0;
@@ -99,6 +101,16 @@ void main() {
         for (uint p = t; p < n2; p += 256u) {
             uint i = p * 2u;
             b3u.u[obase + p] = packHalf2x16(vec2(b0f.f[base + i] * sc * b2f.f[i], b0f.f[base + i + 1u] * sc * b2f.f[i + 1u]));
+        }
+        return;
+    }
+
+    if (op == ND_OP_STORE_RESIDUAL) {
+        uint n = pc.a0;
+        uint src = gl_WorkGroupID.y * n;
+        uint dst = (gl_WorkGroupID.y + pc.a1) * n;
+        for (uint i = t; i < n; i += 256u) {
+            b2f.f[dst + i] = b0f.f[src + i] + b1f.f[src + i];
         }
         return;
     }

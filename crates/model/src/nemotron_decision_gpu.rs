@@ -12,9 +12,9 @@ use anyhow::{bail, Context, Result};
 use gguf::Gguf;
 use kernels::inkling::{pipe_gemm_decider_i8_128, pipe_gemm_kq, PcGemm};
 use kernels::nemotron_decision::{
-    attn_br, nd_op_push, pipe_nd_attn, pipe_nd_op, PcNdAttn, ND_OP_GATHER_NORM_F16,
-    ND_OP_QUANT_Q8_128, ND_OP_RES_ADD_RMSNORM_F16, ND_OP_RMSNORM_F16, ND_OP_ROPE_QK_F16,
-    ND_OP_SWIGLU_F16,
+    attn_br, nd_op_push, pipe_nd_attn, pipe_nd_op, PcNdAttn, PcNdOp, ND_OP_GATHER_NORM_F16,
+    ND_OP_QUANT_Q8_128, ND_OP_RES_ADD_RMSNORM_F16, ND_OP_RMSNORM_F16, ND_OP_RMSNORM_TILE_F16,
+    ND_OP_ROPE_QK_F16, ND_OP_STORE_RESIDUAL, ND_OP_SWIGLU_F16,
 };
 use kernels::qwen4::{canonical_mm_fmt, pipe_q4_mm_acc_grid, q4_op_push, PcQ4Mm};
 use kernels::tables_u32;
@@ -190,8 +190,8 @@ fn workspace_tile_tokens(cap_n: usize) -> usize {
     if cfg!(target_os = "macos") && cap_n > 2048 { 1024 } else { cap_n }
 }
 
-fn whole_row_strides(e: usize, q: usize, kv: usize) -> [u64; 7] {
-    [e as u64 * 4, e as u64 * 2, q as u64 * 2, kv as u64 * 2, kv as u64 * 2, q as u64 * 2, 4]
+fn whole_row_strides(e: usize, q: usize, kv: usize) -> [u64; 6] {
+    [e as u64 * 4, q as u64 * 2, kv as u64 * 2, kv as u64 * 2, q as u64 * 2, 4]
 }
 
 fn ws_row_bytes(rows: usize, stride: u64) -> u64 {
@@ -250,6 +250,7 @@ pub fn estimate_workspace_bytes_for_dims(
             total = total.saturating_add(ws_row_bytes(tile_n, stride));
         }
     }
+    total = total.saturating_add(ws_u32_bytes(n(tile_n, n_embd / 2))); // i_xn
     total = total.saturating_add(ws_f32_bytes(n(tile_n, n_embd))); // i_sub
     total = total.saturating_add(ws_f32_bytes(n(tile_n, q_dim))); // i_q32
     total = total.saturating_add(ws_f32_bytes(n(tile_n, kv_dim))); // i_k32
@@ -466,6 +467,12 @@ enum OpTemplate {
         gy_mode: GyMode,
         bar: bool,
     },
+    TileRows {
+        pi: usize,
+        op: u32,
+        width: u32,
+        eps: f32,
+    },
     Attn {
         pi: usize,
         bar: bool,
@@ -519,6 +526,7 @@ enum NdPush<'a> {
     Mm(PcQ4Mm),
     Int8(PcGemm),
     Attention(PcNdAttn),
+    Rows(PcNdOp),
 }
 
 enum NdItem<'a> {
@@ -543,6 +551,7 @@ impl<'a> NdItem<'a> {
                     NdPush::Mm(pc) => bytemuck::bytes_of(pc),
                     NdPush::Int8(pc) => bytemuck::bytes_of(pc),
                     NdPush::Attention(pc) => bytemuck::bytes_of(pc),
+                    NdPush::Rows(pc) => bytemuck::bytes_of(pc),
                 };
                 Item::Dispatch3(&pipes[*pipe], push, *x, *y, *z, *barrier)
             }
@@ -556,6 +565,7 @@ impl<'a> NdItem<'a> {
 impl OpTemplate {
     fn bind_shape(
         &self, n_tok: u32, max_q_tiles: u32, n_ro: u32, attention: PcNdAttn, ordered: bool,
+        first_row: u32,
     ) -> NdItem<'_> {
         match self {
             Self::Mm { pi, bm, bn, m, k, bar, swap, i8, b256 } => {
@@ -596,6 +606,13 @@ impl OpTemplate {
                     pipe: *pi, push: NdPush::Fixed(push), x: *gx, y, z: 1, barrier: *bar || ordered,
                 }
             }
+            Self::TileRows { pi, op, width, eps } => NdItem::Dispatch {
+                pipe: *pi,
+                push: NdPush::Rows(PcNdOp {
+                    op: *op, a0: *width, a1: first_row, a2: 0, a3: 0, a4: 0, f0: *eps, f1: 0.0,
+                }),
+                x: 1, y: n_tok, z: 1, barrier: true,
+            },
             Self::Attn { pi, bar } => NdItem::Dispatch {
                 pipe: *pi, push: NdPush::Attention(attention), x: max_q_tiles.max(1),
                 y: attention.n_head, z: attention.n_segs, barrier: *bar || ordered,
@@ -611,7 +628,6 @@ struct NdWorkspace {
     tile_n: usize,
     bufs: Vec<Buf>,
     h: NdRows,
-    xn: NdRows,
     pos: NdRows,
     q: NdRows,
     k: NdRows,
@@ -670,10 +686,11 @@ impl NdWorkspace {
         let ff = cfg.n_ff as usize;
 
         let tile_n = workspace_tile_tokens(cap_n);
-        let [hs, xns, qs, ks, vs, ats, ps] = whole_row_strides(e, qd, kvd);
-        let mut bufs = Vec::with_capacity(if tile_n < cap_n { 31 } else { 24 });
+        let tiled = tile_n < cap_n;
+        let [hs, qs, ks, vs, ats, ps] = whole_row_strides(e, qd, kvd);
+        let mut bufs = Vec::with_capacity(if tiled { 30 } else { 24 });
         let h = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, hs)?;
-        let xn = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, xns)?;
+        let i_xn = alloc_u32(&mut bufs, gpu, tile_n * (e / 2))?;
         let q = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, qs)?;
         let k = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, ks)?;
         let v = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, vs)?;
@@ -701,7 +718,6 @@ impl NdWorkspace {
 
         let mut pipes = Vec::with_capacity(layers.len() * 20 + 8);
         let mut steps = Vec::with_capacity(layers.len() * 14 + 4);
-        let tiled = tile_n < cap_n;
         let mut schedule = Vec::with_capacity(if tiled { layers.len() } else { 0 });
         let d = &keep[i_dummy];
         let nh = cfg.n_head;
@@ -709,14 +725,20 @@ impl NdWorkspace {
         let hd = cfg.head_dim;
         let rope_pairs = cfg.rope_dims / 2;
 
-        // Initial layer 0 RMSNorm
-        {
+        // The flat path fuses the next layer's normalization into the FFN residual
+        // epilogue. The tiled path instead reads only the current slice of full H.
+        let tile_store = if tiled {
+            pipes.push(pipe_nd_op(
+                gpu, ND_OP_STORE_RESIDUAL, &bufs[h.tile], &bufs[i_sub], &bufs[h.full], d, d, d, d, d,
+            )?);
+            Some(pipes.len() - 1)
+        } else {
             let p = pipe_nd_op(
                 gpu,
                 ND_OP_RMSNORM_F16,
                 &bufs[h.tile],
                 &keep[layers[0].i_attn_norm],
-                &bufs[xn.tile],
+                &bufs[i_xn],
                 d,
                 d,
                 d,
@@ -731,7 +753,8 @@ impl NdWorkspace {
                 gy_mode: GyMode::Tokens,
                 bar: false,
             });
-        }
+            None
+        };
 
         let q_xn_o = use_i8.then(|| (&bufs[i_q8_xn], &bufs[i_sa_xn]));
         let q_at_o = use_i8.then(|| (&bufs[i_q8_at], &bufs[i_sa_at]));
@@ -745,7 +768,7 @@ impl NdWorkspace {
                 pipes.push(pipe_vit_op(gpu, VIT_OP_QUANT_Q8, inp, q8, sa, d, d, d, d, d)?);
                 Ok(pipes.len() - 1)
             };
-            p_q_xn_o = mk_old(&mut pipes, &bufs[xn.tile], &bufs[i_q8_xn], &bufs[i_sa_xn])?;
+            p_q_xn_o = mk_old(&mut pipes, &bufs[i_xn], &bufs[i_q8_xn], &bufs[i_sa_xn])?;
             p_q_at_o = mk_old(&mut pipes, &bufs[attn.tile], &bufs[i_q8_at], &bufs[i_sa_at])?;
             p_q_ff_o = mk_old(&mut pipes, &bufs[i_ff16], &bufs[i_q8_ff], &bufs[i_sa_ff])?;
         }
@@ -755,16 +778,24 @@ impl NdWorkspace {
                 pipes.push(pipe_nd_op(gpu, ND_OP_QUANT_Q8_128, inp, q8, sa, d, d, d, d, d)?);
                 Ok(pipes.len() - 1)
             };
-            p_q_xn_b = mk_b(&mut pipes, &bufs[xn.tile], &bufs[i_q8_xn], &bufs[i_sa_xn])?;
+            p_q_xn_b = mk_b(&mut pipes, &bufs[i_xn], &bufs[i_q8_xn], &bufs[i_sa_xn])?;
             p_q_at_b = mk_b(&mut pipes, &bufs[attn.tile], &bufs[i_q8_at], &bufs[i_sa_at])?;
             p_q_ff_b = mk_b(&mut pipes, &bufs[i_ff16], &bufs[i_q8_ff], &bufs[i_sa_ff])?;
         }
 
         for (il, lyr) in layers.iter().enumerate() {
             let projection_start = steps.len();
-            let pq = lyr.w_q.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[xn.tile], &bufs[i_q32], if lyr.w_q.b256 { q_xn_b } else { q_xn_o })?;
-            let pk = lyr.w_k.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[xn.tile], &bufs[i_k32], if lyr.w_k.b256 { q_xn_b } else { q_xn_o })?;
-            let pv = lyr.w_v.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[xn.tile], &bufs[i_v32], if lyr.w_v.b256 { q_xn_b } else { q_xn_o })?;
+            if tiled {
+                pipes.push(pipe_nd_op(
+                    gpu, ND_OP_RMSNORM_TILE_F16, &bufs[h.full], &keep[lyr.i_attn_norm], &bufs[i_xn], d, d, d, d, d,
+                )?);
+                steps.push(OpTemplate::TileRows {
+                    pi: pipes.len() - 1, op: ND_OP_RMSNORM_TILE_F16, width: cfg.n_embd, eps: cfg.rms_eps,
+                });
+            }
+            let pq = lyr.w_q.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[i_xn], &bufs[i_q32], if lyr.w_q.b256 { q_xn_b } else { q_xn_o })?;
+            let pk = lyr.w_k.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[i_xn], &bufs[i_k32], if lyr.w_k.b256 { q_xn_b } else { q_xn_o })?;
+            let pv = lyr.w_v.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[i_xn], &bufs[i_v32], if lyr.w_v.b256 { q_xn_b } else { q_xn_o })?;
             let need_b = pq.b256 || pk.b256 || pv.b256;
             let need_o = (pq.i8 && !pq.b256) || (pk.i8 && !pk.b256) || (pv.i8 && !pv.b256);
             if need_b {
@@ -844,7 +875,7 @@ impl NdWorkspace {
                     &bufs[h.tile],
                     &bufs[i_sub],
                     &keep[lyr.i_ffn_norm],
-                    &bufs[xn.tile],
+                    &bufs[i_xn],
                     d,
                     d,
                     d,
@@ -861,8 +892,8 @@ impl NdWorkspace {
             }
 
             {
-                let pg = lyr.w_gate.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[xn.tile], &bufs[i_ff0], if lyr.w_gate.b256 { q_xn_b } else { q_xn_o })?;
-                let pu = lyr.w_up.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[xn.tile], &bufs[i_ff1], if lyr.w_up.b256 { q_xn_b } else { q_xn_o })?;
+                let pg = lyr.w_gate.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[i_xn], &bufs[i_ff0], if lyr.w_gate.b256 { q_xn_b } else { q_xn_o })?;
+                let pu = lyr.w_up.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[i_xn], &bufs[i_ff1], if lyr.w_up.b256 { q_xn_b } else { q_xn_o })?;
                 let need_b = pg.b256 || pu.b256;
                 let need_o = (pg.i8 && !pg.b256) || (pu.i8 && !pu.b256);
                 if need_b {
@@ -908,36 +939,27 @@ impl NdWorkspace {
                 steps.push(OpTemplate::Mm { pi: r.pi, bm: r.bm, bn: r.bn, m: lyr.w_down.rows, k: lyr.w_down.k, bar: true, swap: r.swap, i8: r.i8, b256: r.b256 });
             }
 
-            let next_norm = if il + 1 < layers.len() {
-                &keep[layers[il + 1].i_attn_norm]
-            } else {
-                &keep[i_out_norm]
-            };
-            let p = pipe_nd_op(
-                gpu,
-                ND_OP_RES_ADD_RMSNORM_F16,
-                &bufs[h.tile],
-                &bufs[i_sub],
-                next_norm,
-                &bufs[xn.tile],
-                d,
-                d,
-                d,
-                d,
-            )?;
-            pipes.push(p);
-            steps.push(OpTemplate::Op {
-                pi: pipes.len() - 1,
-                push: nd_op_push(ND_OP_RES_ADD_RMSNORM_F16, cfg.n_embd, 0, 0, 0, 0, cfg.rms_eps, 0.0),
-                gx: 1,
-                gy_mode: GyMode::Tokens,
-                bar: true,
-            });
-            if tiled {
+            if let Some(pi) = tile_store {
+                steps.push(OpTemplate::TileRows {
+                    pi, op: ND_OP_STORE_RESIDUAL, width: cfg.n_embd, eps: 0.0,
+                });
                 schedule.push(NdLayerSchedule {
                     projections: projection_start..attention_step,
                     attention: attention_step,
                     output: attention_step + 1..steps.len(),
+                });
+            } else {
+                let next_norm = layers.get(il + 1).map_or(i_out_norm, |lyr| lyr.i_attn_norm);
+                pipes.push(pipe_nd_op(
+                    gpu, ND_OP_RES_ADD_RMSNORM_F16, &bufs[h.tile], &bufs[i_sub], &keep[next_norm],
+                    &bufs[i_xn], d, d, d, d,
+                )?);
+                steps.push(OpTemplate::Op {
+                    pi: pipes.len() - 1,
+                    push: nd_op_push(ND_OP_RES_ADD_RMSNORM_F16, cfg.n_embd, 0, 0, 0, 0, cfg.rms_eps, 0.0),
+                    gx: 1,
+                    gy_mode: GyMode::Tokens,
+                    bar: true,
                 });
             }
         }
@@ -973,7 +995,6 @@ impl NdWorkspace {
             tile_n,
             bufs,
             h,
-            xn,
             pos,
             q,
             k,
@@ -1011,7 +1032,7 @@ impl NdWorkspace {
             let ops = if tiled {
                 self.tile_items(n_tok as usize, max_q_tiles, n_ro, attention)
             } else {
-                self.steps.iter().map(|op| op.bind_shape(n_tok, max_q_tiles, n_ro, attention, false)).collect()
+                self.steps.iter().map(|op| op.bind_shape(n_tok, max_q_tiles, n_ro, attention, false, 0)).collect()
             };
             let items: Vec<_> = ops.iter().map(|op| op.bind(&self.bufs, &self.pipes)).collect();
             let batch = if tiled {
@@ -1034,39 +1055,31 @@ impl NdWorkspace {
     ) -> Vec<NdItem<'a>> {
         let n_tiles = n_tok.div_ceil(self.tile_n);
         let tiles = || (0..n_tok).step_by(self.tile_n).map(|off| (off, self.tile_n.min(n_tok - off)));
-        let mut items = Vec::with_capacity(n_tiles * (self.steps.len() + self.schedule.len() * 9));
-        let emit = |items: &mut Vec<NdItem<'a>>, ops: &'a [OpTemplate], count: usize| {
+        let mut items = Vec::with_capacity(n_tiles * (self.steps.len() + self.schedule.len() * 6));
+        let emit = |items: &mut Vec<NdItem<'a>>, ops: &'a [OpTemplate], off: usize, count: usize| {
             items.extend(ops.iter().enumerate().map(|(i, op)| {
-                op.bind_shape(count as u32, max_q_tiles, n_ro, attention, i == 0)
+                op.bind_shape(count as u32, max_q_tiles, n_ro, attention, i == 0, off as u32)
             }));
         };
 
-        for (off, count) in tiles() {
-            self.h.pull(&mut items, off, count);
-            emit(&mut items, &self.steps[..1], count);
-            self.xn.push(&mut items, off, count);
-        }
         for layer in &self.schedule {
             // Bidirectional attention can read K/V from any row in its segment.
             // Finish the entire packed Q/K/V for this layer before launching it.
             for (off, count) in tiles() {
-                self.xn.pull(&mut items, off, count);
                 self.pos.pull(&mut items, off, count);
-                emit(&mut items, &self.steps[layer.projections.clone()], count);
+                emit(&mut items, &self.steps[layer.projections.clone()], off, count);
                 for stream in [self.q, self.k, self.v] {
                     stream.push(&mut items, off, count);
                 }
             }
-            emit(&mut items, &self.steps[layer.attention..=layer.attention], n_tok);
+            emit(&mut items, &self.steps[layer.attention..=layer.attention], 0, n_tok);
             for (off, count) in tiles() {
                 self.h.pull(&mut items, off, count);
                 self.attn.pull(&mut items, off, count);
-                emit(&mut items, &self.steps[layer.output.clone()], count);
-                self.h.push(&mut items, off, count);
-                self.xn.push(&mut items, off, count);
+                emit(&mut items, &self.steps[layer.output.clone()], off, count);
             }
         }
-        emit(&mut items, &self.steps[self.steps.len() - 1..], n_tok);
+        emit(&mut items, &self.steps[self.steps.len() - 1..], 0, n_tok);
         items
     }
 }
@@ -1496,6 +1509,7 @@ mod fit_tests {
         // fits, then full-context buffers eventually consume the remaining budget.
         assert!(!fits(2048));
         assert!(fits(2049));
-        assert!(!fits(4096));
+        assert!(fits(4096));
+        assert!(!fits(5120));
     }
 }

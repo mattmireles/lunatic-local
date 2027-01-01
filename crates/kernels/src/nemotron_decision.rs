@@ -18,6 +18,8 @@ pub const ND_OP_Q35_ATTN_GATE_F16: u32 = 7;
 pub const ND_OP_GATHER_PAIR_U32: u32 = 8;
 pub const ND_OP_LORA_ADD: u32 = 9;
 pub const ND_OP_QUANT_Q8_128: u32 = 10;
+pub const ND_OP_STORE_RESIDUAL: u32 = 11;
+pub const ND_OP_RMSNORM_TILE_F16: u32 = 12;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]

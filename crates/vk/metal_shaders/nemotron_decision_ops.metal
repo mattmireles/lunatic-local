@@ -31,6 +31,8 @@ constant uint ND_OP_Q35_KV_NORM_MROPE_F16 = 6u;
 constant uint ND_OP_Q35_ATTN_GATE_F16     = 7u;
 constant uint ND_OP_GATHER_PAIR_U32       = 8u;
 constant uint ND_OP_LORA_ADD              = 9u;
+constant uint ND_OP_STORE_RESIDUAL        = 11u;
+constant uint ND_OP_RMSNORM_TILE_F16      = 12u;
 
 inline float warp_sum(float v) {
     v += simd_shuffle_xor(v, 16u);
@@ -74,10 +76,11 @@ kernel void main0(
 
     // 0: RMSNorm(h, w) -> packed F16 `xn_f16 [N, d/2 u32]` (register-cached at d == 4096).
     // Dispatch: (1, N, 1). b0=h, b1=w, b2u=xn_f16. Push: a0=d, f0=eps.
-    if (op == ND_OP_RMSNORM_F16) {
+    // The tiled specialization offsets only the input rows (a1), not the tile output.
+    if (op == ND_OP_RMSNORM_F16 || op == ND_OP_RMSNORM_TILE_F16) {
         uint tok = wg_id.y;
         uint n = pc.a0;
-        uint base = tok * n;
+        uint base = (tok + (op == ND_OP_RMSNORM_TILE_F16 ? pc.a1 : 0u)) * n;
         uint n2 = n >> 1u;
         uint obase = tok * n2;
         if (n == 4096u) {
@@ -158,6 +161,17 @@ kernel void main0(
         for (uint p = t; p < n2; p += 256u) {
             uint i = p * 2u;
             b3u[obase + p] = pack_f16x2(b0f[base + i] * sc * b2f[i], b0f[base + i + 1u] * sc * b2f[i + 1u]);
+        }
+        return;
+    }
+
+    // Tile-local F32 residual sum directly into the full workspace rows.
+    if (op == ND_OP_STORE_RESIDUAL) {
+        uint n = pc.a0;
+        uint src = wg_id.y * n;
+        uint dst = (wg_id.y + pc.a1) * n;
+        for (uint i = t; i < n; i += 256u) {
+            b2f[dst + i] = b0f[src + i] + b1f[src + i];
         }
         return;
     }

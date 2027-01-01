@@ -543,6 +543,64 @@ fn nemotron_decision_workspace_estimate_matches_allocated_delta() -> Result<()> 
 
 #[test]
 #[cfg(target_os = "macos")]
+fn nemotron_decision_tiled_residual_and_norm_match_fused_4096() -> Result<()> {
+    use kernels::nemotron_decision::{
+        nd_op_push, pipe_nd_op, ND_OP_RES_ADD_RMSNORM_F16, ND_OP_RMSNORM_TILE_F16, ND_OP_STORE_RESIDUAL,
+    };
+    use vk::Item;
+
+    let Some(gpu) = hardware_gpu() else { return Ok(()); };
+    const WIDTH: usize = 4096;
+    const ROWS: usize = 2;
+    const FIRST: usize = 1;
+    const EPS: f32 = 1e-5;
+    let write = |data: &[f32]| -> Result<_> {
+        let bytes = bytemuck::cast_slice(data);
+        let buf = gpu.alloc(bytes.len() as u64)?;
+        gpu.write_buf(&buf, bytes)?;
+        Ok(buf)
+    };
+    let h: Vec<_> = (0..ROWS * WIDTH).map(|i| ((i * 17 % 1021) as f32 - 510.0) * 0.00231).collect();
+    let sub: Vec<_> = (0..ROWS * WIDTH).map(|i| ((i * 37 % 443) as f32 - 221.0) * 0.00121).collect();
+    let norm: Vec<_> = (0..WIDTH).map(|i| 0.5 + (i % 311) as f32 * 0.003).collect();
+    let fused_h = write(&h)?;
+    let tile_h = write(&h)?;
+    let sub = write(&sub)?;
+    let norm = write(&norm)?;
+    let guard = -99.25;
+    let h_full = write(&vec![guard; (ROWS + 2) * WIDTH])?;
+    let want_xn = gpu.alloc((ROWS * WIDTH * 2) as u64)?;
+    let got_xn = gpu.alloc((ROWS * WIDTH * 2) as u64)?;
+    let d = &gpu.alloc(16)?;
+    let fused = pipe_nd_op(&gpu, ND_OP_RES_ADD_RMSNORM_F16, &fused_h, &sub, &norm, &want_xn, d, d, d, d)?;
+    let store = pipe_nd_op(&gpu, ND_OP_STORE_RESIDUAL, &tile_h, &sub, &h_full, d, d, d, d, d)?;
+    let rms = pipe_nd_op(&gpu, ND_OP_RMSNORM_TILE_F16, &h_full, &norm, &got_xn, d, d, d, d, d)?;
+    let fused_pc = nd_op_push(ND_OP_RES_ADD_RMSNORM_F16, WIDTH as u32, 0, 0, 0, 0, EPS, 0.0);
+    let store_pc = nd_op_push(ND_OP_STORE_RESIDUAL, WIDTH as u32, FIRST as u32, 0, 0, 0, 0.0, 0.0);
+    let rms_pc = nd_op_push(ND_OP_RMSNORM_TILE_F16, WIDTH as u32, FIRST as u32, 0, 0, 0, EPS, 0.0);
+    gpu.run_items(&[
+        Item::Dispatch3(&fused, &fused_pc, 1, ROWS as u32, 1, true),
+        Item::Dispatch3(&store, &store_pc, 1, ROWS as u32, 1, true),
+        Item::Dispatch3(&rms, &rms_pc, 1, ROWS as u32, 1, true),
+    ], 1)?;
+
+    let mut residual = vec![0u32; ROWS * WIDTH];
+    let mut all_rows = vec![0u32; (ROWS + 2) * WIDTH];
+    gpu.read_buf(&fused_h, bytemuck::cast_slice_mut(&mut residual))?;
+    gpu.read_buf(&h_full, bytemuck::cast_slice_mut(&mut all_rows))?;
+    let (start, end) = (FIRST * WIDTH, (FIRST + ROWS) * WIDTH);
+    assert_eq!(&all_rows[start..end], &residual);
+    assert!(all_rows[..start].iter().chain(&all_rows[end..]).all(|&x| x == guard.to_bits()));
+    let mut got = vec![0u32; ROWS * WIDTH / 2];
+    let mut want = vec![0u32; ROWS * WIDTH / 2];
+    gpu.read_buf(&got_xn, bytemuck::cast_slice_mut(&mut got))?;
+    gpu.read_buf(&want_xn, bytemuck::cast_slice_mut(&mut want))?;
+    assert_eq!(got, want, "moving normalization must preserve the packed F16 values");
+    Ok(())
+}
+
+#[test]
+#[cfg(target_os = "macos")]
 fn nemotron_decision_tiled_workspace_preserves_cross_tile_attention() -> Result<()> {
     let Some(gpu) = hardware_gpu() else {
         return Ok(());
