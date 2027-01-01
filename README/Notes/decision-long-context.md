@@ -45,6 +45,20 @@ Each arm repeats its own numbers exactly. At `Q = 8` (one run each): 27.4 s agai
 
 Every field of every answer is the same choice in both arms: `is_duplicate` 0.998167 at 6,000 words and 0.998206 at 24,000 in both, the owner `billing` in both with the same probabilities to six decimals (0.999022 against 0.999023 and 0.000978 against 0.000977 at 6,000 words; 0.999134 and 0.000866 in both at 24,000). The urgency `score` and its level probabilities move by at most 0.0011: 0.473238 against 0.474382 with probabilities 0.62935 / 0.268063 / 0.102587 against 0.628546 / 0.268527 / 0.102927 at 6,000 words; 1.070358 against 1.07044 with 0.329746 / 0.270151 / 0.400104 against 0.329743 / 0.270074 / 0.400183 at 24,000. So the kernel keeps the decisions on these states and changes probabilities in the fourth decimal; it is a reordered-sum kernel, not a bit-identical one.
 
+## The promotion gate, measured so far
+
+The frozen set: nine cases chosen at 4,096 tokens by their stock margins, from 72 candidates (18 facts, each at the start or the end of the state, with or without a distractor paragraph; the rest of the state is seeded filler). It holds a `noul` at 0.499, an owner `choice` at 0.547, four `score` answers whose two leading levels are within 0.03 of each other, and four clear controls; four cases put the fact at the end and three carry a distractor. The set and the script are under `receipts/plan-001/decision-long-context/` (file sha256 `7531bf93362a6817c01eaeae1e5a6e18ba1354a71e106cac2a34a5017a3c8b06`). Margins move with the length of the state (the 0.499 `noul` is at a margin of 0.147 at 8K tokens, 0.289 at 16K and 0.376 at 32K), so the narrowest margin is read at each length.
+
+Stock against the kernel on the M5 Ultra, one server per arm, GPU lock held:
+
+| State | Comparisons | Choice flips | Largest probability delta | Narrowest stock margin held | Time per request, stock against kernel |
+| --- | ---: | ---: | ---: | --- | --- |
+| 8,192 tokens | 27 | 0 | 0.00055 | a `score` level at 0.007, an owner choice at 0.191 | 7.9 to 8.2 s against 11.5 to 44.3 s (the stock server's first request was its slowest) |
+| 16,384 tokens | 27 | 0 | 0.00131 | an owner choice at 0.040, a `score` level at 0.001 | 21.2 to 22.1 s against 36.2 to 37.1 s |
+| 32,768 tokens | 27 | 0 | 0.00052 | a `score` level at 0.141, an owner choice at 0.323 | 124.6 to 129.1 s against 63.6 to 64.7 s (nine cases) |
+
+The 100K-token stage is next.
+
 ## Ruling and the promotion gate
 
 The plan lane accepted the kernel as opt-in ([PR 452](https://github.com/lunaroute/lunatic-local/pull/452), `LUNATIC_DEC_ATTN=1`; the tile path stays the default on every device). Default waits on a frozen held-out decision set with `noul`, `choice` and `score` questions over 8K, 16K, 32K and 100K states, near-threshold and calibrated cases, fact-at-end states and distractors: zero choice flips against stock and the largest probability delta reported. A single state's unchanged choices is not enough, because a 0.0011 move can flip a calibrated decision near its threshold. If a flip appears the kernel stays opt-in or gains a stock-attention fallback for small margins; the M6 and M4 Max are validated separately after that.

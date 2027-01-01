@@ -159,6 +159,9 @@ def search(binary, model, tokens, out_path):
 def compare(binary, model, set_path, lengths, out_path):
     frozen = json.load(open(set_path))
     ids = [c['idx'] for c in frozen['cases']]
+    if len(sys.argv) > 7 and sys.argv[7]:   # a comma-separated subset of case numbers
+        want = {int(x) for x in sys.argv[7].split(',')}
+        ids = [i for i in ids if i in want]
     results = {}
     for arm, envset in (('stock', {}), ('kernel', {'LUNATIC_DEC_ATTN': '1'})):
         for tokens in lengths:
