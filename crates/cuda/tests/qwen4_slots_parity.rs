@@ -15,6 +15,24 @@ fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
 }
 
+#[test]
+#[should_panic(expected = "non-finite logits")]
+fn max_abs_diff_rejects_one_nan() {
+    max_abs_diff(&[0.0, f32::NAN], &[0.0, 0.0]);
+}
+
+#[test]
+#[should_panic(expected = "non-finite logits")]
+fn max_abs_diff_rejects_an_all_nan_row() {
+    max_abs_diff(&[f32::NAN; 4], &[f32::NAN; 4]);
+}
+
+#[test]
+#[should_panic(expected = "logit row lengths differ")]
+fn max_abs_diff_rejects_unequal_rows() {
+    max_abs_diff(&[0.0, 1.0], &[0.0]);
+}
+
 fn prompt(n: usize, seed: u32) -> Vec<u32> {
     (0..n).map(|i| (i as u32 * 7 + seed * 13 + 3) % 90).collect()
 }

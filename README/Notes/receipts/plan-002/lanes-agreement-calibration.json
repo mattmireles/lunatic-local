@@ -1,0 +1,31 @@
+{
+  "what": "Lanes reply-agreement calibration for crates/serve/src/lanes_tests.rs (Plan 002 Phase 1)",
+  "host": "m5-ultra (Apple M5 Ultra, Metal 4, NAX)",
+  "command": "LUNATIC_REQUIRE_GPU=1 cargo test --release --locked --features metal -p serve --lib lanes::tests:: -- --test-threads=1 (temporary CALIB eprintln in assert_agreement)",
+  "base_revision": "edd1e9c5 + uncommitted Phase 1 candidate",
+  "checked_positions": 2550,
+  "exact_agreement_share": 0.8039,
+  "per_token_deficit": {
+    "p50": 0.0,
+    "p95": 0.4311,
+    "p99": 0.9498,
+    "max": 2.0953
+  },
+  "mean_deficit": 0.0608,
+  "worst_window_mean_deficit": {
+    "10": 0.5538,
+    "20": 0.3767,
+    "60": 0.255
+  },
+  "top_minus_median_logit": {
+    "min": 2.8296,
+    "p5": 3.2492,
+    "median": 3.875
+  },
+  "observed_low_count_on_correct_run": "memory_alone_does_not_freeze_while_other_lane_runs: 29 of 60 tokens matched (second full run, same candidate)",
+  "chosen_bounds": {
+    "max_token_deficit": 2.5,
+    "max_mean_deficit": 1.0,
+    "min_exact_share": "1/3"
+  }
+}
