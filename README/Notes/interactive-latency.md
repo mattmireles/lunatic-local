@@ -27,6 +27,31 @@ miss TTFT 25.4 / 45.7 / 64.2 ms at 0/3/30 s (GPU wait 18.6 / 38.2 / 50.9 ms; res
 exact 0.48 / 1.01 / 0.79 ms; 128-token miss 30.5 / 66.9 ms and extension 21.5 / 48.5 ms
 (0 s / 30 s); expected cached counts 64/64 on exact/extensions and 0 on misses.
 
+### Harvested fleet series (2027-01-01)
+
+Isolated Botnet runs on the `ae4568f` release plus the token clock (`interactive`) and the unmodified
+release (`stockidle`), Qwen3.5-0.8B Q4_K_M, 64-token prompt, one observation per cell. `interactive`
+verified 18 requests with 0 empty streams on five chips; M1 Air and M6 were still queued
+(`hosts_busy` / `host_unhealthy`) and have no row.
+
+| Chip | Extension 0 s | 3 s | 30 s | Miss 0 s | 3 s | 30 s | Exact (all idles) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| M1 | 64.1 | 92.4 | 110.3 | 95.1 | 118.3 | 345.0 | 1.1–1.9 ms |
+| M2 | 49.3 | 97.8 | 99.8 | 69.2 | 144.4 | 139.2 | 0.7–1.2 ms |
+| M2 Ultra | 30.0 | 64.8 | 91.7 | 41.2 | 74.6 | 122.0 | 0.9–1.0 ms |
+| M4 Max | 16.7 | 69.2 | 39.1 | 27.0 | 69.7 | 74.6 | 0.6–4.1 ms |
+| M5 Ultra | 19.5 | 39.3 | 37.1 | 29.0 | 45.3 | 39.5 | 0.4–0.7 ms |
+
+The unmodified release (`stockidle`, 1-token replies, M1/M2/M2 Ultra) shows the same penalty: extension
+64 → 94 → 129 ms (M1), 56 → 85 → 97 ms (M2), 30 → 91 → 72 ms (M2 Ultra) at 0/3/30 s. So the delay is
+not the disposable clock. The penalty is not monotone in idle time and each cell is one observation, so it
+remains a screen, not the gate. GPU-free exact hits stay ≈1 ms at every idle.
+
+`stockidle` on M4 Max and M5 Ultra stopped at `cold vs return mismatch in output_sha256`: the same seeded
+sampled request hashes differently at 0 and 197 cached rows. That is the prefill-partition dependence
+recorded below, now reproduced on a second Apple9 chip. It is a harness-comparison failure, not stale cache
+bytes. Rerun those two chips with matched-cut controls before using their idle cells.
+
 ## Where the time goes
 
 Server stages are host offsets from HTTP receipt (`crates/model/src/qwen35_metal.rs` prefill, `http.rs`
