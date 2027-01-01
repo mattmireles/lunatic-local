@@ -50,10 +50,29 @@ def write_fake_cuobjdump(path: Path) -> None:
 
 class CubinLimitsTest(unittest.TestCase):
     def test_parse_and_accept_within_limits(self):
-        recs = ccl.parse_resource_usage(SAMPLE_OK)
+        recs, errs = ccl.parse_resource_usage(SAMPLE_OK)
+        self.assertEqual(errs, [])
         self.assertEqual(len(recs), 2)
         self.assertEqual(recs[0], {"function": "_Z11good_kernelPf", "reg": 64, "stack": 0, "smem": 16384})
         self.assertEqual(recs[1], {"function": "_Z12other_kernelPf", "reg": 128, "stack": 512, "smem": 49152})
+
+    def test_multiline_and_incomplete_function_fail_closed(self):
+        split_over = """
+Resource usage:
+ Function _Z5splitPf:
+  REG:64
+  STACK:0
+  SHARED:65536
+ Function _Z7missingPf:
+  REG:32
+"""
+        recs, errs = ccl.parse_resource_usage(split_over)
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0]["smem"], 65536)
+        self.assertEqual(len(errs), 1)
+        self.assertIn("_Z7missingPf", errs[0])
+        self.assertIn("STACK", errs[0])
+        self.assertIn("SHARED", errs[0])
 
     def test_cli_exit_codes_and_ignores_unlisted_file(self):
         with tempfile.TemporaryDirectory() as td:

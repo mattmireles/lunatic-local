@@ -3,7 +3,8 @@
 
 Reads ONLY the explicit manifest generated from `CUBIN_TABLES` during the current build
 (never `.cubin-cache` or an uncleaned `OUT_DIR` glob) and fails closed if `cuobjdump` is
-unavailable or any kernel exceeds per-SM hardware limits.
+unavailable, any function has incomplete/missing resource fields, or any kernel exceeds
+per-SM hardware limits.
 """
 from __future__ import annotations
 
@@ -14,31 +15,64 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Hard per-SM CUDA hardware limits (not diff-based rubber-stamping):
-# - Static shared memory per CTA cannot exceed 48 KiB (49,152 B).
-# - Registers per thread cannot exceed the 255 architectural ceiling (`ptxas` spills above 255).
-# - `cuobjdump --dump-resource-usage` does not statically report launch-bounds threads-per-block,
-#   so this gate checks per-thread REG, static SHARED, and STACK spill bytes directly.
-# - `stack <= 16_384` is a runaway-spill guard pending calibration from the first Linux CI run.
-DEFAULT_LIMITS = {
-    "smem": 49_152,
-    "reg": 255,
-    "stack": 16_384,
+# Per-SM architectural limits checked from `cuobjdump --dump-resource-usage`.
+# Note: `cuobjdump --dump-resource-usage` reports per-thread `REG`, `STACK`, and static
+# `SHARED` per kernel; it does not statically report launch-bounds threads-per-block.
+# `reg <= 255` is the hardware register-per-thread ceiling (`ptxas` spills above 255),
+# `smem <= 49_152` is the 48 KiB default static shared-memory ceiling per CTA, and
+# `stack <= 16_384` is the runaway-spill guard pending calibration from Linux CI.
+ARCH_LIMITS: dict[str, dict[str, int]] = {
+    "sm_86": {"reg": 255, "smem": 49_152, "stack": 16_384},
+    "sm_89": {"reg": 255, "smem": 49_152, "stack": 16_384},
+    "sm_120": {"reg": 255, "smem": 49_152, "stack": 16_384},
+    "sm_120a": {"reg": 255, "smem": 49_152, "stack": 16_384},
+    "sm_121": {"reg": 255, "smem": 49_152, "stack": 16_384},
+    "sm_121a": {"reg": 255, "smem": 49_152, "stack": 16_384},
 }
+DEFAULT_LIMITS = {"reg": 255, "smem": 49_152, "stack": 16_384}
 
-FUNC_RE = re.compile(r"Function\s+([^\s:]+):")
+FUNC_RE = re.compile(r"Function\s+([^\s:]+)\s*:")
 REG_RE = re.compile(r"\bREG:(\d+)\b")
 STACK_RE = re.compile(r"\bSTACK:(\d+)\b")
 SHARED_RE = re.compile(r"\bSHARED:(\d+)\b")
 
 
-def parse_resource_usage(output: str) -> list[dict]:
-    """Parse `cuobjdump --dump-resource-usage` output into per-kernel records."""
+def parse_resource_usage(output: str) -> tuple[list[dict], list[str]]:
+    """Parse `cuobjdump --dump-resource-usage` into `(complete_records, parse_errors)`.
+
+    Accumulates REG/STACK/SHARED across all lines of each `Function <name>:` block and
+    rejects any function missing one or more required fields.
+    """
     records: list[dict] = []
+    errors: list[str] = []
     current_name: str | None = None
+    reg: int | None = None
+    stack: int | None = None
+    smem: int | None = None
+
+    def flush() -> None:
+        nonlocal current_name, reg, stack, smem
+        if current_name is None:
+            return
+        missing = [k for k, v in (("REG", reg), ("STACK", stack), ("SHARED", smem)) if v is None]
+        if missing:
+            errors.append(f"function {current_name}: missing resource field(s): {', '.join(missing)}")
+        else:
+            records.append({
+                "function": current_name,
+                "reg": reg,
+                "stack": stack,
+                "smem": smem,
+            })
+        current_name = None
+        reg = None
+        stack = None
+        smem = None
+
     for line in output.splitlines():
         fm = FUNC_RE.search(line)
         if fm:
+            flush()
             current_name = fm.group(1)
             continue
         if current_name is None:
@@ -46,15 +80,14 @@ def parse_resource_usage(output: str) -> list[dict]:
         rm = REG_RE.search(line)
         sm = STACK_RE.search(line)
         shm = SHARED_RE.search(line)
-        if rm or sm or shm:
-            records.append({
-                "function": current_name,
-                "reg": int(rm.group(1)) if rm else 0,
-                "stack": int(sm.group(1)) if sm else 0,
-                "smem": int(shm.group(1)) if shm else 0,
-            })
-            current_name = None
-    return records
+        if rm:
+            reg = int(rm.group(1))
+        if sm:
+            stack = int(sm.group(1))
+        if shm:
+            smem = int(shm.group(1))
+    flush()
+    return records, errors
 
 
 def load_manifest(manifest_path: Path) -> list[tuple[str, str, Path]]:
@@ -77,14 +110,19 @@ def load_manifest(manifest_path: Path) -> list[tuple[str, str, Path]]:
 def check_entries(
     entries: list[tuple[str, str, Path]],
     cuobjdump: str,
-    max_reg: int = DEFAULT_LIMITS["reg"],
-    max_smem: int = DEFAULT_LIMITS["smem"],
-    max_stack: int = DEFAULT_LIMITS["stack"],
+    max_reg: int | None = None,
+    max_smem: int | None = None,
+    max_stack: int | None = None,
 ) -> tuple[int, list[str]]:
     """Inspect each manifest cubin and return `(kernel_count, violations)`."""
     violations: list[str] = []
     kernel_count = 0
     for arch, name, cubin_path in entries:
+        limits = ARCH_LIMITS.get(arch, DEFAULT_LIMITS)
+        reg_lim = limits["reg"] if max_reg is None else max_reg
+        smem_lim = limits["smem"] if max_smem is None else max_smem
+        stack_lim = limits["stack"] if max_stack is None else max_stack
+
         if not cubin_path.is_file():
             violations.append(f"{arch}/{name}: missing cubin file {cubin_path}")
             continue
@@ -98,19 +136,21 @@ def check_entries(
             detail = (proc.stderr or proc.stdout).strip()[:200]
             violations.append(f"{arch}/{name}: cuobjdump failed (exit {proc.returncode}): {detail}")
             continue
-        records = parse_resource_usage(proc.stdout)
-        if not records:
+        records, parse_errors = parse_resource_usage(proc.stdout)
+        for pe in parse_errors:
+            violations.append(f"{arch}/{name}: {pe}")
+        if not records and not parse_errors:
             violations.append(f"{arch}/{name}: no kernels parsed from cuobjdump output (fail-closed)")
             continue
         for rec in records:
             kernel_count += 1
             fn = rec["function"]
-            if rec["reg"] > max_reg:
-                violations.append(f"{arch}/{name}::{fn}: REG {rec['reg']} > {max_reg}")
-            if rec["smem"] > max_smem:
-                violations.append(f"{arch}/{name}::{fn}: SHARED {rec['smem']} > {max_smem}")
-            if rec["stack"] > max_stack:
-                violations.append(f"{arch}/{name}::{fn}: STACK {rec['stack']} > {max_stack}")
+            if rec["reg"] > reg_lim:
+                violations.append(f"{arch}/{name}::{fn}: REG {rec['reg']} > {reg_lim}")
+            if rec["smem"] > smem_lim:
+                violations.append(f"{arch}/{name}::{fn}: SHARED {rec['smem']} > {smem_lim}")
+            if rec["stack"] > stack_lim:
+                violations.append(f"{arch}/{name}::{fn}: STACK {rec['stack']} > {stack_lim}")
     return kernel_count, violations
 
 
@@ -136,9 +176,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--manifest", required=True, type=Path, help="Path to cubin-manifest.tsv")
     ap.add_argument("--cuobjdump", default=None, help="Explicit path to cuobjdump")
-    ap.add_argument("--max-reg", type=int, default=DEFAULT_LIMITS["reg"])
-    ap.add_argument("--max-smem", type=int, default=DEFAULT_LIMITS["smem"])
-    ap.add_argument("--max-stack", type=int, default=DEFAULT_LIMITS["stack"])
+    ap.add_argument("--max-reg", type=int, default=None)
+    ap.add_argument("--max-smem", type=int, default=None)
+    ap.add_argument("--max-stack", type=int, default=None)
     args = ap.parse_args()
 
     try:
@@ -156,11 +196,14 @@ def main() -> int:
         max_stack=args.max_stack,
     )
     if violations:
-        print(f"FAIL: {len(violations)} cubin resource violation(s) across {len(entries)} cubins ({kernel_count} kernels):", file=sys.stderr)
+        print(
+            f"FAIL: {len(violations)} cubin resource violation(s) across {len(entries)} cubins ({kernel_count} kernels):",
+            file=sys.stderr,
+        )
         for v in violations:
             print(f"  {v}", file=sys.stderr)
         return 1
-    print(f"OK: {len(entries)} CUBIN_TABLES cubins ({kernel_count} kernels) within REG<={args.max_reg}, SMEM<={args.max_smem}, STACK<={args.max_stack}")
+    print(f"OK: {len(entries)} CUBIN_TABLES cubins ({kernel_count} kernels) within per-SM limits")
     return 0
 
 

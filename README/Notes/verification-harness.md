@@ -40,4 +40,8 @@ Traps found while making Lunatic's checks fail when they should (Plan 002). Link
 
 ## Release Test Profile Timing (Plan 002 Phase 3)
 
-- `gguf` + `prefix-cache` + `serve --lib --no-default-features` on M5 Ultra: warm debug `3.96s` real (`0.10s + 0.00s + 0.20s` test runtime) vs cold `--release` with `ci.yml` flags (`CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`) `19.49s` real (`0.02s + 0.00s + 0.06s` test runtime, 3.75× faster). Switching `release.yml` to `--release` eliminates building and immediately deleting `target/debug` before packaging.
+- `gguf` + `prefix-cache` + `serve --lib --no-default-features` on M5 Ultra:
+  - Warm debug: `3.96s` real (`0.10s + 0.00s + 0.20s = 0.30s` test runtime).
+  - Cold `--release` with `ci.yml` flags (`LTO=off, CODEGEN_UNITS=16`): `19.49s` real (`0.02s + 0.00s + 0.06s = 0.08s` test runtime, 3.75× faster).
+  - Cold `--release` with default `release.yml` flags (no `LTO`/`CODEGEN_UNITS` override): `21.68s` real (`0.02s + 0.00s + 0.09s = 0.11s` test runtime, 2.73× faster).
+  - Switching `release.yml` to `--release` eliminates building and immediately deleting `target/debug` before packaging. (Full CUDA/Metal workspace timing is verified on GitHub Actions runners.)

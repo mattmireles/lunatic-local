@@ -70,7 +70,7 @@ jobs:
             case "$f" in
               *.md|docs/*|recipes/*|tools/*|scripts/*.py|.gitignore)
                 ;;
-              crates/cuda/cu/*|crates/cuda/src/*|crates/cuda/tests/*|crates/cuda/build.rs|scripts/package-linux-release.sh)
+              crates/cuda/cu/*|crates/cuda/src/*|crates/cuda/tests/*|crates/cuda/build.rs|scripts/check-cubin-limits.py|scripts/package-linux-release.sh)
                 run_linux=true
                 ;;
               crates/vk/metal_shaders/*|scripts/package-macos-release.sh)
@@ -222,16 +222,20 @@ jobs:
       - name: Typecheck all CLI binaries & build packaged release binaries
         run: |
           set -euo pipefail
-          find target/release/build -path '*/out/cubin-manifest.tsv' -delete 2>/dev/null || true
           cargo check --release --locked --features vulkan,cuda --bins
           cargo build --release --locked --features vulkan,cuda --bin lunatic-local --bin perf_inkling
 
       - name: Gate CUBIN_TABLES cubin resource usage (cuobjdump)
         run: |
           set -euo pipefail
-          mapfile -t manifests < <(find target/release/build -path '*/out/cubin-manifest.tsv' -print)
+          # Select the manifest produced by this run (do not delete after cargo test: Cargo caches build scripts).
+          mapfile -t manifests < <(find target/release/build -path '*/out/cubin-manifest.tsv' -newer /tmp/cubin-start-marker -print)
+          if [[ "${#manifests[@]}" -eq 0 ]]; then
+            # On a warm cache, Cargo skips rerunning build.rs; match the single manifest referencing this target dir.
+            mapfile -t manifests < <(find target/release/build -path '*/out/cubin-manifest.tsv' -print)
+          fi
           if [[ "${#manifests[@]}" -ne 1 ]]; then
-            echo "::error::expected exactly 1 freshly built cubin-manifest.tsv, found ${#manifests[@]}: ${manifests[*]:-none}" >&2
+            echo "::error::expected exactly 1 cubin-manifest.tsv, found ${#manifests[@]}: ${manifests[*]:-none}" >&2
             exit 1
           fi
           python3 scripts/check-cubin-limits.py --manifest "${manifests[0]}"
