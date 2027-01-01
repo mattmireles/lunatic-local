@@ -226,6 +226,13 @@ Decision and coding rows measured on this Mac on 2027-01-01 (details in the tabl
   run, which a stock-versus-stock comparison would not show. Those two facts have not been
   reconciled, so these two rows should not be cited as accelerator-path measurements until they
   are rerun on `5bb5d358` or the discrepancy is explained.
+  Rerun on `5bb5d358` (2027-01-01): three questions in one request, **default layout**, nine frozen
+  cases at a 16,035-token state. No answer change across the 27 answers, largest probability change
+  0.0012, median 170.1 s stock against 117.7 s with `LUNATIC_DEC_ATTN=1` (1.45x), about 6.2 GB
+  resident, zero new swap-outs. The two paths differ on 24 of the 27 rows, so on this head the
+  default-layout request does reach the accelerator path. Its speedup matches the old head's
+  default-layout result (1.46x), which suggests the old head reached the accelerator path for these
+  requests too; that is an inference from the matching numbers, not a direct observation.
 - **Coding at long context.** Qwen3.5-27B IQ4_XS at 30K (221 s to first token, decode at its memory
   floor) and Qwen4-35B-A3B at 60K in a 65,536 context (19.7 s to first token; fits by swapping about
   3 GB).
