@@ -25,6 +25,8 @@ ap.add_argument('--mode', choices=['extension', 'miss'], default='extension',
 ap.add_argument('--arms', default='none,gpu,gpu_mem,cpu,cpu_all,gpu_stop_100')
 ap.add_argument('--keepwarm', default=os.path.join(os.path.dirname(__file__), 'keepwarm'))
 ap.add_argument('--interval-ms', type=int, default=20)
+ap.add_argument('--max-tokens', type=int, default=2,
+                help='2 by default: on main 596a56ed a one-token reply is never saved for reuse (m2-air, #1500)')
 ap.add_argument('--port', type=int, default=18931)
 ap.add_argument('--energy', action='store_true')
 a = ap.parse_args()
@@ -56,7 +58,7 @@ def post(body):
     return first, end, usage
 
 def req(text):
-    return dict(model='m', stream=True, max_tokens=1, temperature=0, stream_options={'include_usage': True},
+    return dict(model='m', stream=True, max_tokens=a.max_tokens, temperature=0, stream_options={'include_usage': True},
                 messages=[{'role': 'user', 'content': text}])
 
 srv = subprocess.Popen([a.bin, 'serve', a.model, '--ctx', '16384', '--no-draft', '--no-mmproj', '--port', str(a.port)],
