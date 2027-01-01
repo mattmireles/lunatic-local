@@ -222,7 +222,7 @@ Outputs differ between the two layouts on the same state: on the 304-token state
 
 ### The decision tile and the 16-bit copies together, measured here
 
-The scratch branch `scratch/decf16-on-460` at `42866e80` (PR 460's bounded tile with PR 465's 16-bit weight copies) against main, Decision-8B Q4_K_M, default layout, two runs each: every answer digest identical to main, and times equal within the spread between runs, from 184 tokens in 1.75 s against 1.73 to eight questions over 7,016 tokens in 61.4 and 62.7 s against 61.9 and 65.5 s; footprint after load 5,565 MB against 5,850 on the older stock build ([seq35.txt](receipts/plan-001/m2-air/seq35.txt)).
+The scratch branch `scratch/decf16-on-460` at `42866e80` (PR 460's bounded tile with PR 465's 16-bit weight copies) against main, Decision-8B Q4_K_M, default layout, two runs each: every answer digest identical to main, and times equal within the spread between runs, from 184 tokens in 1.75 s against 1.73 to eight questions over 7,016 tokens in 61.4 and 62.7 s against 61.9 and 65.5 s; footprint after load 5,565 MB against 5,850 on the older stock build `717a247c`. The copies are off by default on this chip, so that difference comes from the newer base these branches are built on, not from the copies ([seq35.txt](receipts/plan-001/m2-air/seq35.txt)).
 
 ### A paired-head attention tile measured here
 
