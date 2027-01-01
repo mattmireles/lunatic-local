@@ -35,6 +35,16 @@ PROMPTS = [
 ]
 
 
+def long_prompts(n: int) -> list:
+    base = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "LICENSE"),
+                encoding="utf-8").read().replace("\n", " ")
+    qs = ["Summarise the licence above in three sentences and list three of its conditions.",
+          "Rewrite the licence above as five bullet points.",
+          "Which clauses of the licence above limit liability? Answer in two sentences.",
+          "List every numbered section title that appears in the licence above."]
+    return [("long%d" % i, (base * (n * 4 // len(base) + 1))[: n * 4] + "\n\n" + q) for i, q in enumerate(qs)]
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -84,7 +94,12 @@ def main() -> None:
     ap.add_argument("--values", nargs=2, default=["0", "1"])
     ap.add_argument("--ctx", type=int, default=8192)
     ap.add_argument("--max-tokens", type=int, default=96)
+    ap.add_argument("--only", choices=["short", "long"], default="short")
+    ap.add_argument("--long-tokens", type=int, default=8000)
     a = ap.parse_args()
+    global PROMPTS
+    if a.only == "long":
+        PROMPTS = long_prompts(a.long_tokens)
     arms = {}
     for v in a.values:  # each arm twice, alternating
         for i, res in enumerate(run_arm(a.bin, a.model, a.env, v, a.ctx, a.max_tokens).values()):

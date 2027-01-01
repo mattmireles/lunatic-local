@@ -110,8 +110,13 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | Nemotron-3.5-Decision-8B Q4_K_M, Q=1 | 16,035 tokens | 32,768 | 50.07 s (`StateSeesNoQuestions` 50.89 s) | 4,187 MB | 6,583 MB |
 | Qwen3.5-4B Q4_K_M | 30,000 tokens | 32,048 | 55.5 s (about 540 tok/s) | 3,403 MB | 3,956 MB |
 | Qwen3.5-4B Q4_K_M | 60,000 tokens | 62,048 | 191.6 s | 5,527 MB | 4,986 MB |
+| Qwen4-35B-A3B UD-IQ4_XS | 30,000 tokens | 32,048 | 10.9 s (about 2,750 tok/s) | 22,680 MB | 16,829 MB |
+| Qwen4-35B-A3B UD-IQ4_XS | 60,000+ tokens | 62,048+ | not attempted: 30K already holds 22.7 GB of 32 GB | — | — |
 
-- Both engines slow down by about 3x per doubling of the prompt length beyond 8K: attention
+- Decision-8B with a 32,000-token state (Q=1) did not finish its first call within 12 minutes on this
+  32 GB Mac: the process wired about 11.5 GB while 5.9 GB sat in swap, so it thrashes instead of
+  running. Q=1 at 32K does not fit with the stock workspace sizing; it needs the chunked workspace.
+- Both engines slow down by about 3x per doubling of the prompt length below 16K: attention
   dominates and runs far below the chip's multiply rate. The decision workspace adds about
   2 GB per 8K state tokens on top of the 5.8 GB mapping; the shared-state layout changes nothing
   at Q=1. An earlier 32K-state call that did not finish in 5.5 minutes ran while another
@@ -127,7 +132,9 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | NAX attention kernel (fork `164601e3`, `LUNATIC_ATTN_NAX=1`) | 30K prompt: 53.3 / 53.5 s first token -> 25.9 / 25.3 s (2.1x), two alternating pairs | — | 60K prompt: 183.5 / 182.5 s -> 68.9 / 81.2 s (2.2-2.7x). Greedy text: 9 of 12 frozen prompts identical, 3 diverge at character 108-263; each arm repeats itself. Opt-in only. |
 
 The frozen set is `scripts/m6_attn_parity.py` (Qwen3.5-4B Q4_K_M, `--ctx 8192`, greedy, thinking off,
-96 tokens; 3 code, 3 JSON, 3 prose, 2 chat and 1 short prompt, each arm run twice).
+96 tokens; 3 code, 3 JSON, 3 prose, 2 chat and 1 short prompt, each arm run twice). On four
+8,000-token licence prompts (`--only long`) only 1 of 4 answers is identical; the others diverge at
+characters 36, 95 and 252.
 
 ### Inkling-2-Mini dense multiply (held on the fork, default off)
 
