@@ -26,3 +26,16 @@ The result files as run on the M5 Ultra with the PR 452 branch build (cfe53022):
 - `decision_gate.py compare <scratch build with the cap at 131,072> <model> decision_gate_set.json 100000 out.json 62,16` (M5 Ultra, 2026-01-01): cases 062 and 016 at 100K. Stock margins 0.000 on all six questions; four of six choices differ with the accelerator path, largest probability delta 0.072; stock 2,084 and 1,879 s, accelerator 475 and 511 s. File: `decision_gate_result_100k_062_016.json`.
 
 Decision dense copies as merged (PR 465, `596a56ed`, on the tiled workspace of PR 460), measured on the M5 Ultra on 2027-01-01 through the server with the same binary and `LUNATIC_DEC_F16=0|1`, two pairs each, an 8,000-word state, Q4_K_M: one question 10.16 / 10.25 → 9.92 / 9.96 s (−2.6%); eight questions 27.26 / 26.82 → 26.07 / 26.00 s (−3.7%). Answers byte-identical with eight questions (the saved JSON compared), same printed probabilities with one. The tiled regression `nemotron_decision_dense_copies_match_the_quantized_kernel_in_tiles` (2,049 rows: one full tile on the copies, a one-row tail on the quantized pipes) passes on that head with logits bit-identical.
+
+## Layout ruling, stock engine, frozen set (27 questions over 9 cases)
+
+Default layout (`StateSeesOwnQuestion`) against `state_sees_no_questions`. Same binary (`tmp/lunatic-local.dec465head`, PR #465 head `60e4fc41`), Q4_K_M, lock `/tmp/qween-gpu.lock`.
+
+| length | choice flips | largest margin move | median s (default / no-questions) | receipts |
+|---|---|---|---|---|
+| 8,192 | 0 | 0.4 (case 16 is_duplicate 0.88 to 0.57) | see 8k JSONs | `decision_layout_8k_{default,no_questions}.json` |
+| 16,384 | 2: case 7 urgency 0 (0.42) to 1 (0.10); case 9 owner billing (0.04) to sales (0.51) | 0.465 | 35.9 / 12.2 | `decision_layout_16384.*.json` |
+
+The median time gap is not a kernel effect: the no-questions layout prefills fewer tokens, so the time difference is the layout's token count. Treat it as a workload difference, not a speedup of the same work.
+
+Ruling input: stock default stays. `state_sees_no_questions` is not a drop-in at 16K because it flips two choices, including a near-tie (case 9) that moves by 0.47 margin.
