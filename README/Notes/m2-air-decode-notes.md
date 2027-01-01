@@ -212,6 +212,10 @@ The decision model loads in about 2 s and holds 5.9 GB, 5.4 GB of it Metal memor
 
 Outputs differ between the two layouts on the same state: on the 304-token state `p(ok)` is 0.0038 in the default layout and 0.0257 in the other; on the two-question set the answers are 0.954 and 0.857 against 0.893 and 0.871. The shared layout is faster and is not the default.
 
+### A paired-head attention tile measured here
+
+[PR 467](https://github.com/lunaroute/lunatic-local/pull/467) at `05c64608` (`LUNATIC_DECISION_PAIRED=1`, one threadgroup serving two query heads that share a key-value head) against the stock tile in the same build, alternating twice: no difference outside the spread between runs on any of the 16 requests per run, from 184 tokens in 1.7 s to eight questions over 7,016 tokens in 61.9 to 67.6 s; every answer digest identical; footprint after load 5,565 MB either way ([seq31.txt](receipts/plan-001/m2-air/seq31.txt)). The same tile measured 21 percent less time on an M2 Ultra; on this chip the time is not in that kernel's key and value reads.
+
 ### Long context (arithmetic, not measured)
 
 From 13.6 ms per packed token: a 32K state is about 7.4 minutes of prefill for Q=1 in the default layout and about 59 minutes for Q=8; in the shared layout about 4.5 minutes for Q=8 at 8.3 ms per token. The workspace holds 14 F32 and U32 buffers per token, about 225 KB by the code's sizes; the measured growth after the 4K request was larger than that count predicts. At 32K that is 7 to 14 GB above the 5.4 GB of weights, at 64K twice that, and at 100K the rounding to 131,072 puts it beyond this Mac. None of these sizes was run.
