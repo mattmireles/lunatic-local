@@ -219,19 +219,20 @@ Frozen real-text parity (`q35_prefill_nax_parity`, `AGENTS.md` tokenized to
 32K): prefill logits `cos=0.999997052`, `max_abs=0.042427`,
 `mean_abs=0.007163`, identical argmax; 0/64 teacher-forced next-token
 mismatches and 0/64 free-running greedy mismatches. The 0.8B shape also passes
-512 free-running tokens with 0/512 mismatches (`cos=0.999997295`,
-`max_abs=0.056871`). The full 90,467-token `AGENTS.md` prompt is a separate
-free-running 512-token check: the complete generated text is identical between
-stock and NAX.
+512 free-running tokens with 0/512 mismatches at 32K (`cos=0.999997295`,
+`max_abs=0.056871`) and at 64K (`cos=0.999995817`, `max_abs=0.064401`). The
+full 90,467-token `AGENTS.md` prompt is a separate free-running 512-token check:
+the complete generated text is identical between stock and NAX.
 
-At 64K the frozen prompt is `AGENTS.md` repeated to exactly 65,536 tokens. The
-32-row kernel has `cos=0.999994103`, `max_abs=0.035728`, identical argmax, and
-0/512 teacher-forced mismatches, but free-running greedy first diverges at
-token 316 (192/512 mismatched). This is why the quality claim is not a
-bit-exactness proof: NAX changes the FP32 reduction tree, and a near-tie can
-select a different token once one trajectory is already different. The
-natural full-document 90K row is the more representative long-context check,
-but the 64K repeated-text row is retained as a known limit.
+At 64K the frozen 4B prompt is `AGENTS.md` repeated to exactly 65,536 tokens.
+The 32-row kernel has `cos=0.999994103`, `max_abs=0.035728`, identical argmax,
+and 0/512 teacher-forced mismatches, but free-running greedy first diverges at
+token 316 (192/512 mismatched). The 0.8B shape passes the same 512-token
+free-running check at 64K. This is why the quality claim is not a bit-exactness
+proof: NAX changes the FP32 reduction tree, and a near-tie can select a
+different token once one trajectory is already different. The natural
+full-document 90K row is the more representative long-context check, but the
+4B 64K repeated-text row is retained as a known limit.
 
 The 9B shape is **not** default. On the same frozen 32K prompt its prefill
 argmax matches and all 16 teacher-forced tokens match, but free-running greedy
