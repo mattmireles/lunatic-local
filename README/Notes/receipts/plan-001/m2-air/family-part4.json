@@ -1,0 +1,124 @@
+[
+ {
+  "tag": "cool-glimmer-plain",
+  "model": "tmp/models/glimmer/Muse-Glimmer-1.5-30B-UD-IQ2_XS.gguf",
+  "args": [
+   "--no-draft"
+  ],
+  "ready_s": 6.89,
+  "sidecar_lines": [],
+  "backend": " (glimmer/plain); /v1/completions, /v1/c",
+  "footprint_after_load": "176 MB",
+  "footprint_peak": "176 MB",
+  "tokens": 155,
+  "first_ms": 0,
+  "total_ms": 35620,
+  "finish": "stop",
+  "decode_tok_s": 4.35,
+  "ms_per_token": 229.81,
+  "text_head": "A bicycle works by turning the effort of a person's legs into forward motion thr",
+  "gb_per_s": 50.1,
+  "footprint_after_reply": "455 MB"
+ },
+ {
+  "tag": "cool-qwen35-4b",
+  "model": "tmp/models/Qwen3.5-4B-Q4_K_M.gguf",
+  "args": [
+   "--no-draft"
+  ],
+  "ready_s": 2.94,
+  "sidecar_lines": [],
+  "backend": " (burst-lookup); /v1/completions, /v1/ch",
+  "footprint_after_load": "592 MB",
+  "footprint_peak": "616 MB",
+  "tokens": 256,
+  "first_ms": 1,
+  "total_ms": 10664,
+  "finish": "length",
+  "decode_tok_s": 24.01,
+  "ms_per_token": 41.65,
+  "text_head": "A bicycle is a simple yet ingenious machine that turns human energy into forward",
+  "gb_per_s": 65.5,
+  "footprint_after_reply": "713 MB"
+ },
+ {
+  "tag": "cool-hy-mt3-long",
+  "model": "tmp/models/Hy-MT3-1.8B-Q4_K_M.gguf",
+  "args": [
+   "--no-draft"
+  ],
+  "ready_s": 1.05,
+  "sidecar_lines": [
+   "lunatic-local: laid out 1.25 GiB of weights in memory in 0.5s, no .qsc written (tmp/models/Hy-MT3-1.8B-Q4_K_M.gguf)"
+  ],
+  "backend": " (burst-lookup); /v1/completions, /v1/ch",
+  "footprint_after_load": "1375 MB",
+  "footprint_peak": "1375 MB",
+  "tokens": 139,
+  "first_ms": 0,
+  "total_ms": 2656,
+  "finish": "stop",
+  "decode_tok_s": 52.33,
+  "ms_per_token": 19.11,
+  "text_head": "The bicycle is a vehicle with two wheels powered by muscle force. It is a popula",
+  "gb_per_s": 70.8,
+  "footprint_after_reply": "1560 MB"
+ },
+ {
+  "tag": "nemotron-nano-4b-256",
+  "model": "tmp/models/nemotron-nano/NVIDIA-Nemotron-3-Nano-4B-Q4_K_M.gguf",
+  "args": [
+   "--no-draft"
+  ],
+  "ready_s": 1.47,
+  "sidecar_lines": [
+   "lunatic-local: laid out 2.70 GiB of weights in memory in 1.0s, no .qsc written (tmp/models/nemotron-nano/NVIDIA-Nemotron-3-Nano-4B-Q4_K_M.gg"
+  ],
+  "backend": " (nemotron_h/plain); /v1/completions, /v",
+  "footprint_after_load": "3912 MB",
+  "footprint_peak": "3912 MB",
+  "error": "ValueError: invalid literal for int() with base 10: '-'"
+ },
+ {
+  "tag": "warm-glimmer-plain",
+  "model": "tmp/models/glimmer/Muse-Glimmer-1.5-30B-UD-IQ2_XS.gguf",
+  "args": [
+   "--no-draft"
+  ],
+  "ready_s": 3.77,
+  "sidecar_lines": [],
+  "backend": " (glimmer/plain); /v1/completions, /v1/c",
+  "footprint_after_load": "151 MB",
+  "footprint_peak": "152 MB",
+  "tokens": 155,
+  "first_ms": 0,
+  "total_ms": 40223,
+  "finish": "stop",
+  "decode_tok_s": 3.85,
+  "ms_per_token": 259.5,
+  "text_head": "A bicycle works by turning the effort of a person's legs into forward motion thr",
+  "gb_per_s": 44.4,
+  "footprint_after_reply": "456 MB"
+ },
+ {
+  "tag": "warm-qwen35-4b",
+  "model": "tmp/models/Qwen3.5-4B-Q4_K_M.gguf",
+  "args": [
+   "--no-draft"
+  ],
+  "ready_s": 2.92,
+  "sidecar_lines": [],
+  "backend": " (burst-lookup); /v1/completions, /v1/ch",
+  "footprint_after_load": "592 MB",
+  "footprint_peak": "616 MB",
+  "tokens": 256,
+  "first_ms": 1,
+  "total_ms": 11308,
+  "finish": "length",
+  "decode_tok_s": 22.64,
+  "ms_per_token": 44.17,
+  "text_head": "A bicycle is a simple yet ingenious machine that turns human energy into forward",
+  "gb_per_s": 61.8,
+  "footprint_after_reply": "713 MB"
+ }
+]

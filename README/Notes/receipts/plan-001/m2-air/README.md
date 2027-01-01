@@ -19,6 +19,9 @@ Models: `Qwen3.5-0.8B-Q4_K_M.gguf` (SHA-256 `bd258782e35f7f45…`), `Qwen3.5-4B-
 | `batch5.txt` | Decode on upstream `717a247c` with the GPU cool, the DFlash drafter against plain decode through the server with the texts compared, and the server's footprint with file-backed and in-memory weights (`run_qsc_modes.sh`) |
 | `duty.txt`, `duty_cycle.py` | 64-token replies for 210 s with 0, 1 and 2 s gaps between them |
 | `draft-nodraft.json`, `draft-draft.json`, `draft_server_test.py` | The three greedy replies with and without the drafter, text and token counts |
+| `dec8b-rows-noq.jsonl`, `decision_rows.py`, `dec8b-stock-8192.vmmap.txt` | Nemotron-3.5-Decision-8B Q4_K_M: memory by region, latency against state length and Q=1/Q=2/Q=8 in the shared layout; the vmmap summary after load in the default layout |
+| `benchfmt.txt`, `family-part1.json`, `family-part2.json`, `family-part4.json`, `family_bench.py` | Per-format matvec bandwidth of each family's weights (`lunatic-local bench`) and each family's decode rate through the server, with cool and warm pairs |
+| `census.txt` | DFlash verify with every decision row rescored by the single-token step: where it still leaves plain decode and by how much the logits differ |
 | `qsc-file.txt`, `pr424.txt`, `info-*.txt` | Earlier server runs that laid the weights out in memory because the launching shell had `LUNATIC_SIDECAR=memory` set; the second is on PR 424 (`bead6bf`) |
 
 Sources of the microbenchmarks, which compile with `xcrun clang++ -O2 -std=c++17 -framework Metal -framework Foundation <file>.mm`:

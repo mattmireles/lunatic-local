@@ -1,0 +1,149 @@
+[
+ {
+  "tag": "qwen35-4b-plain",
+  "model": "tmp/models/Qwen3.5-4B-Q4_K_M.gguf",
+  "args": [
+   "--no-draft"
+  ],
+  "ready_s": 2.91,
+  "sidecar_lines": [],
+  "backend": " (burst-lookup); /v1/completions, /v1/ch",
+  "footprint_after_load": "592",
+  "footprint_peak": "616",
+  "tokens": 256,
+  "first_ms": 1,
+  "total_ms": 10963,
+  "finish": "length",
+  "decode_tok_s": 23.35,
+  "ms_per_token": 42.82,
+  "text_head": "A bicycle is a simple yet ingenious machine that turns human energy into forward",
+  "gb_per_s": 63.7,
+  "footprint_after_reply": "713"
+ },
+ {
+  "tag": "qwen35-4b-dflash",
+  "model": "tmp/models/Qwen3.5-4B-Q4_K_M.gguf",
+  "args": [],
+  "ready_s": 1.87,
+  "sidecar_lines": [],
+  "backend": " (dflash+weaver+burst); /v1/completions,",
+  "footprint_after_load": "846",
+  "footprint_peak": "870",
+  "tokens": 256,
+  "first_ms": 2,
+  "total_ms": 8865,
+  "finish": "length",
+  "decode_tok_s": 28.88,
+  "ms_per_token": 34.62,
+  "text_head": "A bicycle is a simple yet ingenious machine that turns human energy into forward",
+  "gb_per_s": 78.8,
+  "footprint_after_reply": "980"
+ },
+ {
+  "tag": "hy-mt3",
+  "model": "tmp/models/Hy-MT3-1.8B-Q4_K_M.gguf",
+  "args": [
+   "--no-draft"
+  ],
+  "ready_s": 1.05,
+  "sidecar_lines": [
+   "lunatic-local: laid out 1.25 GiB of weights in memory in 0.5s, no .qsc written (tmp/models/Hy-MT3-1.8B-Q4_K_M.gguf)"
+  ],
+  "backend": " (burst-lookup); /v1/completions, /v1/ch",
+  "footprint_after_load": "1375",
+  "footprint_peak": "1375",
+  "tokens": 42,
+  "first_ms": 0,
+  "total_ms": 855,
+  "finish": "stop",
+  "decode_tok_s": 49.12,
+  "ms_per_token": 20.36,
+  "text_head": "The bicycle is a vehicle with two wheels, powered by muscle. It is a popular mea",
+  "gb_per_s": 65.9,
+  "footprint_after_reply": "1559"
+ },
+ {
+  "tag": "nemotron-nano-4b",
+  "model": "tmp/models/nemotron-nano/NVIDIA-Nemotron-3-Nano-4B-Q4_K_M.gguf",
+  "args": [
+   "--no-draft"
+  ],
+  "ready_s": 1.46,
+  "sidecar_lines": [
+   "lunatic-local: laid out 2.70 GiB of weights in memory in 1.0s, no .qsc written (tmp/models/nemotron-nano/NVIDIA-Nemotron-3-Nano-4B-Q4_K_M.gg"
+  ],
+  "backend": " (nemotron_h/plain); /v1/completions, /v",
+  "footprint_after_load": "3912",
+  "footprint_peak": "3912",
+  "error": "ValueError: invalid literal for int() with base 10: '-'"
+ },
+ {
+  "tag": "dory2-bf16",
+  "model": "tmp/models/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16.gguf",
+  "args": [
+   "--quant",
+   "bf16"
+  ],
+  "ready_s": 8.74,
+  "sidecar_lines": [
+   "lunatic-local: laid out 7.67 GiB of weights in memory in 3.6s, no .qsc written (tmp/models/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16.gguf)"
+  ],
+  "backend": " (dory2/per_loop, loop-spec q4_1, 2 loop",
+  "footprint_after_load": "12",
+  "footprint_peak": "12",
+  "tokens": 161,
+  "first_ms": 167,
+  "total_ms": 20499,
+  "finish": "stop",
+  "decode_tok_s": 7.92,
+  "ms_per_token": 126.29,
+  "text_head": "A bicycle works by using the rider's legs to pedal a chain that turns the pedals",
+  "footprint_after_reply": "13"
+ },
+ {
+  "tag": "dory2-q8_0",
+  "model": "tmp/models/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16.gguf",
+  "args": [
+   "--quant",
+   "q8_0"
+  ],
+  "ready_s": 5.03,
+  "sidecar_lines": [
+   "lunatic-local: laid out 7.67 GiB of weights in memory in 2.4s, no .qsc written (tmp/models/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16.gguf)"
+  ],
+  "backend": " (dory2/per_loop, q8_0, 2 loops, max 4);",
+  "footprint_after_load": "12",
+  "footprint_peak": "12",
+  "tokens": 163,
+  "first_ms": 112,
+  "total_ms": 10392,
+  "finish": "stop",
+  "decode_tok_s": 15.86,
+  "ms_per_token": 63.07,
+  "text_head": "A bicycle works by using the rider's legs to pedal a chain that turns the pedals",
+  "footprint_after_reply": "12"
+ },
+ {
+  "tag": "dory2-q4_1",
+  "model": "tmp/models/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16.gguf",
+  "args": [
+   "--quant",
+   "q4_1"
+  ],
+  "ready_s": 5.04,
+  "sidecar_lines": [
+   "lunatic-local: laid out 7.67 GiB of weights in memory in 2.4s, no .qsc written (tmp/models/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16.gguf)"
+  ],
+  "backend": " (dory2/per_loop, q4_1, 2 loops, max 4);",
+  "footprint_after_load": "10",
+  "footprint_peak": "11",
+  "tokens": 113,
+  "first_ms": 109,
+  "total_ms": 5076,
+  "finish": "stop",
+  "decode_tok_s": 22.75,
+  "ms_per_token": 43.96,
+  "text_head": "A bicycle works by using the rider's legs to push pedals, which turn a chain con",
+  "footprint_after_reply": "10"
+ }
+]

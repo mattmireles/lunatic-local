@@ -1,0 +1,7 @@
+prompt 0: every row rescored: 191 of 191 decision rows rescored, 0 of them with a different best token than the batched row; largest batched-vs-single-token logit difference at the single-token best tokens 0.1384; identical to plain for the first 69 tokens of 192
+  at the first differing token plain decode picks 264 over 279 by a margin of 0.0389 on its own state; the fully rescored drafter picked 264
+prompt 1: every row rescored: 191 of 191 decision rows rescored, 0 of them with a different best token than the batched row; largest batched-vs-single-token logit difference at the single-token best tokens 0.3087; identical to plain for the first 192 tokens of 192
+prompt 2: every row rescored: 191 of 191 decision rows rescored, 0 of them with a different best token than the batched row; largest batched-vs-single-token logit difference at the single-token best tokens 0.7257; identical to plain for the first 82 tokens of 192
+  at the first differing token plain decode picks 14910 over 4370 by a margin of 0.1004 on its own state; the fully rescored drafter picked 14910
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 83.26s
+CENSUS_DONE

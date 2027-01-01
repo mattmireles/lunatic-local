@@ -127,7 +127,7 @@ Server rows, stock `serve --ctx 8192`, default path with burst-lookup drafting:
 | Trunk from its `.qsc` file, drafter laid out in memory (its file did not exist yet) | 2.83 s | 1,834 MB | 1,942 MB |
 | `--sidecar memory` (both laid out in memory) | 2.4 to 2.8 s | 4,440 MB | 4,548 MB |
 
-The default mode reuses a valid `.qsc` and prints no `laid out` line; otherwise it lays the weights out in memory and writes nothing, so a model that fits never gets its file unless `sidecar build` or `--sidecar file` writes it. With the file the weights are file-backed pages that the system can reclaim; in memory they are 3.2 GB more anonymous memory on a Mac that already has 14 to 17 GB in use. The earlier rows that printed `laid out ... in memory` with the file present (5.96 s and 2.05 s to ready, 3.4 GB) were taken by a shell that had exported `LUNATIC_SIDECAR=memory`; today's runs start the server with that variable removed.
+The default mode reuses a valid `.qsc` and prints no `laid out` line; otherwise it lays the weights out in memory and writes nothing, so a model that fits never gets its file unless `sidecar build` or `--sidecar file` writes it. These are `phys_footprint` numbers only: a file-backed mapping that the process still holds resident is not counted in it (the Decision-8B rows below show a Metal mapping of 5.4 GB counted as resident and dirty shared memory), so the 1,190 MB row does not by itself prove that less RAM is held. The resident size of the mapping by region was not read for these rows; treat the file-backed figure as the process's account, not as freed memory. The earlier rows that printed `laid out ... in memory` with the file present (5.96 s and 2.05 s to ready, 3.4 GB) were taken by a shell that had exported `LUNATIC_SIDECAR=memory`; today's runs start the server with that variable removed.
 
 
 ---
@@ -176,6 +176,49 @@ Microbenchmarks behind the reading ([receipts](receipts/plan-001/m2-air/README.m
 - A synthetic kernel with the matvec's access pattern (16 rows per threadgroup, two rows per lane, one 8-byte code load and one 16-byte parameter load per row per iteration) and its block math reads 81 to 103 GB/s at 576 to 8,192 threadgroups, with or without a 9.7 KiB threadgroup buffer. The access pattern, the math between loads and the threadgroup memory size do not hold the real kernel back.
 - A dependent-load probe with a 16 KiB threadgroup buffer ran only 10 threadgroups of 256 threads at once on the 10 cores. The static buffer size was the same in every variant of that probe, so it measures one point, not the per-core threadgroup memory of an `Apple8` core.
 
+
+
+---
+
+## Nemotron-3.5-Decision-8B Q4_K_M on the M2 Air: slow long-state prefill, a workspace that grows, no reuse — Active
+
+**First spotted:** 2026-12-31
+**Status:** Active. Measured on stock `717a247c`; no change made. The owner's priority for this model family.
+
+### Summary
+
+The decision model loads in about 2 s and holds 5.9 GB, 5.4 GB of it Metal memory for the weights. A `/v1/decisions` call costs about 13.6 ms per packed token (75 tok/s), the state is packed once per question, an identical request repeated re-prefills everything (`cached_tokens` 0), and the workspace grows to the next power of two of the longest request and stays. A 32K state is about 7 minutes of prefill for one question.
+
+### Method
+
+`ggml-org/NVIDIA-Nemotron-3.5-Decision-8B-GGUF` Q4_K_M (5.37 GiB), `serve --ctx 8192`, clean environment, `vmmap --summary --resident` and `footprint` for memory ([dec8b-rows-noq.jsonl](receipts/plan-001/m2-air/dec8b-rows-noq.jsonl), [vmmap](receipts/plan-001/m2-air/dec8b-stock-8192.vmmap.txt)).
+
+| Measure | Value |
+| --- | --- |
+| Time to ready | 1.85 to 2.9 s |
+| `phys_footprint` after load, peak | 5,850 MB, 5.7 GB |
+| By region after load: Metal shared memory | 5.4 GB resident, 5.4 GB dirty |
+| By region after load: mapped file (the GGUF) | 5.4 GB virtual, 302 MB resident |
+| By region after load: Malloc | 366 MB (Malloc Large 335 MB at load, 182 MB later) |
+| Resident total after load | 6.2 GB |
+| `phys_footprint` after one 4,157-token request, peak | 9.2 GB, 11.1 GB |
+| Prefill, default layout | 296 tokens 2.7 s; 974 tokens 11.4 s; 2,197 tokens 29.9 s; 4,157 tokens 91 s |
+| Packed tokens, default layout | Q=1 304; Q=2 591 (the state once per question) |
+| Packed tokens, `LUNATIC_NEMOTRON_DECISION_LAYOUT=state_sees_no_questions` | Q=1 304; Q=2 360; Q=8 791 |
+| Q=8 in that layout | 791 tokens 6.58 s; 1,367 tokens 13.8 s |
+| That layout's prefill | 184 tokens 1.64 s; 880 tokens 7.61 s: 8.3 ms per token |
+| Prefix reuse | none: an identical request repeated takes the same time and reports `cached_tokens` 0 |
+| `info` | 5.21 GiB at every context; it does not model the decision workspace |
+
+Outputs differ between the two layouts on the same state: on the 304-token state `p(ok)` is 0.0038 in the default layout and 0.0257 in the other; on the two-question set the answers are 0.954 and 0.857 against 0.893 and 0.871. The shared layout is faster and is not the default.
+
+### Long context (arithmetic, not measured)
+
+From 13.6 ms per packed token: a 32K state is about 7.4 minutes of prefill for Q=1 in the default layout and about 59 minutes for Q=8; in the shared layout about 4.5 minutes for Q=8 at 8.3 ms per token. The workspace holds 14 F32 and U32 buffers per token, about 225 KB by the code's sizes; the measured growth after the 4K request was larger than that count predicts. At 32K that is 7 to 14 GB above the 5.4 GB of weights, at 64K twice that, and at 100K the rounding to 131,072 puts it beyond this Mac. None of these sizes was run.
+
+### Fix
+
+Nothing promoted. The owner's decision track (see the plan room, #321 and #373) holds the work: a workspace sized to the request and freed afterwards, a fit guard before allocation, `info` that reports the workspace, the shared layout behind an accuracy gate, and reuse of a repeated state.
 
 ---
 

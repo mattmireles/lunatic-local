@@ -1,0 +1,88 @@
+[
+ {
+  "tag": "glimmer-30b-iq2xs-plain",
+  "model": "tmp/models/glimmer/Muse-Glimmer-1.5-30B-UD-IQ2_XS.gguf",
+  "args": [
+   "--no-draft"
+  ],
+  "ready_s": 6.87,
+  "sidecar_lines": [],
+  "backend": " (glimmer/plain); /v1/completions, /v1/c",
+  "footprint_after_load": "151",
+  "footprint_peak": "152",
+  "tokens": 155,
+  "first_ms": 0,
+  "total_ms": 41357,
+  "finish": "stop",
+  "decode_tok_s": 3.75,
+  "ms_per_token": 266.82,
+  "text_head": "A bicycle works by turning the effort of a person's legs into forward motion thr",
+  "gb_per_s": 43.1,
+  "footprint_after_reply": "429"
+ },
+ {
+  "tag": "glimmer-30b-iq2xs-dflash",
+  "model": "tmp/models/glimmer/Muse-Glimmer-1.5-30B-UD-IQ2_XS.gguf",
+  "args": [],
+  "ready_s": 2.69,
+  "sidecar_lines": [],
+  "backend": " (glimmer/dflash2); /v1/completions, /v1",
+  "footprint_after_load": "433",
+  "footprint_peak": "572",
+  "tokens": 155,
+  "first_ms": 2,
+  "total_ms": 47888,
+  "finish": "stop",
+  "decode_tok_s": 3.24,
+  "ms_per_token": 308.94,
+  "text_head": "A bicycle works by turning the effort of a person's legs into forward motion thr",
+  "gb_per_s": 37.3,
+  "footprint_after_reply": "853"
+ },
+ {
+  "tag": "qwen36-35b-a3b-iq2m",
+  "model": "tmp/models/qwen36moe/Qwen3.6-35B-A3B-UD-IQ2_M.gguf",
+  "args": [
+   "--no-draft"
+  ],
+  "ready_s": 23.05,
+  "sidecar_lines": [
+   "lunatic-local: laid out 10.72 GiB of weights in memory in 4.4s, no .qsc written (tmp/models/qwen36moe/Qwen3.6-35B-A3B-UD-IQ2_M.gguf)"
+  ],
+  "backend": "; /v1/completions, /v1/chat/completions,",
+  "footprint_after_load": "11",
+  "footprint_peak": "12",
+  "tokens": 251,
+  "first_ms": 5,
+  "total_ms": 8873,
+  "finish": "stop",
+  "decode_tok_s": 28.3,
+  "ms_per_token": 35.33,
+  "text_head": "A bicycle operates through a simple yet elegant system of mechanical leverage an",
+  "gb_per_s": 325.8,
+  "footprint_after_reply": "12"
+ },
+ {
+  "tag": "inkling2-mini-iq3xxs",
+  "model": "tmp/models/inkling/Inkling-2-Mini-UD-IQ3_XXS.gguf",
+  "args": [
+   "--no-draft"
+  ],
+  "ready_s": 8.72,
+  "sidecar_lines": [
+   "lunatic-local: laid out 10.85 GiB of weights in memory in 4.5s, no .qsc written (tmp/models/inkling/Inkling-2-Mini-UD-IQ3_XXS.gguf)"
+  ],
+  "backend": " (plain); /v1/completions, /v1/chat/comp",
+  "footprint_after_load": "11",
+  "footprint_peak": "11",
+  "tokens": 204,
+  "first_ms": 641,
+  "total_ms": 16296,
+  "finish": "stop",
+  "decode_tok_s": 13.03,
+  "ms_per_token": 76.74,
+  "text_head": "A bicycle works by turning human effort into forward motion through a simple cha",
+  "gb_per_s": 148.5,
+  "footprint_after_reply": "12"
+ }
+]
