@@ -1,0 +1,8 @@
+test decision_f16_small_workspace_real ... nd-f16 workspace cap=256 bytes=59508888 estimate=59508888 scratch=0
+nd-f16 workspace cap=512 bytes=118230168 estimate=118230168 scratch=0
+nd-f16 graph tokens=512 fills=0
+cap 512: actual grow and estimate=118230168; 1024 compares hidden and labels to original forced-off
+nd-f16 workspace cap=1024 bytes=353113240 estimate=353113240 scratch=117440512
+nd-f16 graph tokens=1024 fills=204
+cap 1024: actual grow and estimate=353113240; 1024 compares hidden and labels to original forced-off
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.37s

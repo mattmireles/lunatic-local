@@ -191,6 +191,8 @@ The recorder uses actual packed rows, not capacity: 1,023 and 1,024 both had cap
 
 Apply the [allocation and logging patch](receipts/plan-001/m1/decision-f16-small-workspace.patch) to clean `cc340d2a`, copy the [small-workspace probe](receipts/plan-001/m1/decision_f16_small_workspace_probe.rs) to `crates/model/tests/`, and set `ND_F16_REFERENCE_BITS` to the prior forced-off `ND_F16_OUTPUT`. With `LUNATIC_DEC_F16=1` and the same model and trace settings, run `cargo test --locked --release --features metal -p model --test decision_f16_small_workspace_probe -- --nocapture --test-threads=1`. [Raw rows](receipts/plan-001/m1/decision-f16-small-workspace.txt).
 
+Public PR head `2186aedf` passed the same real 512→1,024 test with just the [logging-only trace](receipts/plan-001/m1/decision-f16-boundary-trace.patch). Allocation sizes and copy counts were identical to the preview; all 4,096 hidden and four label-logit values at 1,024 matched the original forced-off reference bit-for-bit. [Exact-head rows](receipts/plan-001/m1/decision-f16-2186aedf.txt). No change to the M1 default.
+
 **Final-layer query pruning, direct proof.** The layers before the last attention need the full bidirectional state. After the last attention, projection, residuals, RMSNorm and MLP are row-local; only readout rows feed the output head. Keep full K/V and both key spans, but dispatch only the original query tiles containing readouts. Keep their original starts and partial ends. On base M1 Metal 4, stock `41130dbe`, every retained packed word matched and pruned rows kept their sentinels. An additional case covered nonaligned ranges, out-of-order positions, and multiple or duplicate readouts in a tile.
 
 | Layout | Packed tokens | Query tiles | Full → pruned attention |
