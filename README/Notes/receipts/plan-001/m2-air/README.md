@@ -36,6 +36,9 @@ Models: `Qwen3.5-0.8B-Q4_K_M.gguf` (SHA-256 `bd258782e35f7f45…`), `Qwen3.5-4B-
 | `seq17.txt`, `run_seq17.sh`, `cold_prompt.py` | The remaining gates in one run: the PR 462 parity control (plain twice, staged once; `parity17.txt`), the PR 465 fit check (stock against `pull/465/head` 2186aedf: footprint by region, latencies, answer digests), and a cross-build pair of a cold 37K-token first token (stock 717a247c against 8a7f231d; two builds that differ by more than PR 464, so inconclusive for that change) |
 | `seq18.txt`, `seq19.txt`, `run_seq18.sh`, `run_seq19.sh`, `attn_single.py` | Fresh-server single-request replies for prompts 2, 3 and 4 seeded-thinking: plain and staged builds, twelve servers each |
 | `seq20.txt`, `seq21.txt`, `run_seq20.sh`, `run_seq21.sh` | Seeded determinism with the plain attention: fresh single requests with the prompt-lookup drafter on and off, prompts 2 and 4 seeded with thinking (six servers each) and prompts 4 and 5 seeded without thinking at 512 tokens (four servers each) |
+| `seq22.txt`, `traces/`, `attn_trace.py`, `trace_diff.py`, `run_seq22.sh` | Eight fresh servers answering prompt 4 seeded with thinking, every streamed delta saved; the first differing delta between replies |
+| `seq23.txt`, `run_seq23.sh` | Two plain graphs of one build stepped 600 times each with the logits compared after every step: identical |
+| `seq24.txt`, `run_seq24.sh` | The same request with a presence penalty, which keeps the loop on the plain single-token way: identical on eight fresh servers |
 | `seq10.txt`, `run_seq10.sh` | The staged build through the server: replies of 128 tokens at positions with short replies on either side, once staged and once with `LUNATIC_ATTN_STAGE=0` |
 
 Sources of the microbenchmarks, which compile with `xcrun clang++ -O2 -std=c++17 -framework Metal -framework Foundation <file>.mm`:

@@ -1,0 +1,9 @@
+02:51:20 == plain vs plain, prefill 300, 600 steps
+position 300: step plain 47.592 ms (GPU 46.499), staged 47.843 ms (GPU 47.147); matvecs only plain 43.096 ms, staged 43.849 ms; not a weight read: plain 4.496 ms, staged 3.994 ms; ratio 0.99x
+position 300: 600 greedy steps from token 7, logits identical after every step; tokens [16, 8, 220, 16, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 84.98s
+02:53:30 == plain vs plain, prefill 2000, 600 steps
+position 2000: step plain 66.058 ms (GPU 63.418), staged 66.693 ms (GPU 64.401); matvecs only plain 55.604 ms, staged 57.516 ms; not a weight read: plain 10.454 ms, staged 9.177 ms; ratio 0.99x
+position 2000: 600 greedy steps from token 7, logits identical after every step; tokens [220, 16, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 140.08s
+SEQ23_DONE

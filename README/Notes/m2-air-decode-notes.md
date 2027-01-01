@@ -329,7 +329,7 @@ Batch 8 against 4 in the same test: 65.5 ms at 16K against 60.6 ms for 4, so 4 s
 ## Issue: Seeded replies are not reproducible from run to run — Active
 
 **First spotted:** 2027-01-01
-**Status:** Active. Found while gating [PR 462](https://github.com/lunaroute/lunatic-local/pull/462); present with that change off. No fix; the first differing token is not located.
+**Status:** Active. Found while gating [PR 462](https://github.com/lunaroute/lunatic-local/pull/462); present with that change off. Cause narrowed to the speculative path being chosen by measured step time. No fix.
 
 ### Summary
 
@@ -362,7 +362,21 @@ Twelve servers per build, six with the plain attention and six with the staged a
 | Prompt 2 seeded with thinking, drafter on and off | 12 | one reply (`cfd5abb6`) every time |
 | Seeded without thinking, 512 tokens, prompts 4 and 5, drafter on and off ([seq21.txt](receipts/plan-001/m2-air/seq21.txt)) | 16 | one reply per prompt every time (`3d5818bf`, `204574be`) |
 
-So the variation does not need the drafter, does not appear in a 512-token seeded reply without thinking, and is not tied to the plain or the staged attention. It appears in replies that think: seeded, and (in the first set, `seq13.txt`) one greedy thinking reply. Where the replies differ is not known yet: the first differing token, and whether the logits or the stop decision differ there, have not been located.
+So the variation does not disappear with the prompt-lookup drafter turned off by its variable, does not appear in a 512-token seeded reply without thinking, and is not tied to the plain or the staged attention. It appears in replies that think: seeded, and (in the first set, `seq13.txt`) one greedy thinking reply.
+
+### Where the replies part, and what moves
+
+Eight fresh servers, plain attention, prompt 4 seeded with thinking, every streamed delta saved ([traces/](receipts/plan-001/m2-air/traces/), [seq22.txt](receipts/plan-001/m2-air/seq22.txt)): six replies are identical and two differ. Every pair that differs parts at the same place, the 336th generated token, after the reasoning text `... 3 = 3$, add carry 2 = 5`: one reply continues with `.`, the other with a new line. The decode graph itself is steady: two graphs of the same build prefilled with the same tokens and stepped 600 times hold identical logits after every step, at a 300-token and at a 2,000-token prefill ([seq23.txt](receipts/plan-001/m2-air/seq23.txt)).
+
+The generation loop has two ways to produce a token (`Qwen35MetalEngine::generate_stream`, path B, for a server without the neural drafter): a speculative step, when the prompt-lookup drafter proposes tokens and `SpecGovernor::allow_spec` admits them, which verifies the proposed tokens and samples from the half-precision logits rows of the verification; or a plain single-token step, which samples from the single-token logits. The governor pauses and resumes speculation from measured step times (`record_spec_step(step_ms)`, a 16-step decaying window of milliseconds per token), so which way a given token takes depends on how fast the machine ran the steps before it. The two ways round the logits differently and take different numbers of draws from the seeded generator, so at a token where two candidates are nearly tied the choice can differ between runs.
+
+Test: with a presence penalty of `0.000001` in the request the loop never takes the speculative way (`has_pp` keeps the drafter out), and the same request gives the same reply on all of eight fresh servers ([seq24.txt](receipts/plan-001/m2-air/seq24.txt), hash `e0b00038` eight times). The penalty changes the logits slightly, so that reply is not the unpenalized text; the point is that without the speculative way the seeded reply is reproducible.
+
+Also found: `LUNATIC_NO_BURST` is read by the Dory engine only, not by this generation loop, so setting it does not switch the prompt-lookup drafter off here; the rows above that were meant to have it off still took the speculative way.
+
+### Fix
+
+Not made. A seeded request needs either one way of producing tokens, or two ways that give the same result: the choice could be made without measured time, or both ways could sample from the same full-precision logits with the same number of draws.
 
 ---
 
