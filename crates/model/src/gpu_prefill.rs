@@ -1104,7 +1104,9 @@ impl GpuPrefill {
             }
             if let Ok(ablate) = std::env::var("LUNATIC_PF_ABLATE") {
                 // Fork-only measurement: drop dispatches of one class from this chunk and time the rest.
-                // Classes: gemm, other, gdn, or `op:N` (dispatches whose first push word is N).
+                // Classes: gemm, other, gdn, `op:N` (dispatches whose first push word is N), or
+                // `dup:op:N`, which keeps everything and dispatches class N twice, so the time one
+                // pass of that class costs in the engine is the difference from a plain run.
                 let drop_item = |push: &[u8], is_dec: bool| {
                     if ablate.starts_with("op:") {
                         !is_dec && first_u32(push).to_string() == ablate[3..]
@@ -1116,12 +1118,18 @@ impl GpuPrefill {
                         ablate == "other"
                     }
                 };
+                let dup = ablate.strip_prefix("dup:op:").map(|n| n.to_string());
+                let dup_item = |push: &[u8], is_dec: bool| {
+                    !is_dec && dup.as_ref().is_some_and(|n| first_u32(push).to_string() == *n)
+                };
                 let kept: Vec<Item> = cmds
                     .iter()
-                    .filter(|&&(is_dec, _, push_i, _, _, _)| !drop_item(&pushes[push_i], is_dec))
-                    .map(|&(is_dec, pi, push_i, gx, gy, bar)| {
+                    .filter(|&&(is_dec, _, push_i, _, _, _)| dup.is_some() || !drop_item(&pushes[push_i], is_dec))
+                    .flat_map(|&(is_dec, pi, push_i, gx, gy, bar)| {
                         let pipe = if is_dec { &dec.pipes[pi] } else { &self.pipes[pi] };
-                        Item::Dispatch2(pipe, &pushes[push_i], gx, gy, bar)
+                        let twice = dup_item(&pushes[push_i], is_dec);
+                        let make = || Item::Dispatch2(pipe, &pushes[push_i], gx, gy, bar);
+                        std::iter::once(make()).chain(twice.then(make))
                     })
                     .collect();
                 total_gpu += gpu.run_items(&kept, 1)?;
