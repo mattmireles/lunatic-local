@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Does a GPU keep-warm remove the first-request-after-idle penalty?
+
+Starts the stock server on one model, then alternates arms over idle gaps and
+times the first streamed token of an extension request (prefix cached, suffix new).
+
+  python3 scripts/idlewake/idlewake.py --bin target/release/lunatic-local \
+      --model Qwen3.5-0.8B-Q4_K_M.gguf --out tmp/idlewake-m5.json [--pairs 10] [--energy]
+
+Arms: none | gpu (keepwarm runs through the idle and the request) | cpu (busy loop, no GPU)
+      | gpu_stop_<ms> (keepwarm stops <ms> before the request).
+Hold the GPU lock (/tmp/qween-gpu.lock) before running; nothing else may use the GPU.
+--energy adds a 60 s idle per arm under `sudo -n powermetrics` (mean CPU/GPU/combined mW).
+"""
+import argparse, http.client, json, os, random, re, statistics, subprocess, sys, threading, time
+
+ap = argparse.ArgumentParser()
+ap.add_argument('--bin', required=True)
+ap.add_argument('--model', required=True)
+ap.add_argument('--out', required=True)
+ap.add_argument('--pairs', type=int, default=10)
+ap.add_argument('--idles', default='3,30')
+ap.add_argument('--arms', default='none,gpu,cpu,gpu_stop_20,gpu_stop_100,gpu_stop_500')
+ap.add_argument('--keepwarm', default=os.path.join(os.path.dirname(__file__), 'keepwarm'))
+ap.add_argument('--interval-ms', type=int, default=20)
+ap.add_argument('--port', type=int, default=18931)
+ap.add_argument('--energy', action='store_true')
+a = ap.parse_args()
+
+PREFIX = ' '.join(f'word{i}' for i in range(48)) + ' Summarize the note above in one short sentence.'
+WORDS = 'river stone cloud engine paper window copper tiger violet marble anchor pepper lantern harbor meadow circuit'.split()
+
+def post(body):
+    c = http.client.HTTPConnection('127.0.0.1', a.port, timeout=300)
+    t0 = time.perf_counter()
+    c.request('POST', '/v1/chat/completions', json.dumps(body), {'Content-Type': 'application/json'})
+    r = c.getresponse()
+    first = None; usage = None
+    for line in r:
+        if not line.startswith(b'data:'): continue
+        d = line[5:].strip()
+        if d == b'[DONE]': break
+        ev = json.loads(d)
+        if ev.get('usage'): usage = ev['usage']
+        ch = ev.get('choices') or []
+        if first is None and ch and (ch[0].get('delta') or {}).get('content'):
+            first = time.perf_counter() - t0
+    end = time.perf_counter() - t0
+    c.close()
+    return first, end, usage
+
+def req(suffix):
+    return dict(model='m', stream=True, max_tokens=1, temperature=0, stream_options={'include_usage': True},
+                messages=[{'role': 'user', 'content': PREFIX + suffix}])
+
+srv = subprocess.Popen([a.bin, 'serve', a.model, '--ctx', '16384', '--no-draft', '--no-mmproj', '--port', str(a.port)],
+                       stdout=open(a.out + '.server.log', 'w'), stderr=subprocess.STDOUT)
+for _ in range(600):
+    try:
+        c = http.client.HTTPConnection('127.0.0.1', a.port, timeout=2); c.request('GET', '/v1/models'); c.getresponse().read(); break
+    except Exception:
+        if srv.poll() is not None: sys.exit('server died')
+        time.sleep(.5)
+
+kw = subprocess.Popen([a.keepwarm, str(a.interval_ms)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+assert kw.stdout.readline().strip() == 'ready'
+def kwcmd(c):
+    kw.stdin.write(c + '\n'); kw.stdin.flush(); kw.stdout.readline()
+
+spin_proc = None
+def cpu(on):
+    """One busy core in a separate process (a thread here would contend for the client's GIL)."""
+    global spin_proc
+    if on and spin_proc is None:
+        spin_proc = subprocess.Popen([sys.executable, '-c', 'while True: pass'])
+    elif not on and spin_proc is not None:
+        spin_proc.kill(); spin_proc.wait(); spin_proc = None
+
+def wait_idle(arm, idle):
+    """Start the arm's background load, wait `idle` s, leave the arm in the state the request sees."""
+    if arm == 'gpu': kwcmd('on')
+    elif arm == 'cpu': cpu(True)
+    elif arm.startswith('gpu_stop_'):
+        kwcmd('on'); time.sleep(max(0, idle - int(arm.split('_')[-1]) / 1000)); kwcmd('off')
+        time.sleep(int(arm.split('_')[-1]) / 1000); return
+    time.sleep(idle)
+
+def stop_all():
+    kwcmd('off'); cpu(False)
+
+# prime: cache the prefix, then a couple of warm extensions so first-run costs are out
+for i in range(3): post(req(' prime ' + WORDS[i]))
+
+rows = []
+arms = a.arms.split(',')
+try:
+    for idle in [int(x) for x in a.idles.split(',')]:
+        for pair in range(a.pairs):
+            order = arms[:]; random.Random(pair * 7 + idle).shuffle(order)
+            for arm in order:
+                stop_all()
+                post(req(' warm ' + random.choice(WORDS)))       # put the GPU in a known state, then idle
+                wait_idle(arm, idle)
+                suffix = ' ask ' + ' '.join(random.choice(WORDS) for _ in range(12))
+                first, end, usage = post(req(suffix))
+                stop_all()
+                cached = ((usage or {}).get('prompt_tokens_details') or {}).get('cached_tokens')
+                rows.append(dict(idle=idle, pair=pair, arm=arm, first_ms=None if first is None else round(first * 1e3, 2),
+                                 end_ms=round(end * 1e3, 2), cached=cached, prompt=(usage or {}).get('prompt_tokens')))
+                print(rows[-1], flush=True)
+    energy = []
+    if a.energy:
+        for arm in arms:
+            stop_all(); post(req(' warm')); 
+            if arm == 'gpu': kwcmd('on')
+            elif arm == 'cpu': cpu(True)
+            elif arm.startswith('gpu_stop_'): continue
+            out = subprocess.run(['sudo', '-n', 'powermetrics', '--samplers', 'cpu_power,gpu_power', '-i', '1000', '-n', '60'],
+                                 capture_output=True, text=True).stdout
+            stop_all()
+            def m(k): 
+                v = [float(x) for x in re.findall(k + r' Power: ([0-9.]+) mW', out)]
+                return round(statistics.mean(v), 1) if v else None
+            energy.append(dict(arm=arm, cpu_mw=m('CPU'), gpu_mw=m('GPU'), combined_mw=m('Combined Power \\(CPU \\+ GPU \\+ ANE\\)')))
+            print(energy[-1], flush=True)
+finally:
+    stop_all(); kwcmd('quit'); srv.terminate()
+
+summary = {}
+for r in rows:
+    summary.setdefault(f"{r['idle']}s/{r['arm']}", []).append(r['first_ms'])
+summary = {k: dict(n=len(v), median=round(statistics.median(x for x in v if x is not None), 2),
+                   min=min(x for x in v if x is not None), max=max(x for x in v if x is not None)) for k, v in summary.items()}
+json.dump(dict(rows=rows, summary=summary, energy=energy, args=vars(a)), open(a.out, 'w'), indent=1)
+print(json.dumps(summary, indent=1))

@@ -27,3 +27,4 @@ deps-spirv/
 /tmp/
 /generated/
 node_modules/
+scripts/idlewake/keepwarm
