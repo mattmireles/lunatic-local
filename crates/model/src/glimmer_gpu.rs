@@ -1063,10 +1063,8 @@ const PF_MAX_SEGS: usize = 256;
             hist: Vec::new(),
             df_prefix_len: 0,
             last_report: prefix_cache::PrefixReport::default(),
-            kv_snapshot: std::env::var("LUNATIC_KV_SNAPSHOT")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .map(|s| (PathBuf::from(s), gl_kv_snapshot_ident(&g.path))),
+            kv_snapshot: prefix_cache::kv_snapshot_env_path()
+                .map(|p| (p, gl_kv_snapshot_ident(&g.path))),
         })
     }
 

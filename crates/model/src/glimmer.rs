@@ -3075,10 +3075,8 @@ impl Glimmer {
             bank_cache: GlimmerHistoryCache::new(0),
             active_bank: None,
             slot_banks: [None; batch::MAX_METAL_SLOTS],
-            kv_snapshot: std::env::var("LUNATIC_KV_SNAPSHOT")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .map(|s| (PathBuf::from(s), gl_metal_kv_ident(&g.path))),
+            kv_snapshot: prefix_cache::kv_snapshot_env_path()
+                .map(|p| (p, gl_metal_kv_ident(&g.path))),
             governor: SpecGovernor::new(),
             verify_budget: crate::qwen4_spec::VerifyBudget::new(),
             lookup_acceptance: crate::qwen4_spec::LookupAcceptance::new(),

@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -47,9 +48,9 @@ def main():
     model, ctx, words = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
     extra = sys.argv[4:]
     nd_rows.validate_extra_serve_args(extra)
-    bin_path = os.environ.get("LUNATIC_BIN") or os.path.expanduser(
-        "<a checkout>/target/release/lunatic-local"
-    )
+    bin_path = os.environ.get("LUNATIC_BIN")
+    if not bin_path:
+        raise SystemExit("Set LUNATIC_BIN to the lunatic-local executable.")
     bin_sha = hashlib.sha256(Path(bin_path).read_bytes()).hexdigest()[:16]
     state, facts = nd_rows.make_state(words)
     env = {
@@ -58,7 +59,7 @@ def main():
         "LUNATIC_NEMOTRON_DECISION_LAYOUT": "state_sees_no_questions",
     }
     env.pop("LUNATIC_METAL4", None)
-    log_path = Path(f"<scratch dir>/runs/nd-cache-{os.environ.get('TAG', 'run')}.log")
+    log_path = Path(tempfile.gettempdir()) / f"nd-cache-{os.environ.get('TAG', 'run')}.log"
     argv = [bin_path, "serve", model, "--ctx", str(ctx), "--host", "127.0.0.1", "--port", "0", *extra]
     out = {"bin": bin_path, "bin_sha": bin_sha, "state_cache": env.get("LUNATIC_NEMOTRON_DECISION_STATE_CACHE", "unset")}
     with log_path.open("w") as log:

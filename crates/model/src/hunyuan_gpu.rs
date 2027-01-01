@@ -1295,10 +1295,8 @@ impl HunyuanGpu {
             live_tokens: Vec::new(),
             live_exact_logits: None,
             live_exact_greedy: None,
-            kv_snapshot: std::env::var("LUNATIC_KV_SNAPSHOT")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .map(|s| (PathBuf::from(s), hy_kv_snapshot_ident(&g.path))),
+            kv_snapshot: prefix_cache::kv_snapshot_env_path()
+                .map(|p| (p, hy_kv_snapshot_ident(&g.path))),
         })
     }
 

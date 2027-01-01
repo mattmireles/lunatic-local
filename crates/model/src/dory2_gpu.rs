@@ -1745,10 +1745,8 @@ impl Dory2Gpu {
             visit_gdp_snap: Vec::new(),
             loop_draft: None,
             spec_gov: SpecGovernor::new(),
-            kv_snapshot: std::env::var("LUNATIC_KV_SNAPSHOT")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .map(|s| (PathBuf::from(s), d2_kv_snapshot_ident(&g.path))),
+            kv_snapshot: prefix_cache::kv_snapshot_env_path()
+                .map(|p| (p, d2_kv_snapshot_ident(&g.path))),
         };
         (e.schedule, e.visit_gdp) = e.bind_schedule(gpu, e.loops)?;
         e.decode_cmd = Some(e.record_decode(gpu, true)?);

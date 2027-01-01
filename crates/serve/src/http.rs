@@ -6129,6 +6129,36 @@ async fn decisions_systemone(
 pub(crate) mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn sse_channel_backpressure_and_body_drop() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (sender, mut response) = sse_channel(cancel.clone());
+        for i in 0..128 {
+            sender.tx.try_send(format!("data: {i}\n\n")).unwrap();
+        }
+        assert!(matches!(
+            sender.tx.try_send("data: 128\n\n".into()),
+            Err(mpsc::error::TrySendError::Full(_))
+        ));
+        let frame = response.body_mut().frame().await.unwrap().unwrap();
+        assert_eq!(frame.into_data().unwrap(), "data: 0\n\n");
+        sender.tx.try_send("data: 128\n\n".into()).unwrap();
+        assert!(!cancel.load(Ordering::Acquire));
+        drop(response);
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(sender.tx.is_closed());
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (sender, mut response) = sse_channel(cancel.clone());
+        sender.tx.try_send("data: done\n\n".into()).unwrap();
+        drop(sender);
+        let frame = response.body_mut().frame().await.unwrap().unwrap();
+        assert_eq!(frame.into_data().unwrap(), "data: done\n\n");
+        assert!(response.body_mut().frame().await.is_none());
+        drop(response);
+        assert!(!cancel.load(Ordering::Acquire));
+    }
+
     /// An evaluator that returns the wrong number of answers must reach the client as HTTP 500 with no
     /// `answers`, not as a 200 that silently drops questions.
     #[tokio::test]

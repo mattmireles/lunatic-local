@@ -228,7 +228,7 @@ fn build_synthetic_hf_dir(dir: &Path) -> Result<()> {
 mod vk_gpu;
 
 fn has_hardware_gpu() -> bool {
-    let require_gpu = std::env::var("LUNATIC_REQUIRE_GPU").ok().as_deref() == Some("1");
+    let require_gpu = matches!(std::env::var("LUNATIC_REQUIRE_GPU").as_deref(), Ok("1" | "true" | "TRUE"));
     let Some(g) = vk_gpu::try_vk_gpu() else {
         return false;
     };

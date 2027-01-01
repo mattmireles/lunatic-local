@@ -173,7 +173,7 @@ impl Server {
     /// `None` where the GPU has no matrix units.
     fn start(ctx: u32, lanes: usize) -> Option<Self> {
         let lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        let require_gpu = std::env::var("LUNATIC_REQUIRE_GPU").ok().as_deref() == Some("1");
+        let require_gpu = matches!(std::env::var("LUNATIC_REQUIRE_GPU").as_deref(), Ok("1" | "true" | "TRUE"));
         if std::env::var_os("LUNATIC_FORCE_NO_GPU").is_some() {
             assert!(!require_gpu, "LUNATIC_FORCE_NO_GPU conflicts with LUNATIC_REQUIRE_GPU=1");
             return None;

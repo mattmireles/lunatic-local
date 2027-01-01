@@ -1787,10 +1787,8 @@ impl InklingGpu {
             last_prefix_len: Cell::new(0),
             prompt_hints: RefCell::new(prefix_cache::PromptHints::default()),
             last_prefix_report: RefCell::new(prefix_cache::PrefixReport::default()),
-            kv_snapshot: std::env::var("LUNATIC_KV_SNAPSHOT")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .map(|s| (PathBuf::from(s), ink_kv_snapshot_ident(&g.path))),
+            kv_snapshot: prefix_cache::kv_snapshot_env_path()
+                .map(|p| (p, ink_kv_snapshot_ident(&g.path))),
         })
     }
 

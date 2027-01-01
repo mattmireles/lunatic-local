@@ -627,7 +627,7 @@ mod tests {
         assert_eq!(demo.models["qwen4"].args, ["--no-draft"]);
         let kv_dir = Path::new(BASE).join("kv-cache");
         assert_eq!(demo.kv_cache_dir, Some(kv_dir.clone()));
-        assert_eq!(demo.models["qwen4"].kv_snapshot, Some(kv_dir.join("qwen4.kv")));
+        assert_eq!(demo.models["qwen4"].kv_snapshot, Some(crate::kv_snapshot_file(&kv_dir, "qwen4")));
         assert_eq!(demo.models["flint"].kv_snapshot, None);
         assert!(demo.groups["audio"].eager);
         assert!(!demo.groups["coding"].eager);

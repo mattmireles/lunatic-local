@@ -2506,10 +2506,8 @@ impl NemotronHGpu {
             mtp_kv_prefill,
             last_mtp_accepted: 0,
             last_mtp_drafted: 0,
-            kv_snapshot: std::env::var("LUNATIC_KV_SNAPSHOT")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .map(|s| (PathBuf::from(s), nh_kv_snapshot_ident(&trunk_g.path))),
+            kv_snapshot: prefix_cache::kv_snapshot_env_path()
+                .map(|p| (p, nh_kv_snapshot_ident(&trunk_g.path))),
         };
         // A first prefill or step can read recycled Mamba banks before any prefix lookup.
         rt.reset_state(gpu)?;

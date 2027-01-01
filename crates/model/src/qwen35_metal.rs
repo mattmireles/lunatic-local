@@ -584,10 +584,8 @@ impl Qwen35MetalEngine {
             live_tokens: Vec::new(),
             live_logits: None,
             live_prompt: None,
-            kv_snapshot: std::env::var("LUNATIC_KV_SNAPSHOT")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .map(|s| (PathBuf::from(s), q35m_kv_ident(&g.path))),
+            kv_snapshot: prefix_cache::kv_snapshot_env_path()
+                .map(|p| (p, q35m_kv_ident(&g.path))),
             prompt_hints: prefix_cache::PromptHints::default(),
             last_prefix_report: prefix_cache::PrefixReport::default(),
             governor: SpecGovernor::new(),

@@ -1014,10 +1014,8 @@ impl FlintGpu {
             gpu_kv_tokens: Vec::new(),
             prefix_slots,
             prefix_tick: 0,
-            kv_snapshot: std::env::var("LUNATIC_KV_SNAPSHOT")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .map(|s| (PathBuf::from(s), fl_kv_snapshot_ident(&g.path))),
+            kv_snapshot: prefix_cache::kv_snapshot_env_path()
+                .map(|p| (p, fl_kv_snapshot_ident(&g.path))),
             prediction_tokens: None,
             shadow_views: Vec::new(),
             _dense_sc: overlay.map(|(_, sc)| sc),
