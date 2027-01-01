@@ -111,8 +111,13 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | Qwen3.5-4B Q4_K_M | 30,000 tokens | 32,048 | 55.5 s (about 540 tok/s) | 3,403 MB | 3,956 MB |
 | Qwen3.5-4B Q4_K_M | 60,000 tokens | 62,048 | 191.6 s | 5,527 MB | 4,986 MB |
 | Qwen4-35B-A3B UD-IQ4_XS | 30,000 tokens | 32,048 | 10.9 s (about 2,750 tok/s) | 22,680 MB | 16,829 MB |
+| Nemotron-3.5-Decision-8B Q4_K_M, chunked workspace (`perf/decision-chunked-fit` `83a3d493`), Q=1 | 8,035 tokens | 32,768 | 16.03 s | 605 MB | 5,722 MB |
+| Nemotron-3.5-Decision-8B Q4_K_M, chunked workspace, Q=1 | 16,035 tokens | 32,768 | 47.59 s | 894 MB | 5,824 MB |
 | Qwen4-35B-A3B UD-IQ4_XS | 60,000+ tokens | 62,048+ | not attempted: 30K already holds 22.7 GB of 32 GB | — | — |
 
+- `phys_footprint` understates what the decision engine holds: about 9.3 GB stayed wired system-wide
+  during the chunked 8K and 16K runs, and a 16K Q=8 run stalled with 13 GB wired while another session
+  kept 7.9 GB in swap. Q=8 beyond 8K is not measurable on this Mac in that state.
 - Decision-8B with a 32,000-token state (Q=1) did not finish its first call within 12 minutes on this
   32 GB Mac: the process wired about 11.5 GB while 5.9 GB sat in swap, so it thrashes instead of
   running. Q=1 at 32K does not fit with the stock workspace sizing; it needs the chunked workspace.
@@ -129,12 +134,12 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | PR 421 one row per simdgroup | 20.76 to 20.52 ms/token (-1.16%, 5/5 pairs) | — | below the 5% gate; M6 stays off |
 | PR 443 gemv_kq instruction cuts | 20.11 to 20.01 ms/token (-0.5%, 5/5 pairs) | 36.68 to 36.04 ms/token (-1.7%, 4/5 pairs) | small gain; M6's matvec is memory-bound |
 | PR 445 16-bit weight copies | pp512 377 to 488 ms (-20%), pp4096 4,263 to 4,924 ms (-15%) | — | slower on M6; stays off |
-| NAX attention kernel (fork `164601e3`, `LUNATIC_ATTN_NAX=1`) | 30K prompt: 53.3 / 53.5 s first token -> 25.9 / 25.3 s (2.1x), two alternating pairs | — | 60K prompt: 183.5 / 182.5 s -> 68.9 / 81.2 s (2.2-2.7x). Greedy text: 9 of 12 frozen prompts identical, 3 diverge at character 108-263; each arm repeats itself. Opt-in only. |
+| NAX attention kernel (fork `164601e3`, `LUNATIC_ATTN_NAX=1`) | first token: 8K prompt 6.82 -> 4.88 s (1.4x), 16K 19.2 -> 11.7 s (1.64x), 30K 53.3 / 53.5 -> 25.9 / 25.3 s (2.1x, two alternating pairs) | — | 60K prompt: 183.5 / 182.5 s -> 68.9 / 81.2 s (2.2-2.7x). Greedy text: 9 of 12 frozen prompts identical, 3 diverge at character 108-263; each arm repeats itself. Opt-in only. |
 
 The frozen set is `scripts/m6_attn_parity.py` (Qwen3.5-4B Q4_K_M, `--ctx 8192`, greedy, thinking off,
 96 tokens; 3 code, 3 JSON, 3 prose, 2 chat and 1 short prompt, each arm run twice). On four
 8,000-token licence prompts (`--only long`) only 1 of 4 answers is identical; the others diverge at
-characters 36, 95 and 252.
+characters 36, 95 and 252. The 4B's first-token gain starts at 8K on this chip (1.4x), not above it as on the M5 Ultra.
 
 ### Inkling-2-Mini dense multiply (held on the fork, default off)
 

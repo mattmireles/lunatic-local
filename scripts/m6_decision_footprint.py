@@ -109,7 +109,7 @@ def run(model: str, ctx: int, state: dict = STATE) -> dict:
         server_pid = int(subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True).stdout.split()[0])
         vm = vm_totals(server_pid)
         q1 = [call(port, Q1, state) for _ in range(3)] if QS[0] is Q1 else [{"wall_ms": None}]
-        q8 = [call(port, qs, state) for _ in range(3)] if len(QS) == 2 or QS[0] is Q8 else [{"wall_ms": None, "answers": None}]
+        q8 = [call(port, Q8, state) for _ in range(3)] if len(QS) == 2 or QS[0] is Q8 else [{"wall_ms": None, "answers": None}]
         so1 = swapouts()
         kids = subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True).stdout.split()
         for k in kids:  # signal the server only so the `time` wrapper still prints its totals
