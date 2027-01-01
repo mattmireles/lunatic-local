@@ -124,6 +124,7 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to the current head `6360ab15`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 8,035 tokens | 32,768 | 20.3 s stock -> 15.6 s kernel (medians of nine frozen cases; every case 1.27-1.32x faster) | — | ~5.9 GB resident, zero new swap-outs |
 | Nemotron-3.5-Decision-8B Q4_K_M, same binary, **five alternating pairs** (ten fresh servers: stock, kernel, repeated five times), single-question default layout | 8,035 tokens | 32,768 | **19.96 s stock -> 15.40 s kernel** (median of case medians over five pairs; every case 1.29-1.30x) | — | no answer change in any pair; largest stock-vs-kernel probability difference 0.0017; each arm returns the identical probability on all five passes |
 | Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `5bb5d358`, **five alternating pairs** (ten fresh servers: stock, kernel, repeated five times), single-question default layout | 16,000 tokens | 32,768 | **56.51 s stock -> 39.08 s kernel** (median of case medians over five pairs; every case 1.44-1.45x) | — | no answer change in any pair; largest stock-vs-kernel probability difference 0.0007; each arm returns the identical probability on all five passes; zero new swap-outs |
+| Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `5bb5d358`, **five alternating pairs** (ten fresh servers: stock, kernel, repeated five times), single-question default layout | 32,000 tokens | 32,768 | **183.33 s stock -> 119.56 s kernel** (median of case medians over five pairs; every case 1.53x) | — | no answer change in any pair; largest stock-vs-kernel probability difference 0.0008; each arm returns the identical probability on all five passes; zero new swap-outs over the 4.6-hour run |
 | Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to the current head `6360ab15`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 16,035 tokens | 32,768 | 56.9 s stock -> 39.8 s kernel (medians of nine frozen cases; every case faster, 1.42-1.46x) | — | ~5.9 GB resident, zero new swap-outs |
 | Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to the current head `6360ab15`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 32,000 tokens | 32,768 | 184.2 s stock -> 121.6 s kernel (medians of nine frozen cases; every case 1.45-1.52x faster) | — | ~6.2 GB resident, zero new swap-outs |
 | Qwen4-35B-A3B UD-IQ4_XS, ctx 65,536, engine `metal4 (plain+f16gdn+kv_nvfp4)` | 60,000 tokens | 65,536 | 19.7 s (first token; about 3,000 tok/s) | 3,237 MB | 12,988 MB |
@@ -206,11 +207,11 @@ post-scaling added to `qwen4_mm`. Inkling prefill spends 58% in the grouped expe
 
 Decision and coding rows measured on this Mac on 2027-01-01 (details in the tables above):
 
-- **Decision-8B, PR 452 kernel (`LUNATIC_DEC_ATTN=1`, opt-in).** One question at 8K, 16K and 32K;
-  three questions in one 16K request; eight questions in one 16K request on 26 near-threshold
-  cases. No answer changed in any of them; speedup 1.30x at 8K, 1.43x at 16K, 1.52x at 32K. The path
-  is not exact (probabilities move by up to about 0.002), every run was one per case at one length,
-  and none of it supports a default or a claim about other chips.
+- **Decision-8B, PR 452 kernel (`LUNATIC_DEC_ATTN=1`, opt-in).** Five alternating pairs at an 8K,
+  16K and 32K state; three questions in one 16K request; eight questions in one 16K request on 26
+  near-threshold cases. No answer changed in any of them; speedup 1.30x at 8K, 1.45x at 16K, 1.53x at
+  32K over five pairs. The path is not exact (probabilities move by up to about 0.002), and none of
+  it supports a default on another chip.
   On the head these rows were measured against (`86ecc8f4`, runtime-source equivalent to
   `6360ab15`), the accelerator path is used only when the switch is on, the GPU has Neural
   Accelerators, the head size is 128, and the request is at most 32,768 tokens
@@ -242,10 +243,12 @@ Decision and coding rows measured on this Mac on 2027-01-01 (details in the tabl
 
 Still open on this Mac:
 
-- The PR 452 default gate as the plan defines it: five alternating pairs per chip. Done at an 8K
-  state on the older runtime-equivalent head (1.30x) and at a 16K state on the current head
-  `5bb5d358` (1.45x), both with no answer change and identical probabilities on every pass. Not run
-  at 32K, where the row above is one pair per case.
+- The PR 452 default gate as the plan defines it: five alternating pairs per chip. Done on this
+  Mac at all three lengths, each with no answer change and identical probabilities on every pass:
+  8K state (1.30x, on the older runtime-equivalent head), 16K state (1.45x) and 32K state (1.53x),
+  the last two on the current head `5bb5d358`. Nothing above the 32,768-token limit has a speedup
+  on this path, and the plan room's M5 result at 100K tokens found the stock model's own answers
+  do not separate the choices there.
 - The Qwen4-35B-A3B 30K and 60K rows use different cache formats, so the effect of context length
   on that model's first-token time is not established; one pair at a fixed cache setting would
   settle it. Neither long-context row's output was checked against a reference.
