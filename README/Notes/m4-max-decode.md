@@ -57,7 +57,7 @@ Greedy verify text was identical across all four 16K runs (hash 4a4e52be405ea40a
 
 ## Issue: fused decode attention staged loop (PR 462) — M4 gate positive, opt-in pending promotion
 
-**Status:** [PR 462](https://github.com/lunaroute/lunatic-local/pull/462) head `d691d95a`; M4 gate positive. M4 default-promotion patch is stacked on branch `perf/m4-staged-decode-default`, commit `ac77153350` (held until #462 is audited/CI-green and merged).
+**Status:** [PR 462](https://github.com/lunaroute/lunatic-local/pull/462) head `97842d7b`; M4 gate positive. M4 default-promotion patch is stacked on branch `perf/m4-staged-decode-default`, commit `3ac1d55539` on top of `97842d7b` (held until #462 is audited/CI-green and merged).
 
 M4 Max, Qwen3.5-4B-Q5_K_M, fresh `.qsc`, `qwen35_decode_position` test with two graphs of the same weights in one process (`LUNATIC_ATTN_STAGE=4` vs plain):
 
@@ -68,7 +68,9 @@ M4 Max, Qwen3.5-4B-Q5_K_M, fresh `.qsc`, `qwen35_decode_position` test with two 
 
 Matvecs-only 8.66 vs 8.61 ms; 16 greedy steps from token 7 had full 248,320 logits bit-identical after every step at both positions. Fresh-server greedy and two seeded T=0.6 no-thinking 48-token requests matched across stage0/stage4 (hashes 648f6f64067721e7, 5543fed3706aae33, 71acb5898c702ca9).
 
-The stacked M4 promotion patch (`crates/model/src/gpu.rs` only) defaults stage 4 for device names beginning `Apple M4` when `LUNATIC_ATTN_STAGE` is absent; explicit `0` keeps plain, `4`/`8` override, malformed/empty strings keep plain, and device/stage resolves once per `GpuDecode`. `op_class_tests` 3/3 pass; M1 default stays off.
+Qwen3.5-9B-Q4_K_M, same test with a fresh `.qsc`: 2K step 21.73 -> 17.71 ms (1.23x), not-weight-read 6.78 -> 2.73 ms; 16K 54.41 -> 20.84 ms (2.61x), not-weight-read 39.48 -> 5.92 ms; matvecs-only ~14.9 ms; 16 greedy steps bit-identical full logits at both positions.
+
+The stacked M4 promotion patch (`crates/model/src/gpu.rs` only) defaults stage 4 for device names beginning `Apple M4` when `LUNATIC_ATTN_STAGE` is absent; explicit `0` keeps plain, `4`/`8` override, malformed/empty strings keep plain, and device/stage resolves once per `GpuDecode` (in #462 head `97842d7b`). `op_class_tests` 3/3 pass; M1 default stays off.
 
 ---
 
