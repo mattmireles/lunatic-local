@@ -1,0 +1,27 @@
+test decision_f16_threshold_real ... nd-f16 workspace cap=256 bytes=59508888 estimate=59508888 scratch=0
+nd-f16 workspace cap=1024 bytes=235672728 estimate=235672728 scratch=0
+nd-f16 graph tokens=1023 fills=0
+decision-f16 arm=0 tokens=1023 cap=1024 workspace=235672728 hidden=4096 logits=4 warm_ms=[12036.870542, 12031.69875]
+nd-f16 graph tokens=1024 fills=0
+decision-f16 arm=0 tokens=1024 cap=1024 workspace=235672728 hidden=4096 logits=4 warm_ms=[11894.263292, 11879.164792]
+nd-f16 workspace cap=1536 bytes=353115288 estimate=353115288 scratch=0
+nd-f16 graph tokens=1025 fills=0
+decision-f16 arm=0 tokens=1025 cap=1536 workspace=353115288 hidden=4096 logits=4 warm_ms=[12431.058291, 12428.881583]
+nd-f16 workspace cap=2048 bytes=470557848 estimate=470557848 scratch=0
+nd-f16 graph tokens=2048 fills=0
+decision-f16 arm=0 tokens=2048 cap=2048 workspace=470557848 hidden=4096 logits=4 warm_ms=[25417.020083, 25476.024125]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 188.74s
+test decision_f16_threshold_real ... nd-f16 workspace cap=256 bytes=176949400 estimate=176949400 scratch=117440512
+nd-f16 workspace cap=1024 bytes=353113240 estimate=353113240 scratch=117440512
+nd-f16 graph tokens=1023 fills=0
+decision-f16 arm=1 tokens=1023 cap=1024 workspace=353113240 hidden=4096 logits=4 warm_ms=[12010.374125, 12007.35575]
+nd-f16 graph tokens=1024 fills=204
+decision-f16 arm=1 tokens=1024 cap=1024 workspace=353113240 hidden=4096 logits=4 warm_ms=[9347.875208, 9302.89575]
+nd-f16 workspace cap=1536 bytes=470555800 estimate=470555800 scratch=117440512
+nd-f16 graph tokens=1025 fills=204
+decision-f16 arm=1 tokens=1025 cap=1536 workspace=470555800 hidden=4096 logits=4 warm_ms=[10037.093833, 9964.051083999999]
+nd-f16 workspace cap=2048 bytes=587998360 estimate=587998360 scratch=117440512
+nd-f16 graph tokens=2048 fills=204
+decision-f16 arm=1 tokens=2048 cap=2048 workspace=587998360 hidden=4096 logits=4 warm_ms=[20124.648041, 20131.732708]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 156.08s
+off/on hidden and label-logit bytes exact
