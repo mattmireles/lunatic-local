@@ -1621,6 +1621,14 @@ fn automatic_shadow_source(messages: &[(String, String)]) -> Option<&str> {
 /// differences against stable stock on code/risks/write_file prompts because the existing
 /// batched verifier is not bit-exact with plain M=1 on near-ties. Explicit client
 /// `prediction` and stock lookup views remain unchanged when this is off.
+fn qwen35_tools_disabled(raw_body: Option<&Value>) -> bool {
+    match raw_body.and_then(|v| v.get("tool_choice")) {
+        Some(Value::String(s)) => s.eq_ignore_ascii_case("none"),
+        Some(Value::Object(o)) => o.get("type").and_then(|t| t.as_str()) == Some("none"),
+        _ => false,
+    }
+}
+
 fn schema_draft_enabled() -> bool {
     matches!(std::env::var("LUNATIC_SCHEMA_DRAFT").ok().as_deref(), Some("1" | "true"))
 }
@@ -1639,10 +1647,7 @@ fn schema_views_for_qwen35(
         .and_then(|v| v.get("response_format"))
         .filter(|rf| rf.get("type").and_then(Value::as_str) == Some("json_schema"))
         .and_then(|rf| rf.get("json_schema")?.get("schema"));
-    let tool_choice_none = raw_body
-        .and_then(|v| v.get("tool_choice"))
-        .and_then(Value::as_str)
-        == Some("none");
+    let tool_choice_none = qwen35_tools_disabled(raw_body);
     let presence_penalty = raw_body
         .and_then(|v| v.get("presence_penalty"))
         .and_then(Value::as_f64)
@@ -1898,11 +1903,7 @@ pub fn prepare_prompt(
     // tool calls. /v1/responses clears `tools` under the same field before building its body;
     // chat and messages pass the raw body through, so the schema must be dropped here or the
     // encoder still renders the schema and its call-format invitation.
-    let tools_disabled = match raw_body.and_then(|v| v.get("tool_choice")) {
-        Some(Value::String(s)) => s.eq_ignore_ascii_case("none"),
-        Some(Value::Object(o)) => o.get("type").and_then(|t| t.as_str()) == Some("none"),
-        _ => false,
-    };
+    let tools_disabled = qwen35_tools_disabled(raw_body);
     let tools_val = raw_body.and_then(|v| v.get("tools")).filter(|_| !tools_disabled);
     let enable_thinking = raw_body
         .and_then(|v| v.get("enable_thinking").or_else(|| v.get("chat_template_kwargs")?.get("enable_thinking")))

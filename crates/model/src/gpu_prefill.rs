@@ -567,11 +567,11 @@ impl GpuPrefill {
                             // Default on for NAX, explicit `off` opts out, and
                             // `direct` remains a diagnostic mode.
                             let want_staged = eligible
-                                && match mode.as_deref() {
+                                && match mode.as_deref().map(|v| v.trim().to_ascii_lowercase()).as_deref() {
                                     Some("0" | "off" | "none" | "false" | "direct") => false,
-                                    Some("1" | "true" | "auto" | "staged") => true,
+                                    Some("1" | "true" | "auto" | "staged" | "on") => true,
                                     None => gpu.has_nax(),
-                                    Some(_) => gpu.has_nax(),
+                                    Some(_) => false,
                                 };
                             let want_direct = eligible && matches!(mode.as_deref(), Some("direct"));
                             let mut tails = [None, None];

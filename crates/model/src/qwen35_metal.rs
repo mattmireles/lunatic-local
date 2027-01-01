@@ -381,7 +381,7 @@ fn grouped_short_tail_attention_matches_stock() -> Result<()> {
     };
     for &n in &[1usize, 4, 8, 18, 31, 32, 33, 64, 114, 511] {
         let ids = vec![15u32; n];
-        let (stock, stock_next) = run(None, &ids)?;
+        let (stock, stock_next) = run(Some("off"), &ids)?;
         for mode in ["staged", "direct", "auto"] {
             let (got, next) = run(Some(mode), &ids)?;
             assert_eq!(got.len(), stock.len());
@@ -418,7 +418,7 @@ fn grouped_long_prefix_attention_matches_stock() -> Result<()> {
         Ok((tail, next))
     };
     for n in [1usize, 18, 32, 114, 511] {
-        let (stock, stock_next) = run(None, n)?;
+        let (stock, stock_next) = run(Some("off"), n)?;
         for mode in ["staged", "direct", "auto"] {
             let (got, next) = run(Some(mode), n)?;
             assert_eq!(got.len(), stock.len());

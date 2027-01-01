@@ -21,6 +21,12 @@ retry using the live in-place state stayed at 0.5–2.5 ms and skipped GPU work.
 bank restore can still pay a GPU submission (the stock idle probe's 128-token exact cells paid 13.8–47.5 ms
 on M4 Max after idle).
 
+Fleet M5 Ultra stage run (stock `stages` build, 64-token prompt, 16K ctx, Botnet pinned job):
+miss TTFT 25.4 / 45.7 / 64.2 ms at 0/3/30 s (GPU wait 18.6 / 38.2 / 50.9 ms; restore
+5.1 / 4.9 / 11.0 ms); extension 21.5 / 33.2 / 44.2 ms (GPU wait 19.8 / 31.6 / 41.4 ms);
+exact 0.48 / 1.01 / 0.79 ms; 128-token miss 30.5 / 66.9 ms and extension 21.5 / 48.5 ms
+(0 s / 30 s); expected cached counts 64/64 on exact/extensions and 0 on misses.
+
 ## Where the time goes
 
 Server stages are host offsets from HTTP receipt (`crates/model/src/qwen35_metal.rs` prefill, `http.rs`
@@ -131,6 +137,7 @@ One-observation-per-cell stock `stages` binary, same short/long protocol with `-
 | M1 | 456 / 524 ms (128) | 346 / 438 ms (128) | 1.0–1.5 ms | ~40.5 s | — |
 | M2 Ultra | 139 / 220–236 ms | 103 / 193–205 ms | 0.8–1.9 ms | 22.06 s | 281 / 396 ms |
 | M4 Max | 89 / 145–148 ms | 52 / 138–140 ms | 0.4–3.0 ms | 18.04 s | 131 / 238 ms |
+| M5 Ultra (isolated short4b) | 52–54 / 106–125 ms | 25 / 93–115 ms | 0.4–1.2 ms | — | — |
 
 All long-prefix hit counts were exact (15,872 cached on exact/extensions/returns; 0 on misses); returns after
 another conversation matched extension times. The 4B idle and reset penalty is proportionally similar to
@@ -286,6 +293,21 @@ catalog/docs changes). The Qwen35 Metal/`gpu_prefill`/kernel paths used by these
 measurements are unchanged by that merge; `cargo check` passes and a fresh
 upstream+logging control binary was built (558efdca…), with local M5 recheck recorded as the
 final integrated control.
+
+## Hardware coverage gaps (explicit)
+
+- **iPhone / iPads:** no native macOS/Metal `lunatic-local` binary or Borg dev-run lane;
+  fleet status shows the iOS agents offline. Unsupported/unavailable; not inferred from Macs.
+- **M1 Air (8 GiB MacBookAir10,1):** isolated ram8 lane heartbeats cold but host headroom
+  3.3 GiB/swapouts prevented claims (`hosts_busy`); jobs cancelled after timeout. No row.
+- **M2 Air:** Botnet lane was unhealthy/offline for my queued jobs; 01a2ce43 ran a local
+  M2 Air slice (stock upstream d13bfb7, 4B Q4_K_M recorded 63–70 ms/token, matvecs 60–66 ms,
+  streaming read 71–81 GB/s; PR #421 one-row slower +1–11% on 4B) and owns that row.
+- **GB10 CUDA:** not present in the Borg fleet; CUDA B/E gates and GB10 Phase 4/5
+  measurements remain unqualified.
+- **M5 Ultra fleet lane:** blocked by other Borg runs for much of the session; local
+  under-lock rows are labelled local above; one isolated `stages` job completed
+  (`stages-r1-m5`) and `short4b-r1-m5`/`model_1a22-r1-m5` ran late.
 
 ## Related
 

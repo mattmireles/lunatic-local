@@ -27,8 +27,10 @@ Ignored real-checkpoint tests in `crates/model/src/qwen35_metal.rs`:
   continuation for `n = 1,4,8,18,31,32,33,64,114,511` across stock/staged/direct/auto
   modes; all bit-identical (`to_bits`) on M5 Ultra and M6 Mini.
 - `grouped_long_prefix_attention_matches_stock`: 16,366-token prefix + tail and matched-cut
-  continuation; bit-identical on M5 Ultra and M6 Mini (M6: short 12.98 s, long 194.50 s,
-  poison nax=true 2.00 s, text-only verify-graph test 0.40 s, all pass).
+  continuation; bit-identical against explicit stock `off` baseline (fixed after audit
+  caught `None` resolving to default-on staged on NAX). M6 Mini corrected re-run: short
+  10.25 s, long 199.30 s, poison nax=true 2.00 s, text-only verify-graph test 0.40 s, all
+  pass; M5 Ultra corrected run pending the local GPU lock.
 - Existing reuse/tree tests (`replayed_prime_restores_the_recomputed_kv`,
   `scoring_an_interior_prime_keeps_both_endpoints`, `poisoned_kv_is_never_read_after_cold_reset`)
   pass locally M5 after integration.
@@ -44,7 +46,7 @@ checksums identical across modes:
 | **staged** | **67.6** | **68.2** | **68.6** | **69.3** | **73.8** | **157.9 ms** |
 | direct | 86.5 | 87.6 | 85.8 | 84.6 | 95.3 | 177.5 ms |
 
-Staged is 16.6–34.5% faster than stock for suffix 16–114 and 45.7% faster at 511; direct
+Staged is 19.6–36.9% faster than stock for suffix 16–114 and 45.7% faster at 511; direct
 re-reads K/V per query head and is not a win at long prefix (rejected). Short-prefix
 (16 tokens) suffix16: stock 22.2 ms, staged 21.3 ms, direct 15.5 ms; not the Phase 3 target,
 but direct wins only in that short-prefix case.
