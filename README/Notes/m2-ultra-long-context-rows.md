@@ -138,6 +138,20 @@ Two cells of the same run are not consistent with the rest and are left out of t
 
 The share of the pass: the attention layers' work for a prompt of N tokens is about `2 × N² × 256 × 16 × 8` FLOP, which at 2.3 TFLOPS is about 160 s of the 261.6 s measured for 75,424 tokens; the rest matches the trunk rate of about 750 tok/s.
 
+### What a faster kernel is worth on this chip (PR 464, head `8a7f231d`)
+
+The guard that skips the output rescale when a row's running maximum did not rise, with identical outputs:
+
+| Where | Length | Stock | With the guard | Less |
+| --- | ---: | ---: | ---: | ---: |
+| Drained kernel, 4,096 new tokens after no keys | 4,096 | 58.5 ms a layer | 50.8 ms | 13% |
+| Drained kernel, 4,096 new after 35,550 keys | 39,646 | 1,020 ms a layer | 892 ms | 12.6% |
+| Engine (`perf_graph` prefill) | 16,384 | 22.65 s | 21.48 s | 5.1% |
+| Server, first token | 37,646 | 81.67 s | 75.74 s | 7.3% |
+
+- **In the engine the attention runs near its drained rate on this chip.** Doubling every attention dispatch and removing it agree: at 4,096 tokens one pass is 570 ms of a 3,935 ms prefill (8 layers, 71 ms a layer against 58 ms drained); at 16,384 tokens 9,150 to 9,190 ms of 22,650 (1,146 ms a layer against 880 drained). The factor is 1.2 to 1.3, where the decode-roofline lane measures 9 on the M5 Ultra because there the drained rate is a burst rate.
+- **The first server pair for this guard was void.** The row script took its binary from a fixed path, so both arms ran the stock build and agreed to 0.01 s. The scripts now record the SHA-256 of the binary with every row; the pair above ran binaries `74e3778a7dd70f01` (stock) and `7312ca1e981b1c17` (guard).
+
 ### Root cause
 
 TBD. The kernel is a flash-attention loop over 16 keys at a time with four threadgroup barriers per step and its softmax on one warp of eight; PR 458 overlaps part of that.
