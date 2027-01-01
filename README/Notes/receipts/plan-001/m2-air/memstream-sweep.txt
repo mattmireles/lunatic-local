@@ -1,0 +1,10 @@
+Apple M2 tg=256 groups=8192 threads=2097152 GiB=2: median 76.2 GB/s  best 78.7 GB/s  min 72.2 GB/s
+Apple M2 tg=256 groups=16384 threads=4194304 GiB=2: median 72.0 GB/s  best 80.4 GB/s  min 66.7 GB/s
+Apple M2 tg=512 groups=8192 threads=4194304 GiB=2: median 72.6 GB/s  best 79.2 GB/s  min 69.8 GB/s
+Apple M2 tg=256 groups=8192 threads=2097152 GiB=1: median 77.3 GB/s  best 81.6 GB/s  min 70.2 GB/s
+Apple M2 tg=256 groups=16384 threads=4194304 GiB=1: median 76.4 GB/s  best 80.1 GB/s  min 72.8 GB/s
+Apple M2 tg=128 groups=16384 threads=2097152 GiB=1: median 77.2 GB/s  best 78.9 GB/s  min 75.1 GB/s
+Apple M2 tg=256 groups=8192 threads=2097152 GiB=0: median 83.6 GB/s  best 85.8 GB/s  min 78.4 GB/s
+Apple M2 tg=256 groups=16384 threads=4194304 GiB=0: median 81.3 GB/s  best 85.2 GB/s  min 72.8 GB/s
+Apple M2 tg=256 groups=32768 threads=8388608 GiB=1: median 74.1 GB/s  best 76.2 GB/s  min 67.3 GB/s
+Apple M2 tg=128 groups=16384 threads=2097152 GiB=2: median 79.3 GB/s  best 82.1 GB/s  min 66.7 GB/s

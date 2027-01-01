@@ -1,0 +1,8 @@
+
+  ctx 8192 x 1 slot(s) @ TP=1 (per-card footprint)
+  weights   2.54 GiB
+  kv        0.25 GiB
+  state     0.05 GiB
+  fixed     0.48 GiB
+  ------------------
+  total     3.32 GiB / card   (GPU heap 17.76 GiB / card)

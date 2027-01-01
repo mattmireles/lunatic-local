@@ -1,0 +1,12 @@
+rs_m  groups=576 blocks/row=10 (22 KiB per WG): median 101.6 GB/s (best 102.2, min 94.1)
+rs_ms groups=576 blocks/row=10 (22 KiB per WG): median 99.8 GB/s (best 99.9, min 99.1)
+rs_msp groups=576 blocks/row=10 (22 KiB per WG): median 96.9 GB/s (best 98.3, min 93.3)
+
+rs_m  groups=2048 blocks/row=10 (22 KiB per WG): median 101.6 GB/s (best 102.0, min 100.4)
+rs_ms groups=2048 blocks/row=10 (22 KiB per WG): median 101.0 GB/s (best 101.8, min 98.0)
+rs_msp groups=2048 blocks/row=10 (22 KiB per WG): median 99.1 GB/s (best 100.0, min 94.0)
+
+rs_m  groups=8192 blocks/row=10 (22 KiB per WG): median 97.8 GB/s (best 98.7, min 95.0)
+rs_ms groups=8192 blocks/row=10 (22 KiB per WG): median 97.1 GB/s (best 97.7, min 88.6)
+rs_msp groups=8192 blocks/row=10 (22 KiB per WG): median 96.0 GB/s (best 97.5, min 92.3)
+

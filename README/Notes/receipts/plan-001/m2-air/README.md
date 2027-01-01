@@ -1,0 +1,27 @@
+# M2 Air receipts (Plan 001 Phase 4)
+
+Raw output of the measurements in [m2-air-decode-notes.md](../../m2-air-decode-notes.md), taken on 2026-12-31 on one MacBook Air (`Mac14,15`, Apple M2, 10-core GPU, `Apple8`, 24 GiB, macOS 27.2.1). Stock engine LunaRoute `d13bfb7`; decode tool `perf_graph --breakdown` from PR 420 at `c66eab4` with `LUNATIC_SIDECAR=memory LUNATIC_NO_BURST=1 PERF_BREAKDOWN_ROUNDS=5 PERF_BREAKDOWN_TOKENS=4` unless a file says otherwise. Every timed command ran under `lockf /tmp/qween-gpu.lock` inside `heavy.sh --quiet`.
+
+Models: `Qwen3.5-0.8B-Q4_K_M.gguf` (SHA-256 `bd258782e35f7f45…`), `Qwen3.5-4B-Q4_K_M.gguf` (`00fe7986ff5f6b46…`).
+
+**GPU state matters more than anything else on this Mac.** Rows taken between 15:19 and 16:20 PT had Botnet jobs, a cargo build or a screen-sharing session loading the same Mac at other moments, and the GPU under continuous load for minutes; rows marked cool were taken after at least 8 minutes without other GPU work and before 3 minutes of continuous load.
+
+| File | What it holds |
+| --- | --- |
+| `summary.txt` | Cool-state arms, PR 421 pairs and the kernel experiments in one place |
+| `thermal.txt` | Four minutes of back-to-back 4B decode measurements, then 30, 60, 120 and 240 s idle gaps each followed by one measurement, with streaming reads |
+| `sustained-stream-vs-matvec.txt`, `sustained-summary.txt` | Streaming read interleaved with decode under continuous load; server decode rates per reply |
+| `memstream.txt`, `memstream-sweep.txt` | Streaming read by buffer size and grid |
+| `metal4-ab.txt` | Metal 4 command queue against `LUNATIC_METAL4=0` |
+| `loadahead.txt` | Load-ahead loop in `gemv_kq` against the stock loop |
+| `grid-curve.txt`, `kqbench.txt`, `kqbench-engine.txt`, `layoutbench.txt`, `layoutbench-slm.txt`, `occprobe.txt`, `combench.txt` | Kernel microbenchmarks: the engine pipeline's rate against grid size, the real shader from a plain encoder, row-strided against contiguous access, threadgroup memory and concurrency probes |
+| `prefill-cool.txt` | Cool-state `--pp 512` / `--pp 4096` and the FP16 `simdgroup_matrix` matmul reference |
+| `qsc-file.txt`, `pr424.txt`, `info-*.txt` | Server time to ready and footprint with and without a `.qsc` file, and on PR 424 (`bead6bf`) |
+
+Sources of the microbenchmarks, which compile with `xcrun clang++ -O2 -std=c++17 -framework Metal -framework Foundation <file>.mm`:
+
+- `kqbench.mm`: `gemv_kq`'s two-row Q4_K loop lifted into a standalone program (`stock`, `direct`), or the real shader file (`engine:<path>`); usage `kqbench <variant> [groups] [reps]`, `LUNATIC_KQ_CHECK=1` compares two variants.
+- `layoutbench.mm`: the same bytes read contiguous per threadgroup or row-strided like the matvec, with and without the block math and a 9.7 KiB threadgroup buffer; `layoutbench <groups> <blocks/row> <c|r|rp|m|mp|ms|msp>`.
+- `latbench.mm`, `combench.mm`: streaming rate at the matvec's grid for several loads in flight per lane, with and without the block math.
+- `occprobe.mm`: how many 256-thread threadgroups with a dependent-load chain run at once; `occprobe <threads> <hops> <slm KiB, 116 for the register-heavy variant>`.
+- `sustained.py`, `run_sustained.sh`, `run_thermal.sh`: the server timing client and the two scripts that drove the thermal and footprint rows.

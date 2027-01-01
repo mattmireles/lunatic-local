@@ -1,0 +1,12 @@
++16s cycle 1 stream=76.9GB/s thermal=1 | matvecs only: 45.0 ms/token (436 dispatches) recorded     67.559  matvecs      63.967  
++32s cycle 2 stream=61.3GB/s thermal=1 | matvecs only: 55.0 ms/token (436 dispatches) recorded     70.608  matvecs      66.104  
++48s cycle 3 stream=77.6GB/s thermal=1 | matvecs only: 57.2 ms/token (436 dispatches) recorded     70.058  matvecs      65.686  
++63s cycle 4 stream=74.2GB/s thermal=1 | matvecs only: 61.1 ms/token (436 dispatches) recorded     71.611  matvecs      66.032  
++79s cycle 5 stream=74.3GB/s thermal=1 | matvecs only: 60.2 ms/token (436 dispatches) recorded     71.906  matvecs      67.701  
++94s cycle 6 stream=70.8GB/s thermal=1 | matvecs only: 59.1 ms/token (436 dispatches) recorded     68.987  matvecs      65.415  
++109s cycle 7 stream=81.0GB/s thermal=1 | matvecs only: 60.2 ms/token (436 dispatches) recorded     70.054  matvecs      66.776  
++124s cycle 8 stream=71.3GB/s thermal=1 | matvecs only: 57.8 ms/token (436 dispatches) recorded     66.408  matvecs      63.876  
++139s cycle 9 stream=76.6GB/s thermal=1 | matvecs only: 55.5 ms/token (436 dispatches) recorded     65.729  matvecs      60.610  
++153s cycle 10 stream=74.3GB/s thermal=1 | matvecs only: 54.3 ms/token (436 dispatches) recorded     63.977  matvecs      60.143  
++167s cycle 11 stream=74.6GB/s thermal=1 | matvecs only: 53.9 ms/token (436 dispatches) recorded     64.957  matvecs      60.059  
++182s cycle 12 stream=74.2GB/s thermal=1 | matvecs only: 53.2 ms/token (436 dispatches) recorded     64.822  matvecs      60.757  

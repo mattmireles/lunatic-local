@@ -1,0 +1,21 @@
+== stock 4B ctx 8192, no .qsc file yet, other work on the Mac (hot)
+  ttft 592 ms  700 tokens in 37.9 s = 18.45 tok/s (server default path, burst-lookup drafting on)
+  ttft 749 ms  700 tokens in 37.4 s = 18.71 tok/s (server default path, burst-lookup drafting on)
+  ttft 703 ms  700 tokens in 38.4 s = 18.21 tok/s (server default path, burst-lookup drafting on)
+  ttft 826 ms  700 tokens in 37.7 s = 18.55 tok/s (server default path, burst-lookup drafting on)
+  ttft 744 ms  700 tokens in 38.4 s = 18.22 tok/s (server default path, burst-lookup drafting on)
+== stock 4B ctx 8192 with Qwen3.5-4B-Q4_K_M.qsc present, cool
+  ttft 613 ms  700 tokens in 29.3 s = 23.86 tok/s (server default path, burst-lookup drafting on)
+  ttft 593 ms  700 tokens in 29.0 s = 24.17 tok/s (server default path, burst-lookup drafting on)
+== PR 424 (bead6bf) 4B ctx 8192 with .qsc present
+  ttft 604 ms  700 tokens in 29.5 s = 23.70 tok/s (server default path, burst-lookup drafting on)
+  ttft 574 ms  700 tokens in 30.3 s = 23.12 tok/s (server default path, burst-lookup drafting on)
+== stock 0.8B ctx 8192, hot
+  ttft 145 ms  1024 tokens in 12.3 s = 82.96 tok/s (server default path, burst-lookup drafting on)
+  ttft 166 ms  1024 tokens in 10.9 s = 93.96 tok/s (server default path, burst-lookup drafting on)
+  ttft 154 ms  1024 tokens in 7.9 s = 128.82 tok/s (server default path, burst-lookup drafting on)
+  ttft 156 ms  1024 tokens in 4.2 s = 245.55 tok/s (server default path, burst-lookup drafting on)
+  ttft 170 ms  1024 tokens in 9.6 s = 107.07 tok/s (server default path, burst-lookup drafting on)
+  ttft 155 ms  1024 tokens in 7.5 s = 135.99 tok/s (server default path, burst-lookup drafting on)
+  ttft 145 ms  1024 tokens in 6.2 s = 165.93 tok/s (server default path, burst-lookup drafting on)
+  ttft 155 ms  1024 tokens in 6.8 s = 149.53 tok/s (server default path, burst-lookup drafting on)

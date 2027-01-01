@@ -1,0 +1,10 @@
+16:42:07 thermal=0 (start)
+16:42:07 Qwen3.5-4B-Q4_K_M.gguf pp512 run: pp512 avg: wall 237.56 tok/s
+16:42:18 Qwen3.5-4B-Q4_K_M.gguf pp4096 run: pp4096 avg: wall 212.63 tok/s
+16:43:38 Qwen3.5-0.8B-Q4_K_M.gguf pp512 run: pp512 avg: wall 1403.27 tok/s
+16:43:41 Qwen3.5-0.8B-Q4_K_M.gguf pp4096 run: pp4096 avg: wall 1099.91 tok/s
+16:43:57 thermal=0 (after prefill)
+Apple M2 simdgroup FP16 matmul 1024x1024x1024: best 1.21 TFLOPS (relative error of the 128x128 check 6.64e-05)
+Apple M2 simdgroup FP16 matmul 2048x2048x2048: best 1.73 TFLOPS (relative error of the 128x128 check 5.91e-05)
+Apple M2 simdgroup FP16 matmul 4096x4096x4096: best 1.75 TFLOPS (relative error of the 128x128 check 6.63e-05)
+PREFILL_COOL_DONE

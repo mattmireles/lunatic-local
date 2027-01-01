@@ -1,0 +1,104 @@
+16:44:04 sidecar build: built: 426 tensors, 2.74 GB source, align 16384 ok: 426 tensors, codes+params, align 16384 
+2732638208 tmp/models/Qwen3.5-4B-Q4_K_M.qsc
+ready after 2.05 s; laid out 2.54 GiB of weights in memory in 0.5s, no .qsc written (tmp/models/Qwen3.5-4B-Q4_K_M.gguf)
+footprint after load: 3421 MB (16384 bytes per page)
+reply 0: ttft 612.9 ms  decode 23.86 tok/s  completion 700 tok  prompt 57 cached 0  thermal 0
+reply 1: ttft 592.8 ms  decode 24.17 tok/s  completion 700 tok  prompt 57 cached 0  thermal 1
+{
+  {
+   "third": "cold",
+   "tok_s": 24.05,
+   "seconds": 19.43
+  },
+  {
+   "third": "warm",
+   "tok_s": 24.15,
+   "seconds": 19.43
+  },
+  {
+   "third": "sustained",
+   "tok_s": 23.94,
+   "seconds": 19.43
+  }
+ ],
+  [
+   1798764261.9,
+   "0"
+  ],
+  [
+   1798764265.3,
+   "0"
+  ],
+  [
+   1798764268.5,
+   "0"
+  ],
+  [
+   1798764271.7,
+   "0"
+  ],
+  [
+   1798764274.9,
+   "0"
+  ],
+  [
+   1798764278.2,
+   "0"
+  ],
+  [
+   1798764281.4,
+   "0"
+  ],
+  [
+   1798764284.6,
+   "0"
+  ],
+  [
+   1798764287.8,
+   "0"
+  ],
+  [
+   1798764291.0,
+   "0"
+  ],
+  [
+   1798764294.2,
+   "0"
+  ],
+  [
+   1798764297.5,
+   "0"
+  ],
+  [
+   1798764300.7,
+   "0"
+  ],
+  [
+   1798764303.9,
+   "0"
+  ],
+  [
+   1798764307.2,
+   "0"
+  ],
+  [
+   1798764310.4,
+   "0"
+  ],
+  [
+   1798764313.6,
+   "1"
+  ],
+  [
+   1798764316.8,
+   "1"
+  ],
+  [
+   1798764320.0,
+   "1"
+  ]
+ ]
+}
+footprint after replies:     phys_footprint: 3661 MB     phys_footprint_peak: 3662 MB 
+SUSTAINED_DONE 4b-qsc-file
+QSC_DONE

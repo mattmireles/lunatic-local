@@ -1,0 +1,37 @@
+running 1 test
+thread 'gemv_kq_q4k_load_ahead_is_bit_identical_to_stock' (64347392) panicked at crates/kernels/tests/metal_gemv_opt_parity.rs:472:17:
+assertion `left == right` failed: load-ahead 1 bit mismatch idx=0 rows=513 K=2816: 61.771957 vs 38.77583
+  left: 1115100796
+ right: 1109072499
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test gemv_kq_q4k_load_ahead_is_bit_identical_to_stock ... FAILED
+failures:
+failures:
+    gemv_kq_q4k_load_ahead_is_bit_identical_to_stock
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.23s
+error: test failed, to rerun pass `-p kernels --test metal_gemv_opt_parity`
+K=2560: 1440 B per row, up to 524288 rows
+K=2560 rows=    256 groups=    16 per-dispatch      65.8 us     5.6 GB/s drained  time / (groups x 16-group time) = 1.00
+K=2560 rows=    512 groups=    32 per-dispatch      49.6 us    14.9 GB/s drained  time / (groups x 16-group time) = 0.38
+K=2560 rows=   1024 groups=    64 per-dispatch      77.1 us    19.1 GB/s drained  time / (groups x 16-group time) = 0.29
+K=2560 rows=   2048 groups=   128 per-dispatch      79.0 us    37.3 GB/s drained  time / (groups x 16-group time) = 0.15
+K=2560 rows=   4096 groups=   256 per-dispatch     141.0 us    41.8 GB/s drained  time / (groups x 16-group time) = 0.13
+K=2560 rows=   8192 groups=   512 per-dispatch     268.5 us    43.9 GB/s drained  time / (groups x 16-group time) = 0.13
+K=2560 rows=  16384 groups=  1024 per-dispatch     535.8 us    44.0 GB/s drained  time / (groups x 16-group time) = 0.13
+K=2560 rows=  32768 groups=  2048 per-dispatch    1002.7 us    47.1 GB/s drained  time / (groups x 16-group time) = 0.12
+K=2560 rows=  65536 groups=  4096 per-dispatch    1607.8 us    58.7 GB/s drained  time / (groups x 16-group time) = 0.10
+K=2560 rows= 131072 groups=  8192 per-dispatch    2736.1 us    69.0 GB/s drained  time / (groups x 16-group time) = 0.08
+K=2560 rows= 262144 groups= 16384 per-dispatch    5410.4 us    69.8 GB/s drained  time / (groups x 16-group time) = 0.08
+K=2560 rows= 524288 groups= 32768 per-dispatch   10720.3 us    70.4 GB/s drained  time / (groups x 16-group time) = 0.08
+K=9216: 5184 B per row, up to 131072 rows
+K=9216 rows=    256 groups=    16 per-dispatch     199.8 us     6.6 GB/s drained  time / (groups x 16-group time) = 1.00
+K=9216 rows=    512 groups=    32 per-dispatch     157.7 us    16.8 GB/s drained  time / (groups x 16-group time) = 0.39
+K=9216 rows=   1024 groups=    64 per-dispatch     280.5 us    18.9 GB/s drained  time / (groups x 16-group time) = 0.35
+K=9216 rows=   2048 groups=   128 per-dispatch     278.6 us    38.1 GB/s drained  time / (groups x 16-group time) = 0.17
+K=9216 rows=   4096 groups=   256 per-dispatch     385.1 us    55.1 GB/s drained  time / (groups x 16-group time) = 0.12
+K=9216 rows=   8192 groups=   512 per-dispatch     759.4 us    55.9 GB/s drained  time / (groups x 16-group time) = 0.12
+K=9216 rows=  16384 groups=  1024 per-dispatch    1370.7 us    62.0 GB/s drained  time / (groups x 16-group time) = 0.11
+K=9216 rows=  32768 groups=  2048 per-dispatch    2692.0 us    63.1 GB/s drained  time / (groups x 16-group time) = 0.11
+K=9216 rows=  65536 groups=  4096 per-dispatch    5330.3 us    63.7 GB/s drained  time / (groups x 16-group time) = 0.10
+K=9216 rows= 131072 groups=  8192 per-dispatch   10535.7 us    64.5 GB/s drained  time / (groups x 16-group time) = 0.10
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 2.70s

@@ -1,0 +1,15 @@
+kq_direct groups=64 rows=1024: 43.9 us per dispatch (drained), 33.6 GB/s (median; best 33.6)
+  vs stock: 1024 of 1024 rows differ, worst rel 0.000e+00; sample stock 148642.953125 direct nan
+kq_stock  groups=64 rows=1024: 75.3 us per dispatch (drained), 19.6 GB/s (median; best 38.7)
+kq_direct groups=160 rows=2560: 98.3 us per dispatch (drained), 37.5 GB/s (median; best 53.6)
+  vs stock: 2560 of 2560 rows differ, worst rel 0.000e+00; sample stock -551074.062500 direct nan
+kq_stock  groups=160 rows=2560: 74.0 us per dispatch (drained), 49.8 GB/s (median; best 50.1)
+kq_direct groups=576 rows=9216: 243.2 us per dispatch (drained), 54.6 GB/s (median; best 54.6)
+  vs stock: 9216 of 9216 rows differ, worst rel 2.860e+03; sample stock 50579.656250 direct 82720.023438
+kq_stock  groups=576 rows=9216: 190.1 us per dispatch (drained), 69.8 GB/s (median; best 70.1)
+kq_direct groups=2048 rows=32768: 851.6 us per dispatch (drained), 55.4 GB/s (median; best 55.5)
+  vs stock: 32768 of 32768 rows differ, worst rel 1.984e+04; sample stock -5275.000000 direct -121563.625000
+kq_stock  groups=2048 rows=32768: 672.9 us per dispatch (drained), 70.1 GB/s (median; best 70.5)
+kq_direct groups=8192 rows=131072: 3392.7 us per dispatch (drained), 55.6 GB/s (median; best 55.6)
+  vs stock: 131072 of 131072 rows differ, worst rel 7.302e+05; sample stock -544489.250000 direct -445970.187500
+kq_stock  groups=8192 rows=131072: 2652.2 us per dispatch (drained), 71.2 GB/s (median; best 71.3)

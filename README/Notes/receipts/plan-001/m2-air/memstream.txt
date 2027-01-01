@@ -1,0 +1,7 @@
+## 14:51:58 tmp/bin-roofline/memstream 4 256 4096
+LUNATIC_NO_BURST=1
+LUNATIC_SIDECAR=memory
+PERF_BREAKDOWN_ROUNDS=5
+PERF_BREAKDOWN_TOKENS=4
+Apple M2 tg=256 groups=4096 threads=1048576 GiB=4: median 57.7 GB/s  best 61.0 GB/s  min 55.9 GB/s
+exit=0

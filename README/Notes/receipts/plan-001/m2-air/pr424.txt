@@ -1,0 +1,104 @@
+build exit=0
+    Finished `release` profile [optimized] target(s) in 1m 02s
+ready after 5.16 s; laid out 2.54 GiB of weights in memory in 0.8s, no .qsc written (tmp/models/Qwen3.5-4B-Q4_K_M.gguf)
+footprint after load: 3296 MB (16384 bytes per page)
+reply 0: ttft 603.6 ms  decode 23.70 tok/s  completion 700 tok  prompt 57 cached 0  thermal 0
+reply 1: ttft 573.7 ms  decode 23.12 tok/s  completion 700 tok  prompt 57 cached 0  thermal 0
+{
+  {
+   "third": "cold",
+   "tok_s": 23.78,
+   "seconds": 19.94
+  },
+  {
+   "third": "warm",
+   "tok_s": 23.79,
+   "seconds": 19.94
+  },
+  {
+   "third": "sustained",
+   "tok_s": 22.75,
+   "seconds": 19.94
+  }
+ ],
+  [
+   1798764577.4,
+   "0"
+  ],
+  [
+   1798764580.8,
+   "0"
+  ],
+  [
+   1798764584.0,
+   "0"
+  ],
+  [
+   1798764587.2,
+   "0"
+  ],
+  [
+   1798764590.4,
+   "0"
+  ],
+  [
+   1798764593.6,
+   "0"
+  ],
+  [
+   1798764596.9,
+   "0"
+  ],
+  [
+   1798764600.1,
+   "0"
+  ],
+  [
+   1798764603.3,
+   "0"
+  ],
+  [
+   1798764606.6,
+   "0"
+  ],
+  [
+   1798764609.8,
+   "0"
+  ],
+  [
+   1798764613.0,
+   "0"
+  ],
+  [
+   1798764616.3,
+   "0"
+  ],
+  [
+   1798764619.6,
+   "0"
+  ],
+  [
+   1798764622.8,
+   "0"
+  ],
+  [
+   1798764626.0,
+   "0"
+  ],
+  [
+   1798764629.4,
+   "0"
+  ],
+  [
+   1798764632.7,
+   "0"
+  ],
+  [
+   1798764636.0,
+   "0"
+  ]
+ ]
+}
+footprint after replies:     phys_footprint: 3540 MB     phys_footprint_peak: 3542 MB 
+SUSTAINED_DONE 4b-424
+PR424_DONE

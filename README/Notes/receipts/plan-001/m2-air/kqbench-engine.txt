@@ -1,0 +1,6 @@
+kq_engine:crates/vk/metal_shaders/gemv_kq.metal groups=160 rows=2560: 74.1 us per dispatch (drained), 49.8 GB/s (median; best 60.4)
+kq_stock  groups=160 rows=2560: 74.0 us per dispatch (drained), 49.8 GB/s (median; best 50.0)
+kq_engine:crates/vk/metal_shaders/gemv_kq.metal groups=576 rows=9216: 191.0 us per dispatch (drained), 69.5 GB/s (median; best 70.0)
+kq_stock  groups=576 rows=9216: 195.7 us per dispatch (drained), 67.8 GB/s (median; best 69.5)
+kq_engine:crates/vk/metal_shaders/gemv_kq.metal groups=2048 rows=32768: 668.9 us per dispatch (drained), 70.5 GB/s (median; best 70.7)
+kq_stock  groups=2048 rows=32768: 668.3 us per dispatch (drained), 70.6 GB/s (median; best 70.7)

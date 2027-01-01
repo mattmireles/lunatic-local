@@ -1,0 +1,12 @@
+16:28:37 Qwen3.5-4B-Q4_K_M.gguf run 1 LUNATIC_METAL4=1: matvecs only: 35.8 ms/token (436 dispatches) recorded     39.483  matvecs      36.459  
+16:28:46 Qwen3.5-4B-Q4_K_M.gguf run 1 LUNATIC_METAL4=0: matvecs only: 36.1 ms/token (436 dispatches) recorded     39.256  matvecs      35.815  
+16:28:55 Qwen3.5-4B-Q4_K_M.gguf run 2 LUNATIC_METAL4=1: matvecs only: 37.0 ms/token (436 dispatches) recorded     40.016  matvecs      36.693  
+16:29:04 Qwen3.5-4B-Q4_K_M.gguf run 2 LUNATIC_METAL4=0: matvecs only: 35.8 ms/token (436 dispatches) recorded     39.679  matvecs      35.837  
+16:29:13 Qwen3.5-4B-Q4_K_M.gguf run 3 LUNATIC_METAL4=1: matvecs only: 35.8 ms/token (436 dispatches) recorded     39.113  matvecs      35.784  
+16:29:22 Qwen3.5-4B-Q4_K_M.gguf run 3 LUNATIC_METAL4=0: matvecs only: 36.8 ms/token (436 dispatches) recorded     40.620  matvecs      36.759  
+16:29:24 Qwen3.5-0.8B-Q4_K_M.gguf run 1 LUNATIC_METAL4=1: matvecs only: 7.2 ms/token (328 dispatches) recorded     8.934  matvecs      7.286  
+16:29:27 Qwen3.5-0.8B-Q4_K_M.gguf run 1 LUNATIC_METAL4=0: matvecs only: 7.1 ms/token (328 dispatches) recorded     8.921  matvecs      7.067  
+16:29:29 Qwen3.5-0.8B-Q4_K_M.gguf run 2 LUNATIC_METAL4=1: matvecs only: 7.1 ms/token (328 dispatches) recorded     8.852  matvecs      7.058  
+16:29:31 Qwen3.5-0.8B-Q4_K_M.gguf run 2 LUNATIC_METAL4=0: matvecs only: 7.0 ms/token (328 dispatches) recorded     9.116  matvecs      7.132  
+16:29:33 Qwen3.5-0.8B-Q4_K_M.gguf run 3 LUNATIC_METAL4=1: matvecs only: 7.2 ms/token (328 dispatches) recorded     8.851  matvecs      7.274  
+16:29:36 Qwen3.5-0.8B-Q4_K_M.gguf run 3 LUNATIC_METAL4=0: matvecs only: 7.1 ms/token (328 dispatches) recorded     9.083  matvecs      7.174  

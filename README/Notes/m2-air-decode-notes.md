@@ -1,155 +1,150 @@
 # M2 Air decode notes
 
-First measured 2026-12-31 on stock LunaRoute `d13bfb7` (fork `main` at `2f7703c` has the same `crates/`) for [Plan 001](../Plans/001-inference-throughput-and-latency-plan.md) Phase 4. Every number below is from one MacBook Air (`Mac14,15`: Apple M2, 10-core GPU, `Apple8` family, 24 GiB, macOS 27.2.1, no fan), taken locally on that machine under `/tmp/qween-gpu.lock` inside `heavy.sh --quiet`. They do not describe another chip. The decode-roofline method and the other chips are in [decode-roofline.md](decode-roofline.md) on branch `perf/decode-roofline-01a2`.
+First measured 2026-12-31 on stock LunaRoute `d13bfb7` (fork `main` at `2f7703c` has the same `crates/`) for [Plan 001](../Plans/001-inference-throughput-and-latency-plan.md) Phase 4. Every number below is from one MacBook Air (`Mac14,15`: Apple M2, 10-core GPU, `Apple8` family, 24 GiB, macOS 27.2.1, no fan), taken locally on that machine under `/tmp/qween-gpu.lock` inside `heavy.sh --quiet`. They do not describe another chip. The decode-roofline method and the other chips are in [decode-roofline.md](decode-roofline.md) on branch `perf/decode-roofline-01a2`; the raw output is in [the receipts](receipts/plan-001/m2-air/README.md).
 
-Models: `Qwen3.5-0.8B-Q4_K_M.gguf` (SHA-256 `bd258782e35f7f45…`) and `Qwen3.5-4B-Q4_K_M.gguf` (`00fe7986ff5f6b46…`), the Plan 001 artifacts. Tool: `perf_graph` from [PR 420](https://github.com/lunaroute/lunatic-local/pull/420) at `c66eab4` unless a row says otherwise, with `LUNATIC_SIDECAR=memory LUNATIC_NO_BURST=1 PERF_BREAKDOWN_ROUNDS=5 PERF_BREAKDOWN_TOKENS=4`, position 71.
+Models: `Qwen3.5-0.8B-Q4_K_M.gguf` (SHA-256 `bd258782e35f7f45…`) and `Qwen3.5-4B-Q4_K_M.gguf` (`00fe7986ff5f6b46…`), the Plan 001 artifacts. Decode tool: `perf_graph --breakdown` from [PR 420](https://github.com/lunaroute/lunatic-local/pull/420) at `c66eab4`, with `LUNATIC_SIDECAR=memory LUNATIC_NO_BURST=1 PERF_BREAKDOWN_ROUNDS=5 PERF_BREAKDOWN_TOKENS=4`, position 71.
+
+**Read every row with its GPU state.** On this Mac the decode rate falls by 25 to 40 percent after about three minutes of continuous GPU load and returns within 30 seconds of idle. Rows marked *cool* were taken after at least eight minutes without other GPU work. Rows taken between 15:19 and 16:20 PT on 2026-12-31 had Botnet jobs, a cargo build or a screen-sharing session on the same Mac, and are marked *hot*. `heavy.sh --quiet` does not see screen sharing or a Botnet job that does not hold the GPU lock.
 
 **Quick filter:** `grep -n "— Active" README/Notes/m2-air-decode-notes.md`
 
 ---
 
-## Issue: The Q4_K matvec uses about 55 percent of the memory read rate on the M2 Air — Active
+## Issue: Sustained decode on the fanless M2 Air drops 25 to 40 percent while the memory rate does not — Active
 
 **First spotted:** 2026-12-31
-**Status:** Active. The cause is measured to the kernel, not to the chip's memory. The first fix is under test.
+**Status:** Active. Measured, cause narrowed to the GPU's sustained state. No software fix yet.
 
 ### Summary
 
-Plain decode of Qwen3.5-4B Q4_K_M runs at 14 to 16 tok/s on the M2 Air and 92 percent of the token is spent inside the weight matvecs. Those matvecs read weights at about 42 GB/s while a plain streaming read of the same chip holds 71 to 81 GB/s. The M1 reaches 87 to 93 percent with the same kernel; the M2 Air reaches 55 percent. Closing the gap is worth about 1.7 times on decode for every Q4_K model on this chip.
+With the GPU cool, stock decode of Qwen3.5-4B Q4_K_M runs at 25.2 tok/s and its weight matvecs read at 76 GB/s, 91 percent of the 84 GB/s this chip streams to a plain read. After three to four minutes of continuous decode the same binary records 46 to 55 ms per token instead of 39, while a streaming read in the same minute still measures 88 GB/s. The engine is at the memory rate in bursts; the remaining decode cost on this machine is in how long the rate holds.
 
 ### Symptom
 
 ```text
-Qwen3.5-4B Q4_K_M   recorded 63 to 70 ms/token (14 to 16 tok/s)   weights 2.54 GiB, streaming read 75 to 84 GB/s
-Qwen3.5-0.8B Q4_K_M recorded 9.9 to 12.9 ms/token (78 to 101 tok/s)
+cool, 4B     recorded 39.3 to 40.6 ms/token   matvec arm 35.8 to 36.9 ms (74 to 76 GB/s)
+4 min later  recorded 46.3 to 55.3 ms/token   matvec arm 42.6 to 52.1 ms
+same minute  memstream 1 256 8192: 88.4 GB/s
+30 s idle    recorded 39.2 ms/token
 ```
 
 ### Method
 
-`perf_graph --breakdown` reports five ways to run the same decode step. Three repetitions per model, wall-clock medians:
+Stock tool, 4B, one measurement every 10 s for 4 minutes 16 s, then idle gaps. All 31 measurements are in [thermal.txt](receipts/plan-001/m2-air/thermal.txt).
 
-| Arm | 4B ms | 0.8B ms |
-| --- | ---: | ---: |
-| `recorded` (the shipped path) | 67.09 | 10.17 |
-| `items` (same dispatches through the item list) | 67.78 | 10.71 |
-| `matvecs` (weight matvecs only, no barrier between them) | 64.20 | 8.22 |
-| `matvecs_bar` (the same with the barrier kept) | 66.02 | 9.28 |
-| `full_bar` | 68.68 | 10.96 |
+| Time since the first measurement | Recorded ms/token (runs) | `ProcessInfo.thermalState` |
+| --- | --- | --- |
+| 0 to 2 min | 39.2 to 41.4 (13 runs) | nominal |
+| 2 to 3 min | 39.3 to 42.9 (5 runs) | fair |
+| 3 to 3.5 min | 40.4 to 42.7 (3 runs) | fair |
+| 3.5 to 4.3 min | 46.3, 47.3, 53.0, 53.4, 48.1, 55.3 (6 runs) | fair |
+| 30 s idle | 39.2 | nominal |
+| 60 s idle | 39.4 | nominal |
+| 120 s idle | 40.0 | nominal |
+| 240 s idle | 39.3 | nominal |
 
-| Part of the token | 4B | 0.8B |
-| --- | ---: | ---: |
-| Matvec work, overlapped: bytes over `matvecs` | 64.20 ms, 96 percent, 42.5 GB/s | 8.22 ms, 81 percent, 64.5 GB/s |
-| Drain at barriers: `matvecs_bar` minus `matvecs` | 1.82 ms, 3 percent | 1.06 ms, 10 percent |
-| Small kernels: `items` minus `matvecs_bar` | 1.76 ms, 3 percent | 1.44 ms, 14 percent |
+The streaming read was 88.4 GB/s right after the load and 90.0 GB/s after the recovery. The same binary measured 63 to 72 ms per token during the hot session, with the matvec arm at 60 to 66 ms.
 
-On this chip, removing dispatch boundaries can recover at most 5 percent of the 4B token and 24 percent of the 0.8B token. The 4B token is matvec time.
-
-### Streaming read by configuration
-
-`memstream` (unit-stride `uint4` reads, GPU-timestamped, median of 7):
-
-| Buffer | Threadgroup threads | Threadgroups | Median GB/s |
-| --- | ---: | ---: | ---: |
-| 4 GiB | 256 | 4,096 | 57.7 and 63.0 (two runs) |
-| 2 GiB | 256 | 4,096 | 74.3 |
-| 1 GiB | 256 | 4,096 | 74.8 |
-| 2 GiB | 256 | 8,192 | 76.2 to 79.8 |
-| 1 GiB | 256 | 8,192 | 77.3 |
-| 0.5 GiB | 256 | 8,192 | 83.6 |
-| 0.5 GiB | 256 | 16,384 | 81.3 |
-
-The standard `memstream 4 256 4096` reads 23 to 27 percent low on this machine: a 4 GiB buffer does not fit beside the other 17 GiB in use on a 24 GiB Mac, and 1 Mi threads in flight leave the LPDDR5 bus underused. During three minutes of continuous decode, interleaved `memstream 1 256 8192` readings were 61 to 81 GB/s (median 74.6), so the read rate does not fall under sustained load here.
-
-At 75 to 84 GB/s the weight-read floor is 32.5 to 36.4 ms for the 4B (2.73 GB of weights) and 6.3 to 7.1 ms for the 0.8B (0.53 GB). The measured tokens are 1.8 to 2.2 times (4B) and 1.4 to 2.0 times (0.8B) that floor.
-
-### Burst and sustained
-
-The first seconds after an idle GPU are faster than the rest. The same configuration measured 12 times over three minutes while nothing else used the GPU:
-
-| Seconds of continuous decode | Streaming read GB/s | 4B `matvecs` ms | 4B `recorded` ms |
-| --- | ---: | ---: | ---: |
-| about 5 | 76.9 | 64.0 (first single step 45.0) | 67.6 |
-| about 20 | 61.3 | 66.1 | 70.6 |
-| about 35 | 77.6 | 65.7 | 70.1 |
-| 48 to 182 | 70.8 to 81.0 | 60.1 to 67.7 | 64.0 to 71.9 |
-
-A run that starts right after an idle period records 51.2 ms/token (matvecs 44 to 47 ms, about 62 GB/s) for its first steps and 63 to 72 ms after that. `ProcessInfo.thermalState` stayed `fair` throughout, so that API does not report the change. The streaming read does not drop with it, so the slower part is not the memory: the matvec kernel's rate depends on something that changes within seconds of sustained load, and a plain streaming kernel's does not. Not confirmed manually which clock or limit changes.
-
-### Per-matvec duration
-
-`perf_graph --matvec-bench` repeats one matvec of the decode graph with a barrier between repeats, so each repeat ramps up and drains alone. Stock, 4B, one run in the burst state:
-
-| Tensor | Count | MiB | Threadgroups | µs each | GB/s |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `token_embd` (the head) | 1 | 497.31 | 31,040 | 6,751 | 77.2 |
-| `ffn_down` | 16 | 18.46 | 320 | 250 | 77.3 |
-| `attn_q` | 8 | 11.25 | 512 | 186 | 63.5 |
-| `attn_output` | 8 | 5.62 | 160 | 93.8 | 62.9 |
-| `ffn_up` | 32 | 12.66 | 576 | 220 | 60.3 |
-| `attn_gate` | 24 | 5.62 | 256 | 99.8 | 59.1 |
-| `ssm_out` | 24 | 6.88 | 160 | 123 | 58.6 |
-| `attn_qkv` | 24 | 13.75 | 512 | 253 | 56.9 |
-| `ffn_gate` | 32 | 12.66 | 576 | 242 | 54.9 |
-| `ffn_down` | 16 | 12.66 | 160 | 247 | 53.8 |
-| `attn_k` | 8 | 1.41 | 64 | 35.2 | 41.9 |
-| `attn_v` | 5 | 2.05 | 128 | 31.4 | 68.6 |
-| `attn_v` | 3 | 1.41 | 64 | 34.7 | 42.5 |
-| `ssm_beta`, `ssm_alpha` | 48 | 0.08 | 32 | 13.1 to 13.3 | 6.6 |
-
-The head and the 320-threadgroup `ffn_down` reach the streaming rate. Every matrix from 5.6 to 13.75 MiB takes 94 to 253 µs whatever its size, and the two `ffn_down` layouts move 18.46 and 12.66 MiB in the same 250 µs. The 48 dispatches of `ssm_alpha` and `ssm_beta` move 4 MiB in 0.63 ms.
-
-A plain streaming kernel with the same grid (576 threadgroups of 256 threads, each lane one 8-byte load per iteration, 20 KiB per threadgroup) reads at 70 to 78 GB/s with one load in flight per lane and 77 to 82 GB/s with four. So the grid shape by itself is not what holds the matvec at 42 GB/s; the work between a lane's loads is.
-
-### Tile: one row per simdgroup is slower here
-
-Branch `perf/decode-roofline-01a2` at `60eee14`, `LUNATIC_MV_TWO_ROWS=1` (the stock two-row tile) against `0` (one row per simdgroup, [PR 421](https://github.com/lunaroute/lunatic-local/pull/421)), alternating, three pairs:
-
-| Model | Pair | Stock ms | One row ms | One row over stock |
-| --- | ---: | ---: | ---: | ---: |
-| 4B | 1 | 61.59 | 68.43 | 1.111 |
-| | 2 | 67.48 | 72.01 | 1.067 |
-| | 3 | 67.04 | 67.50 | 1.007 |
-| 0.8B | 1 | 10.32 | 11.67 | 1.131 |
-| | 2 | 12.09 | 12.26 | 1.014 |
-| | 3 | 12.91 | 12.86 | 0.996 |
-
-The tile that shortens the M2 Ultra's token by 9 percent makes this chip's 4B token 1 to 11 percent longer. A five-pair run on the revised PR 421 (`179318a5`) is recorded below when done.
-
-Threadgroup size at the stock tile, 4B, three interleaved rounds in one session with the drift above: 128 threads gave a matvec arm of 43.1, 57.8 and 61.9 ms against 44.1, 52.3 and 60.1 at the default 256; 512 and 1,024 threads were 5 to 14 percent slower in every round.
+A server makes the same trade: 5 replies of 700 tokens ran at 18.2 to 18.7 tok/s in the hot session and 2 replies at 23.9 to 24.2 tok/s cool, same model, context and prompts ([sustained-summary.txt](receipts/plan-001/m2-air/sustained-summary.txt)).
 
 ### Root cause
 
-TBD in part. Measured: the matvec kernel, not the memory, the grid shape or dispatch boundaries. The stock loop issues a lane's four weight loads (two rows of one parameter block and one code block), then runs about 100 vector instructions on them, then issues the next four. Whether the time is in that serialization or in how many threadgroups of this kernel each GPU core can hold at once has not been separated yet.
+TBD in part. Not the memory: the streaming read does not drop. Not a kernel defect that shows when the chip is cool: the same matvecs read at 74 to 76 GB/s then, and the real shader dispatched from a plain `MTLComputeCommandEncoder` reads 69.5 to 70.7 GB/s at 160 to 2,048 threadgroups. What changes is how fast the GPU executes the matvec's instructions between loads: a plain streaming kernel with one load in flight per lane kept 70 to 78 GB/s in the same state in which the matvec arm fell to about 45 GB/s. Which clock or power limit changes has not been measured directly; `thermalState` reports only fair and returns to nominal at once.
 
 ### Fix
 
-**Files:**
-
-- `crates/vk/metal_shaders/gemv_kq.metal`: the Q4_K block math is `KQ4_MATH`; `SPEC_7` = 1 or 2 selects a loop that issues each block's loads one or two iterations before the math that consumes them.
-- `crates/kernels/src/lib.rs`: `LUNATIC_MV_PF=1|2` sets `SPEC_7`; unset or `0` keeps the stock loop.
-
-Measured result: pending.
+Nothing to promote. The lever on this machine is fewer instructions per weight byte in the K-quant decode matvec, which would keep the matvec at the memory rate for as long as a streaming kernel stays there. That is worth 25 to 35 percent of the sustained 4B token and nothing in bursts. The instruction count is set by the scalar float block math in `crates/vk/metal_shaders/gemv_kq.metal` (about 125 vector instructions per 48 bytes read by a lane); the candidate is the `simdgroup_matrix` route that the prefill kernels on this chip already use.
 
 ### Verification
 
 ```bash
-cargo build --release --locked --features metal --bin perf_graph   # PR 420 branch for --breakdown
+bash tmp/run_thermal.sh   # source in the receipts: 26 back-to-back measurements, then idle gaps
 LUNATIC_SIDECAR=memory LUNATIC_NO_BURST=1 PERF_BREAKDOWN_ROUNDS=5 PERF_BREAKDOWN_TOKENS=4 \
   ./perf_graph --model Qwen3.5-4B-Q4_K_M.gguf --breakdown tmp/breakdown.json
 ./memstream 1 256 8192
-cargo test --release --locked -p kernels --test metal_gemv_opt_parity gemv_kq
 ```
 
-Every timed command on this machine runs inside `lockf -t 7200 /tmp/qween-gpu.lock scripts/heavy.sh --quiet <command>`.
+---
+
+## Stock decode and prefill with the GPU cool
+
+Decode, three runs per arm at 16:28 to 16:29 PT, [summary.txt](receipts/plan-001/m2-air/summary.txt):
+
+| Arm | 4B ms | 0.8B ms |
+| --- | ---: | ---: |
+| `recorded` (the shipped path) | 39.68 (25.2 tok/s) | 9.08 (110.1 tok/s) |
+| `items` | 39.55 | 9.14 |
+| `matvecs` | 35.84 (76.2 GB/s) | 7.13 (74.3 GB/s) |
+| `matvecs_bar` | 37.52 | 8.03 |
+| `full_bar` | 40.47 | 9.51 |
+
+| Part of the token | 4B | 0.8B |
+| --- | ---: | ---: |
+| Matvec work | 35.84 ms, 90 percent | 7.13 ms, 79 percent |
+| Drain at barriers | 1.68 ms, 4 percent | 0.89 ms, 10 percent |
+| Small kernels | 2.02 ms, 5 percent | 1.12 ms, 12 percent |
+
+`LUNATIC_METAL4=0` (the Metal 3 command queue) gave 39.3 to 40.6 ms against 39.1 to 40.6 ms for Metal 4 in three alternating pairs per model ([metal4-ab.txt](receipts/plan-001/m2-air/metal4-ab.txt)).
+
+Streaming read (`memstream`, median of 7):
+
+| Buffer | Threadgroups of 256 threads | GB/s |
+| --- | ---: | ---: |
+| 0.5 GiB | 8,192 | 83.6 (best 85.8) |
+| 1 GiB | 8,192 | 77.3 |
+| 2 GiB | 8,192 | 76.2 to 79.8 |
+| 1 GiB | 4,096 | 74.8 |
+| 2 GiB | 4,096 | 74.3 |
+| 4 GiB | 4,096 (the standard configuration) | 57.7 and 63.0 |
+
+The standard `memstream 4 256 4096` reads 23 to 27 percent low on this machine: a 4 GiB buffer does not fit beside the other 14 to 17 GiB in use, and one million threads in flight leave the memory underused. Against 84 GB/s the weight-read floor is 32.5 ms for the 4B (2.73 GB) and 6.3 ms for the 0.8B (0.53 GB); the cool tokens are 1.22 and 1.44 times that.
+
+Prefill with the GPU cool, stock `perf_graph --pp`, average of three trials ([prefill-cool.txt](receipts/plan-001/m2-air/prefill-cool.txt)):
+
+| Model | 512 tokens | 4,096 tokens | Hot session, 512 / 4,096 |
+| --- | ---: | ---: | ---: |
+| 4B | 237.6 tok/s | 212.6 tok/s | 199.7 to 222.8 / 163.6 to 176.9 |
+| 0.8B | 1,403 tok/s | 1,100 tok/s | 1,321 to 1,345 / 947 to 1,018 |
+
+The FP16 `simdgroup_matrix` matmul reference from the roofline receipts reaches 1.21 TFLOPS at 1024, 1.73 at 2048 and 1.75 TFLOPS at 4096 on this chip. The 4B's weight matmuls are about 6.1 GFLOP per token, so its cool 512-token prefill runs at about 1.46 TFLOPS, 83 percent of that reference. The reference is a plain simdgroup kernel, not the hardware ceiling.
+
+Server rows, stock `serve --ctx 8192`, default path with burst-lookup drafting:
+
+| Model and state | Time to ready | TTFT, 57-token prompt | Footprint after load | Footprint after replies | Decode |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4B, no `.qsc` file yet, hot | 5.96 s | 583 to 826 ms | 3,397 MB | 3,996 MB after 3,500 tokens | 18.2 to 18.7 tok/s |
+| 4B, `Qwen3.5-4B-Q4_K_M.qsc` present, cool | 2.05 s | 591 to 613 ms | 3,421 MB | 3,661 MB after 1,400 tokens | 23.9 to 24.2 tok/s |
+| 0.8B, hot | 1.11 s | 145 to 170 ms | 931 MB | not sampled | 83 to 246 tok/s per reply |
+| 4B on PR 424 (`bead6bf`), `.qsc` present | 5.16 s | not compared | 3,296 MB | 3,540 MB after 1,400 tokens | not compared |
+
+`info --ctx 8192` estimates 3.32 GiB for the 4B (weights 2.54, KV 0.25, state 0.05, fixed 0.48) and 1.08 GiB for the 0.8B. With a `.qsc` file present both stock and PR 424 load it; PR 424's change is to write that file on the first run instead of laying the weights out in memory each time, which on this machine cuts time to ready from 6.0 s to 2.1 s. Burst-lookup drafting gave the 4B server nothing over plain decode on these first replies (24.2 against 25.2 tok/s cool).
 
 ---
 
-## Fanless sustained decode and memory footprint
+## Kernel changes measured on this chip: none faster
 
-Pending.
+All comparisons alternate the two builds inside one session. The GPU was hot during these sessions, which lowers both sides alike.
+
+| Change | Result on the M2 Air |
+| --- | --- |
+| One row per simdgroup, [PR 421](https://github.com/lunaroute/lunatic-local/pull/421) at `179318a5` against the stock tile | 4B 53.14 to 53.83 ms (1.013, one row faster in 4 of 10 runs); 0.8B 10.12 to 9.92 ms (0.981, faster in 7 of 10). No gain. |
+| Load-ahead by two iterations in the Q4_K loop of `gemv_kq.metal` | 4B 48.03 and 49.13 ms against 51.38 and 51.87; 0.8B 9.64 to 10.77 against 10.23 to 10.80. Slower. |
+| Staging 8 or 4 blocks per tile instead of 16 | Single-step matvec arm 43.6 ms against 56.9 and 57.1. Slower. |
+| Reading each lane's activation bytes from device memory instead of staging them through threadgroup memory (standalone copy of the loop) | 22 to 28 percent slower at 64 to 8,192 threadgroups. |
+| Metal 3 command queue against Metal 4 | No difference. |
+
+Microbenchmarks behind the reading ([receipts](receipts/plan-001/m2-air/README.md)):
+
+- The real shader, compiled from `gemv_kq.metal` and dispatched from a plain `MTLComputeCommandEncoder` with the engine's layout and random data, takes 191 µs for 576 threadgroups of 16 rows at K = 2560 (69.5 GB/s) and 669 µs for 2,048 (70.5 GB/s). Through the engine's own pipeline in the hot session the same shape took 268 µs at 512 threadgroups (43.9 GB/s). The grid-rate curve from the engine pipeline (`gemv_kq_grid_curve` on branch `tmp/m2air-knobs`) is a hot-session measurement.
+- A synthetic kernel with the matvec's access pattern (16 rows per threadgroup, two rows per lane, one 8-byte code load and one 16-byte parameter load per row per iteration) and its block math reads 87 to 103 GB/s at 576 to 8,192 threadgroups, with or without a 9.7 KiB threadgroup buffer. The access pattern, the math between loads and the threadgroup memory size do not hold the real kernel back.
+- A dependent-load probe with a 16 KiB threadgroup buffer ran only 10 threadgroups of 256 threads at once on the 10 cores. The static buffer size was the same in every variant of that probe, so it measures one point, not the per-core threadgroup memory of an `Apple8` core.
 
 ---
 
-## Prefill on the M2 Air
+## Measurement rules for this machine
 
-Pending.
+1. Before an absolute number, leave the GPU and the CPU idle for at least 8 minutes and check for `ScreensharingAgent`, Botnet jobs (`engine-scratch` under `~/Library/Application Support/Botnet/Supervisor`) and builds. `borg locks` shows Botnet's GPU lock; `heavy.sh --quiet` does not.
+2. Keep one comparison inside a few minutes and alternate the two builds; the decay starts about three minutes into continuous load.
+3. For a sustained rate, measure the last third of a run that is at least five minutes long.
+4. `memstream 1 256 8192` or `0.5 256 8192` measures the streaming read here; `4 256 4096` does not.
+5. Take the GPU lock for a whole batch (`lockf -t 7200 /tmp/qween-gpu.lock bash <script>`), not per command: Botnet jobs arrive in sequences and a batch that re-queues per command waits behind every one of them.

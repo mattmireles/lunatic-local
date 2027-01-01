@@ -1,0 +1,25 @@
+15:59:05 Qwen3.5-4B-Q4_K_M.gguf run 1 PF=0: matvecs only: 37.8 ms/token (436 dispatches) recorded     47.052  matvecs      44.965  
+15:59:17 Qwen3.5-4B-Q4_K_M.gguf run 1 PF=1: matvecs only: 50.5 ms/token (436 dispatches) recorded     54.793  matvecs      51.235  
+15:59:30 Qwen3.5-4B-Q4_K_M.gguf run 1 PF=2: matvecs only: 53.2 ms/token (436 dispatches) recorded     61.442  matvecs      57.546  
+15:59:40 Qwen3.5-4B-Q4_K_M.gguf run 2 PF=0: matvecs only: 45.4 ms/token (436 dispatches) recorded     50.491  matvecs      46.961  
+15:59:52 Qwen3.5-4B-Q4_K_M.gguf run 2 PF=1: matvecs only: 47.4 ms/token (436 dispatches) recorded     55.983  matvecs      53.615  
+16:00:04 Qwen3.5-4B-Q4_K_M.gguf run 2 PF=2: matvecs only: 52.7 ms/token (436 dispatches) recorded     57.381  matvecs      52.791  
+16:00:14 Qwen3.5-4B-Q4_K_M.gguf run 3 PF=0: matvecs only: 44.6 ms/token (436 dispatches) recorded     49.132  matvecs      45.764  
+16:00:27 Qwen3.5-4B-Q4_K_M.gguf run 3 PF=1: matvecs only: 51.5 ms/token (436 dispatches) recorded     60.295  matvecs      56.531  
+16:00:38 Qwen3.5-4B-Q4_K_M.gguf run 3 PF=2: matvecs only: 46.7 ms/token (436 dispatches) recorded     51.384  matvecs      47.803  
+16:00:48 Qwen3.5-4B-Q4_K_M.gguf run 4 PF=0: matvecs only: 42.1 ms/token (436 dispatches) recorded     48.034  matvecs      44.749  
+16:01:00 Qwen3.5-4B-Q4_K_M.gguf run 4 PF=1: matvecs only: 52.1 ms/token (436 dispatches) recorded     58.423  matvecs      54.570  
+16:01:11 Qwen3.5-4B-Q4_K_M.gguf run 4 PF=2: matvecs only: 46.5 ms/token (436 dispatches) recorded     51.873  matvecs      47.972  
+16:01:14 Qwen3.5-0.8B-Q4_K_M.gguf run 1 PF=0: matvecs only: 7.5 ms/token (328 dispatches) recorded     9.637  matvecs      7.814  
+16:01:16 Qwen3.5-0.8B-Q4_K_M.gguf run 1 PF=1: matvecs only: 7.8 ms/token (328 dispatches) recorded     9.955  matvecs      8.118  
+16:01:19 Qwen3.5-0.8B-Q4_K_M.gguf run 1 PF=2: matvecs only: 7.7 ms/token (328 dispatches) recorded     10.234  matvecs      8.371  
+16:01:21 Qwen3.5-0.8B-Q4_K_M.gguf run 2 PF=0: matvecs only: 7.5 ms/token (328 dispatches) recorded     10.034  matvecs      8.340  
+16:01:24 Qwen3.5-0.8B-Q4_K_M.gguf run 2 PF=1: matvecs only: 8.5 ms/token (328 dispatches) recorded     11.168  matvecs      9.235  
+16:01:27 Qwen3.5-0.8B-Q4_K_M.gguf run 2 PF=2: matvecs only: 8.1 ms/token (328 dispatches) recorded     10.297  matvecs      8.378  
+16:01:29 Qwen3.5-0.8B-Q4_K_M.gguf run 3 PF=0: matvecs only: 7.9 ms/token (328 dispatches) recorded     10.199  matvecs      8.400  
+16:01:32 Qwen3.5-0.8B-Q4_K_M.gguf run 3 PF=1: matvecs only: 8.9 ms/token (328 dispatches) recorded     11.124  matvecs      9.125  
+16:01:35 Qwen3.5-0.8B-Q4_K_M.gguf run 3 PF=2: matvecs only: 8.5 ms/token (328 dispatches) recorded     10.796  matvecs      8.781  
+16:01:37 Qwen3.5-0.8B-Q4_K_M.gguf run 4 PF=0: matvecs only: 8.4 ms/token (328 dispatches) recorded     10.769  matvecs      8.898  
+16:01:40 Qwen3.5-0.8B-Q4_K_M.gguf run 4 PF=1: matvecs only: 8.7 ms/token (328 dispatches) recorded     11.189  matvecs      9.281  
+16:01:43 Qwen3.5-0.8B-Q4_K_M.gguf run 4 PF=2: matvecs only: 8.4 ms/token (328 dispatches) recorded     10.662  matvecs      8.647  
+LOADAHEAD_DONE
