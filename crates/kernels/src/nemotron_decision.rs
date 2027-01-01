@@ -88,6 +88,21 @@ pub fn attn_long_context(gpu: &Gpu, head_dim: u32) -> bool {
     std::env::var("LUNATIC_DEC_ATTN").as_deref() == Ok("1")
 }
 
+/// States of at most this many tokens may use [`attn_long_context`]'s path; longer ones keep the
+/// tile path, because on a 100,000-token state whose tile-path answers sat at the threshold it
+/// changed two of three choices (probabilities by up to 0.066), while at 8K to 32K tokens it
+/// kept every choice of the frozen set.
+pub const ATTENTION_LONG_CONTEXT_MAX_TOKENS: u32 = 32_768;
+
+/// [`ATTENTION_LONG_CONTEXT_MAX_TOKENS`], or `LUNATIC_DEC_ATTN_MAX_TOKENS` when it names a
+/// smaller limit.
+pub fn attention_long_context_max_tokens() -> u32 {
+    std::env::var("LUNATIC_DEC_ATTN_MAX_TOKENS")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .map_or(ATTENTION_LONG_CONTEXT_MAX_TOKENS, |v| v.min(ATTENTION_LONG_CONTEXT_MAX_TOKENS))
+}
+
 
 
 pub fn pipe_nd_attn(
@@ -99,9 +114,24 @@ pub fn pipe_nd_attn(
     out_f16: &Buf,
     seg_table: &Buf,
 ) -> Result<Pipe> {
+    pipe_nd_attn_with(gpu, head_dim, q_f16, k_f16, v_f16, out_f16, seg_table, attn_long_context(gpu, head_dim))
+}
+
+/// As [`pipe_nd_attn`], with the Neural-Accelerator path (`long_context`) selected explicitly, so
+/// an engine can hold one pipe of each kind and choose per request.
+#[allow(clippy::too_many_arguments)]
+pub fn pipe_nd_attn_with(
+    gpu: &Gpu,
+    head_dim: u32,
+    q_f16: &Buf,
+    k_f16: &Buf,
+    v_f16: &Buf,
+    out_f16: &Buf,
+    seg_table: &Buf,
+    long_context: bool,
+) -> Result<Pipe> {
     let br = attn_br_for_hd(head_dim);
-    // The long-context Neural-Accelerator path (SPEC_2 = 1) covers four query tiles per threadgroup.
-    let long_ctx = attn_long_context(gpu, head_dim);
+    let long_ctx = long_context;
     let specs_3 = [(0, head_dim), (1, br), (2, 1u32)];
     let specs_mac = [(0, head_dim), (1, br)];
     let specs_vk = [(0, head_dim)];

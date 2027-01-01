@@ -10,7 +10,7 @@ use anyhow::{bail, Context, Result};
 use gguf::Gguf;
 use kernels::inkling::{pipe_gemm_kq, PcGemm};
 use kernels::nemotron_decision::{
-    attn_br, nd_op_push, pipe_nd_attn, pipe_nd_op, PcNdAttn, ND_OP_GATHER_NORM_F16,
+    attn_br, attn_long_context, nd_op_push, pipe_nd_attn_with, pipe_nd_op, PcNdAttn, ND_OP_GATHER_NORM_F16,
     ND_OP_RES_ADD_RMSNORM_F16, ND_OP_RMSNORM_F16, ND_OP_ROPE_QK_F16, ND_OP_SWIGLU_F16,
 };
 use kernels::qwen4::{canonical_mm_fmt, pipe_q4_mm_acc_grid, q4_op_push, PcQ4Mm};
@@ -227,6 +227,8 @@ struct NdWorkspace {
     i_ro_pos: usize,
     i_ro_f32: usize,
     pipes: Vec<Pipe>,
+    /// The attention pipe on the Neural Accelerators (`LUNATIC_DEC_ATTN=1`), if one was built.
+    attn_long: Option<usize>,
     steps: Vec<OpTemplate>,
     cached_key: Option<(u32, u32, u32, u32)>,
     cached_cmd: Option<RecordedCmd>,
@@ -281,6 +283,7 @@ impl NdWorkspace {
         let i_q8_ff = alloc_bytes(&mut bufs, gpu, if use_i8 { (cap_n * ff) as u64 } else { 4 })?;
         let i_sa_ff = alloc_f32(&mut bufs, gpu, if use_i8 { cap_n * (ff / 32).max(1) } else { 1 })?;
 
+        let mut attn_long: Option<usize> = None;
         let mut pipes = Vec::with_capacity(layers.len() * 20 + 8);
         let mut steps = Vec::with_capacity(layers.len() * 14 + 4);
         let d = &keep[i_dummy];
@@ -370,7 +373,9 @@ impl NdWorkspace {
             }
 
             {
-                let p = pipe_nd_attn(
+                // The tile pipe, whatever LUNATIC_DEC_ATTN says: it is the default and it serves
+                // every state longer than the measured length.
+                let p = pipe_nd_attn_with(
                     gpu,
                     hd,
                     &bufs[i_q16],
@@ -378,12 +383,31 @@ impl NdWorkspace {
                     &bufs[i_v16],
                     &bufs[i_attn16],
                     &bufs[i_segs],
+                    false,
                 )?;
                 pipes.push(p);
                 steps.push(OpTemplate::Attn {
                     pi: pipes.len() - 1,
                     bar: true,
                 });
+                // A second attention pipe on the Neural Accelerators, used for states within the
+                // measured length when LUNATIC_DEC_ATTN=1 selects it.
+                attn_long = if attn_long_context(gpu, hd) {
+                    let p = pipe_nd_attn_with(
+                        gpu,
+                        hd,
+                        &bufs[i_q16],
+                        &bufs[i_k16],
+                        &bufs[i_v16],
+                        &bufs[i_attn16],
+                        &bufs[i_segs],
+                        true,
+                    )?;
+                    pipes.push(p);
+                    Some(pipes.len() - 1)
+                } else {
+                    None
+                };
             }
 
             {
@@ -521,6 +545,7 @@ impl NdWorkspace {
             i_ro_f32,
             pipes,
             steps,
+            attn_long,
             cached_key: None,
             cached_cmd: None,
         })
@@ -540,6 +565,7 @@ impl NdWorkspace {
             let mut pushes = Vec::with_capacity(self.steps.len());
             let mut meta = Vec::with_capacity(self.steps.len());
             let attn_scale = 1.0 / (cfg.head_dim as f32).sqrt();
+        let attn_long = self.attn_long;
 
             for st in &self.steps {
                 match st {
@@ -592,7 +618,13 @@ impl NdWorkspace {
                             scale: attn_scale,
                         };
                         pushes.push(bytemuck::bytes_of(&pc).to_vec());
-                        meta.push((*pi, max_q_tiles.max(1), cfg.n_head, n_segs, *bar));
+                        // The Neural-Accelerator pipe serves states within the measured length; the
+                        // tile pipe serves everything longer, whatever the variable says.
+                        let pi_use = match attn_long {
+                            Some(p) if n_tok <= kernels::nemotron_decision::attention_long_context_max_tokens() => p,
+                            _ => *pi,
+                        };
+                        meta.push((pi_use, max_q_tiles.max(1), cfg.n_head, n_segs, *bar));
                     }
                 }
             }
