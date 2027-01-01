@@ -123,8 +123,16 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to the current head `6360ab15`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 32,000 tokens | 32,768 | 184.2 s stock -> 121.6 s kernel (medians of nine frozen cases; every case 1.45-1.52x faster) | — | ~6.2 GB resident, zero new swap-outs |
 | Qwen4-35B-A3B UD-IQ4_XS | 60,000+ tokens | 62,048+ | not attempted: 30K already holds 22.7 GB of 32 GB | — | — |
 
+- Correction (2027-01-01): the stalls recorded in this paragraph, and the "wired about 12 GB"
+  figure, were caused by a leftover Decision-8B server from this lane's own footprint measurement
+  that held 7.5 GB of GPU memory, not by the layout or the request. With it stopped, three
+  questions in one request at a 16,035-token state run at about 6 GB resident with zero new
+  swap-outs: on the PR 452 binary, nine frozen cases give no answer change across all 27 answers,
+  a largest probability change of 0.0011, and a median 59.8 s stock against 41.0 s with
+  `LUNATIC_DEC_ATTN=1` (1.46x). The tightest margin in that set is the urgency score on case 70
+  (+0.06), which keeps its answer on both paths. The original 8K paragraph follows.
 - The PR 452 gate script with the default StateSeesOwnQuestions layout could not run at 8K on
-  this Mac: it packs the state once per question, wired about 12 GB and stalled three times.
+  this Mac: it packs the state once per question, and stalled three times.
   With `LUNATIC_NEMOTRON_DECISION_LAYOUT=state_sees_no_questions` on both arms it completes:
   27 frozen cases at an 8,035-token state give 0 flips, max probability delta 0.00096 (nine
   cases with margins at or below 0.14 all keep the stock pick), and 16.1-16.4 s with the
@@ -201,7 +209,8 @@ post-scaling added to `qwen4_mm`. Inkling prefill spends 58% in the grouped expe
   70 at 0.519 on stock, case 16 at 0.438) each move by under 0.001. The gate took about 84 minutes
   end to end (nine stock requests, about 184 s each, then nine kernel requests, about 122 s each).
   The PR 452 paragraph further up records the older head `42ff7762` and is kept as history, not as a
-  current row. Eight-question runs above 8K are still unrun.
+  current row. Three questions in one 16K request are now measured (see the correction above the
+  PR 452 paragraph). Eight-question runs above 8K are still unrun.
 - Coding tier: Qwen4-35B-A3B beyond 30K does not fit this Mac. Qwen3.5-27B IQ4_XS at 30K is now
   measured (table above): 221.2 s to first token and 9.4-9.8 tok/s decode, which is 0.98-1.02x this
   model's memory floor, so plain decode has nothing left to gain on it and only a draft model can.
