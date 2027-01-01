@@ -1092,13 +1092,14 @@ pub fn format_systemone_response(
     answers: &[DecisionAnswer],
     input_tokens: usize,
     output_tokens: usize,
-) -> Value {
+) -> Result<Value, DecisionErr> {
+    // An evaluator that returns fewer (or more) answers than questions is an internal defect: refuse it
+    // rather than silently dropping questions in the `zip` below.
     if questions.len() != answers.len() {
-        return DecisionErr::systemone_bad(
+        return Err(DecisionErr::systemone_bad(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("expected {} decision answers, got {}", questions.len(), answers.len()),
-        )
-        .body;
+        ));
     }
     let mut ans_map = Map::new();
     for (q, a) in questions.iter().zip(answers.iter()) {
@@ -1170,14 +1171,14 @@ pub fn format_systemone_response(
         };
         ans_map.insert(qname, val);
     }
-    json!({
+    Ok(json!({
         "model": model_name,
         "answers": ans_map,
         "usage": {
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
         }
-    })
+    }))
 }
 
 // ---- Prompt builder & single-pass calibrated logit evaluator ----
@@ -2967,9 +2968,10 @@ mod tests {
     #[test]
     fn systemone_response_rejects_mismatched_answer_count() {
         let questions = [mk_choice("city", &["Porto", "Lima"])];
-        let response = format_systemone_response("test", &questions, &[], 0, 0);
-        assert_eq!(response["detail"], "expected 1 decision answers, got 0");
-        assert!(response.get("answers").is_none());
+        let err = format_systemone_response("test", &questions, &[], 0, 0).unwrap_err();
+        assert_eq!(err.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(err.body["detail"], "expected 1 decision answers, got 0");
+        assert!(err.body.get("answers").is_none());
     }
 
     fn mk_choice(id: &str, keys: &[&str]) -> DecisionQuestion {

@@ -222,7 +222,7 @@ fn systemone_json_multipart_and_image_validation() {
             _ => unreachable!(),
         }
     }
-    let resp = format_systemone_response("Flint-v1.1", &parsed.questions, &answers, 80, 3);
+    let resp = format_systemone_response("Flint-v1.1", &parsed.questions, &answers, 80, 3).unwrap();
     assert_eq!(resp["answers"]["billing"]["type"], "noul");
     assert_eq!(resp["answers"]["billing"]["noul"], 0.97);
     assert_eq!(resp["answers"]["dept"]["choice"], "billing");
