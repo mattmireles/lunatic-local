@@ -7,6 +7,11 @@
 use crate::decider_b256;
 use crate::flint::read_weight_scale_scalar;
 use crate::moe_stream::HostEmbTable;
+use crate::nemotron_decision_state::{
+    detect_shared_state_plan, kv_scratch_bytes, state_cache_fingerprint as compute_state_cache_fingerprint,
+    DecisionStateKvCache, SharedStatePlan, StateCacheKey, STATE_CACHE_KERNEL_VERSION,
+    STATE_CACHE_LAYOUT_SHARED,
+};
 use crate::nemotron_decision::{yarn_inv_freqs, DecisionSegment, NemotronDecisionConfig};
 use anyhow::{bail, Context, Result};
 use gguf::Gguf;
@@ -426,6 +431,39 @@ struct NdLayerW {
     w_down: NdDenseW,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NdKvMode {
+    /// Normal graph that can optionally capture state K/V into an engine-owned cache.
+    Capture,
+    /// Suffix-only graph whose attention reads combined state+suffix K/V scratch.
+    Suffix,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum BufRef {
+    Workspace(usize),
+    CacheK(usize),
+    CacheV(usize),
+}
+
+enum PreparedStep {
+    Dispatch {
+        pi: usize,
+        push_idx: usize,
+        gx: u32,
+        gy: u32,
+        gz: u32,
+        bar: bool,
+    },
+    Copy {
+        src: BufRef,
+        src_off: u64,
+        dst: BufRef,
+        dst_off: u64,
+        bytes: u64,
+    },
+}
+
 enum OpTemplate {
     Mm {
         pi: usize,
@@ -456,6 +494,12 @@ enum OpTemplate {
         pi: usize,
         bar: bool,
     },
+    /// Per-layer K/V transfer between the workspace and the engine-owned state cache or the
+    /// suffix graph's combined K/V scratch. Capture mode copies workspace K16/V16 into the cache;
+    /// Suffix mode copies cached state K/V plus suffix K/V into the combined attention buffers.
+    KvCopy {
+        layer: usize,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -474,9 +518,16 @@ struct NdWorkspace {
     i_segs: usize,
     i_ro_pos: usize,
     i_ro_f32: usize,
+    i_k16: usize,
+    i_v16: usize,
     pipes: Vec<Pipe>,
     steps: Vec<OpTemplate>,
-    cached_key: Option<(u32, u32, u32, u32)>,
+    kv_mode: NdKvMode,
+    kv_scratch: Option<(usize, usize)>,
+    kv_scratch_rows: usize,
+    i_k_attn: usize,
+    i_v_attn: usize,
+    cached_key: Option<(u32, u32, u32, u32, u64)>,
     /// Chained (watchdog-sized) submissions rather than one giant command buffer: a single queue
     /// submit longer than the Xe (~5 s) or amdgpu (~2 s) job watchdog resets the device.
     cached_cmd: Option<RecordedChain>,
@@ -500,6 +551,10 @@ impl NdWorkspace {
         self.cap_n = 0;
         self.cap_segs = 0;
         self.cap_b = 0;
+        self.kv_scratch = None;
+        self.kv_scratch_rows = 0;
+        self.i_k_attn = 0;
+        self.i_v_attn = 0;
     }
 
     fn build(
@@ -516,6 +571,78 @@ impl NdWorkspace {
         cap_segs: usize,
         cap_b: usize,
         use_b256: bool,
+    ) -> Result<Self> {
+        Self::build_with_kv(
+            gpu,
+            cfg,
+            keep,
+            layers,
+            i_dummy,
+            i_tab,
+            i_inv_freq,
+            i_out_norm,
+            yarn_attn_factor,
+            cap_n,
+            cap_segs,
+            cap_b,
+            use_b256,
+            NdKvMode::Capture,
+            0,
+        )
+    }
+
+    fn build_suffix(
+        gpu: &Gpu,
+        cfg: &NemotronDecisionConfig,
+        keep: &[Buf],
+        layers: &[NdLayerW],
+        i_dummy: usize,
+        i_tab: usize,
+        i_inv_freq: usize,
+        i_out_norm: usize,
+        yarn_attn_factor: f32,
+        cap_n: usize,
+        cap_segs: usize,
+        cap_b: usize,
+        kv_scratch_rows: usize,
+        use_b256: bool,
+    ) -> Result<Self> {
+        Self::build_with_kv(
+            gpu,
+            cfg,
+            keep,
+            layers,
+            i_dummy,
+            i_tab,
+            i_inv_freq,
+            i_out_norm,
+            yarn_attn_factor,
+            cap_n,
+            cap_segs,
+            cap_b,
+            use_b256,
+            NdKvMode::Suffix,
+            kv_scratch_rows,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_with_kv(
+        gpu: &Gpu,
+        cfg: &NemotronDecisionConfig,
+        keep: &[Buf],
+        layers: &[NdLayerW],
+        i_dummy: usize,
+        i_tab: usize,
+        i_inv_freq: usize,
+        i_out_norm: usize,
+        yarn_attn_factor: f32,
+        cap_n: usize,
+        cap_segs: usize,
+        cap_b: usize,
+        use_b256: bool,
+        kv_mode: NdKvMode,
+        kv_scratch_rows: usize,
     ) -> Result<Self> {
         let e = cfg.n_embd as usize;
         let qd = cfg.q_dim() as usize;
@@ -549,6 +676,16 @@ impl NdWorkspace {
         let i_q8_ff = alloc_bytes(&mut bufs, gpu, if use_i8 { (cap_n * ff) as u64 } else { 4 })?;
         let i_sa_ff = alloc_f32(&mut bufs, gpu, if use_i8 { cap_n * (ff / 32).max(1) } else { 1 })?;
         let use_b = use_i8 && use_b256;
+        let kv_scratch = if kv_mode == NdKvMode::Suffix {
+            let row_bytes = (kvd / 2) * std::mem::size_of::<u32>();
+            let bytes = (kv_scratch_rows as u64).saturating_mul(row_bytes as u64);
+            let ik = alloc_bytes(&mut bufs, gpu, bytes)?;
+            let iv = alloc_bytes(&mut bufs, gpu, bytes)?;
+            Some((ik, iv))
+        } else {
+            None
+        };
+        let (i_k_attn, i_v_attn) = kv_scratch.unwrap_or((i_k16, i_v16));
 
         let mut pipes = Vec::with_capacity(layers.len() * 20 + 8);
         let mut steps = Vec::with_capacity(layers.len() * 14 + 4);
@@ -656,14 +793,15 @@ impl NdWorkspace {
                     bar: true,
                 });
             }
+            steps.push(OpTemplate::KvCopy { layer: il });
 
             {
                 let p = pipe_nd_attn(
                     gpu,
                     hd,
                     &bufs[i_q16],
-                    &bufs[i_k16],
-                    &bufs[i_v16],
+                    &bufs[i_k_attn],
+                    &bufs[i_v_attn],
                     &bufs[i_attn16],
                     &bufs[i_segs],
                 )?;
@@ -816,12 +954,24 @@ impl NdWorkspace {
             i_segs,
             i_ro_pos,
             i_ro_f32,
+            i_k16,
+            i_v16,
             pipes,
             steps,
+            kv_mode,
+            kv_scratch,
+            kv_scratch_rows,
+            i_k_attn,
+            i_v_attn,
             cached_key: None,
             cached_cmd: None,
         };
-        debug_assert_eq!(ws.bytes(), estimate_workspace_bytes(gpu, cfg, cap_n, cap_segs, cap_b));
+        let mut expected = estimate_workspace_bytes(gpu, cfg, cap_n, cap_segs, cap_b);
+        if kv_scratch.is_some() {
+            let rows = kv_scratch_rows.saturating_mul((kvd / 2) * std::mem::size_of::<u32>());
+            expected = expected.saturating_add((rows.max(4) as u64).saturating_mul(2));
+        }
+        debug_assert_eq!(ws.bytes(), expected);
         Ok(ws)
     }
 
@@ -833,11 +983,17 @@ impl NdWorkspace {
         max_q_tiles: u32,
         n_segs: u32,
         n_ro: u32,
+        cache: Option<&DecisionStateKvCache>,
     ) -> Result<()> {
-        let key = (n_tok, max_q_tiles, n_segs, n_ro);
+        let kv_tag = match (self.kv_mode, cache) {
+            (NdKvMode::Capture, Some(cache)) => (cache.generation() << 2) | 1,
+            (NdKvMode::Suffix, Some(cache)) => (cache.generation() << 2) | 2,
+            _ => 0,
+        };
+        let key = (n_tok, max_q_tiles, n_segs, n_ro, kv_tag);
         if self.cached_key != Some(key) {
-            let mut pushes = Vec::with_capacity(self.steps.len());
-            let mut meta = Vec::with_capacity(self.steps.len());
+            let mut pushes: Vec<Vec<u8>> = Vec::with_capacity(self.steps.len());
+            let mut prepared: Vec<PreparedStep> = Vec::with_capacity(self.steps.len());
             let attn_scale = 1.0 / (cfg.head_dim as f32).sqrt();
 
             for st in &self.steps {
@@ -861,8 +1017,9 @@ impl NdWorkspace {
                             };
                             pushes.push(bytemuck::bytes_of(&pc).to_vec());
                         }
+                        let push_idx = pushes.len() - 1;
                         let (gx, gy) = if *swap { (n_tok.div_ceil(*bn), m.div_ceil(*bm)) } else { (m.div_ceil(*bm), n_tok.div_ceil(*bn)) };
-                        meta.push((*pi, gx, gy, 1u32, *bar));
+                        prepared.push(PreparedStep::Dispatch { pi: *pi, push_idx, gx, gy, gz: 1, bar: *bar });
                     }
                     OpTemplate::Quant { pi, k, bar, b256 } => {
                         if *b256 {
@@ -877,10 +1034,12 @@ impl NdWorkspace {
                                 0.0,
                                 0.0,
                             ));
-                            meta.push((*pi, gx, 1u32, 1u32, *bar));
+                            let push_idx = pushes.len() - 1;
+                            prepared.push(PreparedStep::Dispatch { pi: *pi, push_idx, gx, gy: 1, gz: 1, bar: *bar });
                         } else {
                             pushes.push(q4_op_push(VIT_OP_QUANT_Q8, *k, 0, 0, 0, 0, 0.0, 0.0));
-                            meta.push((*pi, 1u32, n_tok, 1u32, *bar));
+                            let push_idx = pushes.len() - 1;
+                            prepared.push(PreparedStep::Dispatch { pi: *pi, push_idx, gx: 1, gy: n_tok, gz: 1, bar: *bar });
                         }
                     }
                     OpTemplate::Op {
@@ -891,11 +1050,12 @@ impl NdWorkspace {
                         bar,
                     } => {
                         pushes.push(push.clone());
+                        let push_idx = pushes.len() - 1;
                         let gy = match gy_mode {
                             GyMode::Tokens => n_tok,
                             GyMode::Readouts => n_ro,
                         };
-                        meta.push((*pi, *gx, gy, 1u32, *bar));
+                        prepared.push(PreparedStep::Dispatch { pi: *pi, push_idx, gx: *gx, gy, gz: 1, bar: *bar });
                     }
                     OpTemplate::Attn { pi, bar } => {
                         let pc = PcNdAttn {
@@ -906,30 +1066,132 @@ impl NdWorkspace {
                             scale: attn_scale,
                         };
                         pushes.push(bytemuck::bytes_of(&pc).to_vec());
-                        meta.push((*pi, max_q_tiles.max(1), cfg.n_head, n_segs, *bar));
+                        let push_idx = pushes.len() - 1;
+                        prepared.push(PreparedStep::Dispatch {
+                            pi: *pi,
+                            push_idx,
+                            gx: max_q_tiles.max(1),
+                            gy: cfg.n_head,
+                            gz: n_segs,
+                            bar: *bar,
+                        });
+                    }
+                    OpTemplate::KvCopy { layer } => {
+                        let row_bytes = (cfg.kv_dim() as u64) * 2;
+                        match (self.kv_mode, cache) {
+                            (NdKvMode::Capture, Some(cache)) => {
+                                anyhow::ensure!(
+                                    *layer < cache.num_layers(),
+                                    "state cache layer {layer} out of range"
+                                );
+                                let bytes = cache.state_len() as u64 * row_bytes;
+                                if bytes > 0 {
+                                    prepared.push(PreparedStep::Copy {
+                                        src: BufRef::Workspace(self.i_k16),
+                                        src_off: 0,
+                                        dst: BufRef::CacheK(*layer),
+                                        dst_off: 0,
+                                        bytes,
+                                    });
+                                    prepared.push(PreparedStep::Copy {
+                                        src: BufRef::Workspace(self.i_v16),
+                                        src_off: 0,
+                                        dst: BufRef::CacheV(*layer),
+                                        dst_off: 0,
+                                        bytes,
+                                    });
+                                }
+                            }
+                            (NdKvMode::Suffix, Some(cache)) => {
+                                let Some((ik, iv)) = self.kv_scratch else {
+                                    bail!("suffix KvCopy without combined K/V scratch buffers");
+                                };
+                                anyhow::ensure!(
+                                    *layer < cache.num_layers(),
+                                    "state cache layer {layer} out of range"
+                                );
+                                let state_bytes = cache.state_len() as u64 * row_bytes;
+                                let suffix_bytes = n_tok as u64 * row_bytes;
+                                let rows = cache.state_len() as u64 + n_tok as u64;
+                                anyhow::ensure!(
+                                    rows * (cfg.kv_dim() as u64 / 2) * 4 <= self.bufs[ik].size,
+                                    "suffix K/V scratch overflow"
+                                );
+                                prepared.push(PreparedStep::Copy {
+                                    src: BufRef::CacheK(*layer),
+                                    src_off: 0,
+                                    dst: BufRef::Workspace(ik),
+                                    dst_off: 0,
+                                    bytes: state_bytes,
+                                });
+                                prepared.push(PreparedStep::Copy {
+                                    src: BufRef::CacheV(*layer),
+                                    src_off: 0,
+                                    dst: BufRef::Workspace(iv),
+                                    dst_off: 0,
+                                    bytes: state_bytes,
+                                });
+                                prepared.push(PreparedStep::Copy {
+                                    src: BufRef::Workspace(self.i_k16),
+                                    src_off: 0,
+                                    dst: BufRef::Workspace(ik),
+                                    dst_off: state_bytes,
+                                    bytes: suffix_bytes,
+                                });
+                                prepared.push(PreparedStep::Copy {
+                                    src: BufRef::Workspace(self.i_v16),
+                                    src_off: 0,
+                                    dst: BufRef::Workspace(iv),
+                                    dst_off: state_bytes,
+                                    bytes: suffix_bytes,
+                                });
+                            }
+                            (NdKvMode::Capture, None) => {}
+                            (NdKvMode::Suffix, None) => {
+                                bail!("suffix workspace requires an engine state cache");
+                            }
+                        }
                     }
                 }
             }
 
-            let items: Vec<Item> = meta
-                .iter()
-                .zip(pushes.iter())
-                .map(|(&(pi, gx, gy, gz, bar), p)| Item::Dispatch3(&self.pipes[pi], p, gx, gy, gz, bar))
-                .collect();
-            // Split into watchdog-sized submissions on Linux so one compute submission stays
-            // under amdgpu's 2 s ring timeout and Intel Xe's 5 s job timeout.
-            let batch = if cfg!(target_os = "macos") {
-                items.len().max(1)
-            } else {
-                (32 * 1024 / n_tok.max(1) as usize).clamp(16, 32)
+            let recorded = {
+                let items: Vec<Item> = prepared
+                    .iter()
+                    .map(|p| match p {
+                        PreparedStep::Dispatch { pi, push_idx, gx, gy, gz, bar } => {
+                            Item::Dispatch3(&self.pipes[*pi], &pushes[*push_idx], *gx, *gy, *gz, *bar)
+                        }
+                        PreparedStep::Copy { src, src_off, dst, dst_off, bytes } => {
+                            let cache = cache.expect("cache-backed copy requires a state cache");
+                            let resolve = |r: BufRef| -> &Buf {
+                                match r {
+                                    BufRef::Workspace(i) => &self.bufs[i],
+                                    BufRef::CacheK(l) => cache.layer_k(l),
+                                    BufRef::CacheV(l) => cache.layer_v(l),
+                                }
+                            };
+                            Item::Copy(resolve(*src), *src_off, resolve(*dst), *dst_off, *bytes)
+                        }
+                    })
+                    .collect();
+                // Split into watchdog-sized submissions on Linux so one compute submission stays
+                // under amdgpu's 2 s ring timeout and Intel Xe's 5 s job timeout.
+                let batch = if cfg!(target_os = "macos") {
+                    items.len().max(1)
+                } else {
+                    (32 * 1024 / n_tok.max(1) as usize).clamp(16, 32)
+                };
+                gpu.record_chain(&items, batch)?
             };
-            self.cached_cmd = Some(gpu.record_chain(&items, batch)?);
+            self.cached_cmd = Some(recorded);
             self.cached_key = Some(key);
         }
 
         let _ = gpu.submit_chain(self.cached_cmd.as_ref().unwrap())?;
         Ok(())
     }
+
 }
 
 /// GPU inference engine for `Nemotron-3.5-Decision-8B`.
@@ -951,6 +1213,13 @@ pub struct NemotronDecisionGpu {
     base_gpu_bytes: u64,
     ws: NdWorkspace,
     use_b256: bool,
+    /// Engine-owned single-entry exact state K/V cache (Metal-only, shared layout only).
+    state_cache: DecisionStateKvCache,
+    /// Suffix-only workspace paired with the cached state (kept across hits).
+    suffix_ws: Option<NdWorkspace>,
+    /// Model/sidecar/config/precision fingerprint included in every state-cache key.
+    state_cache_fingerprint: u64,
+    state_cache_enabled: bool,
 }
 
 pub use crate::nemotron_decision::read_decision_output_rows;
@@ -1038,6 +1307,10 @@ impl NemotronDecisionGpu {
                 heap as f64 / (1024.0 * 1024.0 * 1024.0),
             );
         }
+        let state_cache_fingerprint = compute_state_cache_fingerprint(g, cfg, sc);
+        let state_cache_enabled = std::env::var("LUNATIC_NEMOTRON_DECISION_STATE_CACHE")
+            .map(|v| v != "0")
+            .unwrap_or(true);
         Ok(Self {
             cfg: cfg.clone(),
             keep,
@@ -1054,7 +1327,341 @@ impl NemotronDecisionGpu {
             base_gpu_bytes,
             ws,
             use_b256,
+            state_cache: DecisionStateKvCache::new(),
+            suffix_ws: None,
+            state_cache_fingerprint,
+            state_cache_enabled,
         })
+    }
+
+    fn clear_state_cache(&mut self) {
+        // Drop the suffix graph first so its recorded commands release references to cache buffers.
+        self.suffix_ws = None;
+        self.state_cache.clear();
+    }
+
+    /// Enable or disable the in-memory state/K-V cache; disabling evicts any cached entry.
+    pub fn set_state_cache_enabled(&mut self, enabled: bool) {
+        self.state_cache_enabled = enabled;
+        if !enabled {
+            self.clear_state_cache();
+        }
+    }
+
+    /// `(hits, misses)` accumulated by the state/K-V cache since engine construction.
+    pub fn state_cache_stats(&self) -> (u64, u64) {
+        (self.state_cache.hits, self.state_cache.misses)
+    }
+
+    /// Ensure the normal workspace can hold this request. Used by both the uncached path and the
+    /// state-only capture pass.
+    fn ensure_ws_capacity(&mut self, gpu: &Gpu, n_tok: usize, n_segs: usize, n_ro: usize) -> Result<()> {
+        if n_tok <= self.ws.cap_n && n_segs <= self.ws.cap_segs && n_ro <= self.ws.cap_b {
+            return Ok(());
+        }
+        let old_n = self.ws.cap_n;
+        let old_segs = self.ws.cap_segs;
+        let old_b = self.ws.cap_b;
+        let new_n = workspace_growth_cap(n_tok, old_n);
+        let new_segs = n_segs.next_power_of_two().max(old_segs);
+        let new_b = n_ro.next_power_of_two().max(old_b);
+        let new_ws_bytes = estimate_workspace_bytes(gpu, &self.cfg, new_n, new_segs, new_b);
+        let heap = gpu.device_local_heap_bytes();
+        if !workspace_fits_in_heap(self.base_gpu_bytes, new_ws_bytes, heap) {
+            let limit = heap.saturating_mul(WORKSPACE_HEAP_MARGIN_PCT) / 100;
+            let projected = self.base_gpu_bytes.saturating_add(new_ws_bytes);
+            let message = format!(
+                "Nemotron-3.5-Decision request needs {:.2} GiB workspace for {n_tok} tokens; \
+                 projected {:.2} GiB > {:.2} GiB working-set limit (base {:.2} GiB, \
+                 {WORKSPACE_HEAP_MARGIN_PCT}% margin)",
+                new_ws_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+                projected as f64 / (1024.0 * 1024.0 * 1024.0),
+                limit as f64 / (1024.0 * 1024.0 * 1024.0),
+                self.base_gpu_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+            );
+            return Err(anyhow::Error::new(WorkspaceFitError { message }));
+        }
+        self.ws.release();
+        match NdWorkspace::build(
+            gpu,
+            &self.cfg,
+            &self.keep,
+            &self.layers,
+            self.i_dummy,
+            self.i_tab,
+            self.i_inv_freq,
+            self.i_out_norm,
+            self.yarn_attn_factor,
+            new_n,
+            new_segs,
+            new_b,
+            self.use_b256,
+        ) {
+            Ok(ws) => self.ws = ws,
+            Err(err) => {
+                match NdWorkspace::build(
+                    gpu,
+                    &self.cfg,
+                    &self.keep,
+                    &self.layers,
+                    self.i_dummy,
+                    self.i_tab,
+                    self.i_inv_freq,
+                    self.i_out_norm,
+                    self.yarn_attn_factor,
+                    old_n,
+                    old_segs,
+                    old_b,
+                    self.use_b256,
+                ) {
+                    Ok(old_ws) => self.ws = old_ws,
+                    Err(restore_err) => {
+                        return Err(err.context(format!(
+                            "also failed to restore previous NdWorkspace: {restore_err:#}"
+                        )));
+                    }
+                }
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    fn suffix_workspace_spec(
+        gpu: &Gpu,
+        cfg: &NemotronDecisionConfig,
+        plan: &SharedStatePlan,
+    ) -> (usize, usize, usize, usize, u64) {
+        let cap_n = workspace_growth_cap(plan.suffix_len, WORKSPACE_INITIAL_CAP_N);
+        let cap_segs = plan.suffix_segments.len().next_power_of_two().max(WORKSPACE_CAP_SEGS);
+        let cap_b = plan.suffix_readouts.len().next_power_of_two().max(WORKSPACE_CAP_B);
+        let kv_rows = plan.state_len.saturating_add(cap_n);
+        let bytes = estimate_workspace_bytes(gpu, cfg, cap_n, cap_segs, cap_b)
+            .saturating_add(kv_scratch_bytes(cfg, kv_rows));
+        (cap_n, cap_segs, cap_b, kv_rows, bytes)
+    }
+
+    /// Ensure the suffix-only workspace exists and has room for this question set. Returns `false`
+    /// when the cache + suffix workspace would exceed the working-set guard.
+    fn ensure_suffix_workspace(&mut self, gpu: &Gpu, plan: &SharedStatePlan) -> Result<bool> {
+        let (cap_n, cap_segs, cap_b, kv_rows, ws_bytes) =
+            Self::suffix_workspace_spec(gpu, &self.cfg, plan);
+        let enough = self.suffix_ws.as_ref().is_some_and(|ws| {
+            ws.cap_n >= plan.suffix_len
+                && ws.cap_segs >= plan.suffix_segments.len()
+                && ws.cap_b >= plan.suffix_readouts.len()
+                && ws.kv_scratch_rows >= plan.state_len.saturating_add(plan.suffix_len)
+        });
+        if enough {
+            return Ok(true);
+        }
+        let total = self.state_cache.bytes().saturating_add(self.ws.bytes()).saturating_add(ws_bytes);
+        if !workspace_fits_in_heap(self.base_gpu_bytes, total, gpu.device_local_heap_bytes()) {
+            return Ok(false);
+        }
+        // Release the old suffix workspace before building the larger one to avoid overlap.
+        self.suffix_ws = None;
+        let ws = NdWorkspace::build_suffix(
+            gpu,
+            &self.cfg,
+            &self.keep,
+            &self.layers,
+            self.i_dummy,
+            self.i_tab,
+            self.i_inv_freq,
+            self.i_out_norm,
+            self.yarn_attn_factor,
+            cap_n,
+            cap_segs,
+            cap_b,
+            kv_rows,
+            self.use_b256,
+        )?;
+        self.suffix_ws = Some(ws);
+        Ok(true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn eval_in_workspace(
+        gpu: &Gpu,
+        cfg: &NemotronDecisionConfig,
+        emb_bytes: &HostEmbTable,
+        emb_canon: Canonical,
+        emb_row_bytes: usize,
+        emb_scale: f32,
+        ws: &mut NdWorkspace,
+        input_ids: &[u32],
+        position_ids: &[u32],
+        segments: &[DecisionSegment],
+        readout_positions: &[u32],
+        cache: Option<&DecisionStateKvCache>,
+    ) -> Result<Vec<f32>> {
+        let n_tok = input_ids.len();
+        let n_segs = segments.len();
+        let n_ro = readout_positions.len();
+        let n_embd = cfg.n_embd as usize;
+        anyhow::ensure!(
+            n_tok <= ws.cap_n && n_segs <= ws.cap_segs && n_ro <= ws.cap_b,
+            "workspace capacity mismatch"
+        );
+
+        // Dequantize into a bounded host chunk and upload it straight into the existing F32 GPU
+        // activation buffer; avoid an n_tok * n_embd host allocation (512 MiB at 32K tokens).
+        const EMBED_UPLOAD_CHUNK: usize = 256;
+        let emb = emb_bytes.as_bytes();
+        let mut h_chunk = vec![0.0f32; EMBED_UPLOAD_CHUNK.min(n_tok) * n_embd];
+        for (chunk_idx, ids) in input_ids.chunks(EMBED_UPLOAD_CHUNK).enumerate() {
+            let dst = &mut h_chunk[..ids.len() * n_embd];
+            for (i, &tid) in ids.iter().enumerate() {
+                let r = tid as usize;
+                if (r + 1) * emb_row_bytes > emb.len() {
+                    bail!("input_id {tid} out of vocabulary bounds");
+                }
+                let row = &mut dst[i * n_embd..(i + 1) * n_embd];
+                dequant_row(emb_canon, &emb[r * emb_row_bytes..(r + 1) * emb_row_bytes], row);
+                if emb_scale != 1.0 {
+                    for v in row.iter_mut() {
+                        *v *= emb_scale;
+                    }
+                }
+            }
+            let byte_off = (chunk_idx * EMBED_UPLOAD_CHUNK * n_embd * std::mem::size_of::<f32>()) as u64;
+            gpu.write_buf_at(&ws.bufs[ws.i_h], byte_off, bytemuck::cast_slice(dst))?;
+        }
+
+        gpu.write_buf(&ws.bufs[ws.i_pos], bytemuck::cast_slice(position_ids))?;
+        gpu.write_buf(&ws.bufs[ws.i_segs], bytemuck::cast_slice(segments))?;
+        gpu.write_buf(&ws.bufs[ws.i_ro_pos], bytemuck::cast_slice(readout_positions))?;
+
+        let br = attn_br();
+        let max_q_tiles = segments
+            .iter()
+            .map(|s| s.q_end.saturating_sub(s.q_start).div_ceil(br))
+            .max()
+            .unwrap_or(1)
+            .max(1);
+
+        ws.submit(gpu, cfg, n_tok as u32, max_q_tiles, n_segs as u32, n_ro as u32, cache)?;
+
+        let mut ro_f32 = vec![0.0f32; n_ro * n_embd];
+        gpu.read_buf(&ws.bufs[ws.i_ro_f32], bytemuck::cast_slice_mut(&mut ro_f32))?;
+        Ok(ro_f32)
+    }
+
+    /// Try the lossless state-K/V cache for `StateSeesNoQuestions`. Returns `None` when the request
+    /// does not match the shared layout or when the cache build/scratch does not fit the 95% guard;
+    /// the caller then uses the normal uncached path.
+    fn try_eval_shared_cached(
+        &mut self,
+        gpu: &Gpu,
+        plan: &SharedStatePlan,
+        input_ids: &[u32],
+        position_ids: &[u32],
+    ) -> Result<Option<Vec<f32>>> {
+        if !cfg!(target_os = "macos") {
+            return Ok(None);
+        }
+        let state_len = plan.state_len;
+        let suffix_len = plan.suffix_len;
+        if state_len == 0 || suffix_len == 0 {
+            return Ok(None);
+        }
+        let key = StateCacheKey {
+            fingerprint: self.state_cache_fingerprint,
+            kernel_version: STATE_CACHE_KERNEL_VERSION,
+            layout: STATE_CACHE_LAYOUT_SHARED,
+            state_ids: input_ids[..state_len].to_vec(),
+            state_positions: position_ids[..state_len].to_vec(),
+        };
+        if self.state_cache.matches(&key) {
+            if !self.ensure_suffix_workspace(gpu, plan)? {
+                self.clear_state_cache();
+                return Ok(None);
+            }
+            self.state_cache.record_hit();
+            let suffix_ws = self.suffix_ws.as_mut().expect("suffix workspace ensured");
+            let hidden = Self::eval_in_workspace(
+                gpu,
+                &self.cfg,
+                &self.emb_bytes,
+                self.emb_canon,
+                self.emb_row_bytes,
+                self.emb_scale,
+                suffix_ws,
+                &input_ids[state_len..],
+                &position_ids[state_len..],
+                &plan.suffix_segments,
+                &plan.suffix_readouts,
+                Some(&self.state_cache),
+            )?;
+            return Ok(Some(hidden));
+        }
+
+        // Single-entry cache: a different state evicts the old entry before the fit check.
+        self.clear_state_cache();
+        let cache_bytes = DecisionStateKvCache::cache_bytes(&self.cfg, state_len);
+        let capture_cap = workspace_growth_cap(state_len, self.ws.cap_n);
+        let capture_ws_bytes =
+            estimate_workspace_bytes(gpu, &self.cfg, capture_cap, self.ws.cap_segs, self.ws.cap_b);
+        let (_, _, _, _, suffix_ws_bytes) = Self::suffix_workspace_spec(gpu, &self.cfg, plan);
+        let total = cache_bytes
+            .saturating_add(capture_ws_bytes)
+            .saturating_add(suffix_ws_bytes);
+        if !workspace_fits_in_heap(self.base_gpu_bytes, total, gpu.device_local_heap_bytes()) {
+            return Ok(None);
+        }
+
+        self.ensure_ws_capacity(gpu, state_len, 1, 1)?;
+        if let Err(err) = self.state_cache.allocate(gpu, &self.cfg, key, state_len) {
+            self.clear_state_cache();
+            return Err(err);
+        }
+        let state_segments = [DecisionSegment::new(0, state_len as u32, 0, state_len as u32, 0, 0)];
+        let state_ro = [(state_len - 1) as u32];
+        let captured = Self::eval_in_workspace(
+            gpu,
+            &self.cfg,
+            &self.emb_bytes,
+            self.emb_canon,
+            self.emb_row_bytes,
+            self.emb_scale,
+            &mut self.ws,
+            &input_ids[..state_len],
+            &position_ids[..state_len],
+            &state_segments,
+            &state_ro,
+            Some(&self.state_cache),
+        );
+        if let Err(err) = captured {
+            self.clear_state_cache();
+            return Err(err);
+        }
+        if !self.ensure_suffix_workspace(gpu, plan)? {
+            self.clear_state_cache();
+            return Ok(None);
+        }
+        let suffix_ws = self.suffix_ws.as_mut().expect("suffix workspace ensured");
+        let hidden = Self::eval_in_workspace(
+            gpu,
+            &self.cfg,
+            &self.emb_bytes,
+            self.emb_canon,
+            self.emb_row_bytes,
+            self.emb_scale,
+            suffix_ws,
+            &input_ids[state_len..],
+            &position_ids[state_len..],
+            &plan.suffix_segments,
+            &plan.suffix_readouts,
+            Some(&self.state_cache),
+        );
+        match hidden {
+            Ok(hidden) => Ok(Some(hidden)),
+            Err(err) => {
+                self.clear_state_cache();
+                Err(err)
+            }
+        }
     }
 
     /// Run bidirectional transformer forward pass on GPU and return RMS-normalized
@@ -1075,121 +1682,34 @@ impl NemotronDecisionGpu {
         anyhow::ensure!(n_segs > 0, "segments must not be empty");
         anyhow::ensure!(n_ro > 0, "readout_positions must not be empty");
 
-        if n_tok > self.ws.cap_n || n_segs > self.ws.cap_segs || n_ro > self.ws.cap_b {
-            let old_n = self.ws.cap_n;
-            let old_segs = self.ws.cap_segs;
-            let old_b = self.ws.cap_b;
-            let new_n = workspace_growth_cap(n_tok, old_n);
-            let new_segs = n_segs.next_power_of_two().max(old_segs);
-            let new_b = n_ro.next_power_of_two().max(old_b);
-            let new_ws_bytes = estimate_workspace_bytes(gpu, &self.cfg, new_n, new_segs, new_b);
-            let heap = gpu.device_local_heap_bytes();
-            if !workspace_fits_in_heap(self.base_gpu_bytes, new_ws_bytes, heap) {
-                let limit = heap.saturating_mul(WORKSPACE_HEAP_MARGIN_PCT) / 100;
-                let projected = self.base_gpu_bytes.saturating_add(new_ws_bytes);
-                let message = format!(
-                    "Nemotron-3.5-Decision request needs {:.2} GiB workspace for {n_tok} tokens; \
-                     projected {:.2} GiB > {:.2} GiB working-set limit (base {:.2} GiB, \
-                     {WORKSPACE_HEAP_MARGIN_PCT}% margin)",
-                    new_ws_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
-                    projected as f64 / (1024.0 * 1024.0 * 1024.0),
-                    limit as f64 / (1024.0 * 1024.0 * 1024.0),
-                    self.base_gpu_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
-                );
-                return Err(anyhow::Error::new(WorkspaceFitError { message }));
-            }
-            self.ws.release();
-            match NdWorkspace::build(
-                gpu,
-                &self.cfg,
-                &self.keep,
-                &self.layers,
-                self.i_dummy,
-                self.i_tab,
-                self.i_inv_freq,
-                self.i_out_norm,
-                self.yarn_attn_factor,
-                new_n,
-                new_segs,
-                new_b,
-                self.use_b256,
-            ) {
-                Ok(ws) => self.ws = ws,
-                Err(err) => {
-                    match NdWorkspace::build(
-                        gpu,
-                        &self.cfg,
-                        &self.keep,
-                        &self.layers,
-                        self.i_dummy,
-                        self.i_tab,
-                        self.i_inv_freq,
-                        self.i_out_norm,
-                        self.yarn_attn_factor,
-                        old_n,
-                        old_segs,
-                        old_b,
-                        self.use_b256,
-                    ) {
-                        Ok(old_ws) => self.ws = old_ws,
-                        Err(restore_err) => {
-                            return Err(err.context(format!(
-                                "also failed to restore previous NdWorkspace: {restore_err:#}"
-                            )));
-                        }
-                    }
-                    return Err(err);
+        if cfg!(target_os = "macos") && self.state_cache_enabled {
+            if let Some(plan) = detect_shared_state_plan(input_ids, position_ids, segments, readout_positions) {
+                if let Some(hidden) = self.try_eval_shared_cached(gpu, &plan, input_ids, position_ids)? {
+                    return Ok(hidden);
                 }
+            } else {
+                // Any non-shared packing (default, StateSeesAllQuestions) stays uncached and evicts.
+                self.clear_state_cache();
             }
+        } else if cfg!(target_os = "macos") {
+            self.clear_state_cache();
         }
 
-        let n_embd = self.cfg.n_embd as usize;
-        // Dequantize into a bounded host chunk and upload it straight into the existing F32 GPU
-        // activation buffer; avoid an n_tok * n_embd host allocation (512 MiB at 32K tokens).
-        const EMBED_UPLOAD_CHUNK: usize = 256;
-        let emb = self.emb_bytes.as_bytes();
-        let mut h_chunk = vec![0.0f32; EMBED_UPLOAD_CHUNK.min(n_tok) * n_embd];
-        for (chunk_idx, ids) in input_ids.chunks(EMBED_UPLOAD_CHUNK).enumerate() {
-            let dst = &mut h_chunk[..ids.len() * n_embd];
-            for (i, &tid) in ids.iter().enumerate() {
-                let r = tid as usize;
-                if (r + 1) * self.emb_row_bytes > emb.len() {
-                    bail!("input_id {tid} out of vocabulary bounds");
-                }
-                let row = &mut dst[i * n_embd..(i + 1) * n_embd];
-                dequant_row(
-                    self.emb_canon,
-                    &emb[r * self.emb_row_bytes..(r + 1) * self.emb_row_bytes],
-                    row,
-                );
-                if self.emb_scale != 1.0 {
-                    for v in row.iter_mut() {
-                        *v *= self.emb_scale;
-                    }
-                }
-            }
-            let byte_off = (chunk_idx * EMBED_UPLOAD_CHUNK * n_embd * std::mem::size_of::<f32>()) as u64;
-            gpu.write_buf_at(&self.ws.bufs[self.ws.i_h], byte_off, bytemuck::cast_slice(dst))?;
-        }
-
-        gpu.write_buf(&self.ws.bufs[self.ws.i_pos], bytemuck::cast_slice(position_ids))?;
-        gpu.write_buf(&self.ws.bufs[self.ws.i_segs], bytemuck::cast_slice(segments))?;
-        gpu.write_buf(&self.ws.bufs[self.ws.i_ro_pos], bytemuck::cast_slice(readout_positions))?;
-
-        let br = attn_br();
-        let max_q_tiles = segments
-            .iter()
-            .map(|s| s.q_end.saturating_sub(s.q_start).div_ceil(br))
-            .max()
-            .unwrap_or(1)
-            .max(1);
-
-        self.ws
-            .submit(gpu, &self.cfg, n_tok as u32, max_q_tiles, n_segs as u32, n_ro as u32)?;
-
-        let mut ro_f32 = vec![0.0f32; n_ro * n_embd];
-        gpu.read_buf(&self.ws.bufs[self.ws.i_ro_f32], bytemuck::cast_slice_mut(&mut ro_f32))?;
-        Ok(ro_f32)
+        self.ensure_ws_capacity(gpu, n_tok, n_segs, n_ro)?;
+        Self::eval_in_workspace(
+            gpu,
+            &self.cfg,
+            &self.emb_bytes,
+            self.emb_canon,
+            self.emb_row_bytes,
+            self.emb_scale,
+            &mut self.ws,
+            input_ids,
+            position_ids,
+            segments,
+            readout_positions,
+            None,
+        )
     }
 
     /// Evaluate logits against a preloaded F32 candidate weight matrix `[n_cand, n_embd]`.
@@ -1249,6 +1769,182 @@ impl NemotronDecisionGpu {
             &weights,
             n_vocab,
         )
+    }
+}
+
+
+
+#[cfg(test)]
+mod state_cache_real_tests {
+    use super::*;
+    use crate::nemotron_decision::{pack_decision_batch, DecisionAttnLayoutKind};
+    use gguf::Gguf;
+    use sidecar::Sidecar;
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    fn bits_eq(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.to_bits() == y.to_bits())
+    }
+
+    fn dot_logits(hidden: &[f32], weights: &[f32], n_ro: usize, n_cand: usize, n_embd: usize) -> Vec<f32> {
+        let mut out = Vec::with_capacity(n_ro * n_cand);
+        for b in 0..n_ro {
+            let x = &hidden[b * n_embd..(b + 1) * n_embd];
+            for c in 0..n_cand {
+                let w = &weights[c * n_embd..(c + 1) * n_embd];
+                let mut acc = 0.0f32;
+                for k in 0..n_embd {
+                    acc += x[k] * w[k];
+                }
+                out.push(acc);
+            }
+        }
+        out
+    }
+
+    /// Ignored by default. Set `LUNATIC_DECISION_REAL_GGUF` (and optional
+    /// `LUNATIC_DECISION_STATE_TEST_TOKENS`, default 32768) to verify raw bit parity of
+    /// full-pass vs state-only-captured K/V and fresh vs suffix-only hidden/logits.
+    #[test]
+    #[ignore = "requires a real Nemotron-3.5-Decision GGUF + .qsc via LUNATIC_DECISION_REAL_GGUF"]
+    fn real_shared_state_cache_bit_parity() -> Result<()> {
+        let Ok(path) = std::env::var("LUNATIC_DECISION_REAL_GGUF") else {
+            return Ok(());
+        };
+        let path = PathBuf::from(path);
+        let state_len: usize = std::env::var("LUNATIC_DECISION_STATE_TEST_TOKENS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(32768);
+        let t0 = Instant::now();
+        let g = Gguf::open(&path)?;
+        let cfg = NemotronDecisionConfig::from_gguf(&g)?;
+        let sc = Sidecar::open(&path.with_extension("qsc"))?;
+        let gpu = Gpu::new()?;
+        let mut engine = NemotronDecisionGpu::new(&g, &cfg, &sc, &gpu)?;
+        let vocab = cfg.vocab_size as usize;
+        let state: Vec<u32> = (0..state_len)
+            .map(|i| ((i * 37 + 11) % (vocab - 100) + 1) as u32)
+            .collect();
+        let q8: Vec<Vec<u32>> = (0..8)
+            .map(|qi| {
+                (0..24)
+                    .map(|i| ((qi * 97 + i * 13 + 5) % (vocab - 100) + 1) as u32)
+                    .collect()
+            })
+            .collect();
+        let q1: Vec<Vec<u32>> = vec![(0..24)
+            .map(|i| ((i * 17 + 3) % (vocab - 100) + 1) as u32)
+            .collect()];
+        let q8_refs: Vec<&[u32]> = q8.iter().map(Vec::as_slice).collect();
+        let q1_refs: Vec<&[u32]> = q1.iter().map(Vec::as_slice).collect();
+        let (ids8, pos8, segs8, ros8) =
+            pack_decision_batch(DecisionAttnLayoutKind::StateSeesNoQuestions, &state, &q8_refs);
+        let (ids1, pos1, segs1, ros1) =
+            pack_decision_batch(DecisionAttnLayoutKind::StateSeesNoQuestions, &state, &q1_refs);
+        let cand_ids = [1u32, 2, 3];
+        let cand_w = read_decision_output_rows(&g, &cfg, &cand_ids)?;
+        let n_embd = cfg.n_embd as usize;
+
+        // Full-pass reference Q8, capturing the state rows' full-pass K/V into a separate cache.
+        engine.ensure_ws_capacity(&gpu, ids8.len(), segs8.len(), ros8.len())?;
+        let mut full_cache = DecisionStateKvCache::new();
+        full_cache.allocate(
+            &gpu,
+            &cfg,
+            StateCacheKey {
+                fingerprint: engine.state_cache_fingerprint,
+                kernel_version: STATE_CACHE_KERNEL_VERSION,
+                layout: STATE_CACHE_LAYOUT_SHARED,
+                state_ids: Vec::new(),
+                state_positions: Vec::new(),
+            },
+            state_len,
+        )?;
+        let fresh_q8 = NemotronDecisionGpu::eval_in_workspace(
+            &gpu,
+            &engine.cfg,
+            &engine.emb_bytes,
+            engine.emb_canon,
+            engine.emb_row_bytes,
+            engine.emb_scale,
+            &mut engine.ws,
+            &ids8,
+            &pos8,
+            &segs8,
+            &ros8,
+            Some(&full_cache),
+        )?;
+        let fresh_q8_logits = dot_logits(&fresh_q8, &cand_w, ros8.len(), cand_ids.len(), n_embd);
+        // Fresh Q1 full pass (uncached path).
+        let fresh_q1 = NemotronDecisionGpu::eval_in_workspace(
+            &gpu,
+            &engine.cfg,
+            &engine.emb_bytes,
+            engine.emb_canon,
+            engine.emb_row_bytes,
+            engine.emb_scale,
+            &mut engine.ws,
+            &ids1,
+            &pos1,
+            &segs1,
+            &ros1,
+            None,
+        )?;
+        let fresh_q1_logits = dot_logits(&fresh_q1, &cand_w, ros1.len(), cand_ids.len(), n_embd);
+
+        // Cached build (miss) then hit for the same Q8 packing, followed by a Q1 hit.
+        engine.set_state_cache_enabled(true);
+        let first_q8 = engine.eval_readout_hidden(&gpu, &ids8, &pos8, &segs8, &ros8)?;
+        let hit_q8 = engine.eval_readout_hidden(&gpu, &ids8, &pos8, &segs8, &ros8)?;
+        let hit_q1 = engine.eval_readout_hidden(&gpu, &ids1, &pos1, &segs1, &ros1)?;
+        let first_q8_logits = dot_logits(&first_q8, &cand_w, ros8.len(), cand_ids.len(), n_embd);
+        let hit_q8_logits = dot_logits(&hit_q8, &cand_w, ros8.len(), cand_ids.len(), n_embd);
+        let hit_q1_logits = dot_logits(&hit_q1, &cand_w, ros1.len(), cand_ids.len(), n_embd);
+        assert!(bits_eq(&fresh_q8, &first_q8), "Q8 cache-build hidden differs from fresh full pass");
+        assert!(bits_eq(&fresh_q8, &hit_q8), "Q8 cache-hit hidden differs from fresh full pass");
+        assert!(bits_eq(&fresh_q1, &hit_q1), "Q1 cache-hit hidden differs from fresh full pass");
+        assert!(bits_eq(&fresh_q8_logits, &first_q8_logits), "Q8 cache-build logits differ");
+        assert!(bits_eq(&fresh_q8_logits, &hit_q8_logits), "Q8 cache-hit logits differ");
+        assert!(bits_eq(&fresh_q1_logits, &hit_q1_logits), "Q1 cache-hit logits differ");
+        assert_eq!(engine.state_cache_stats(), (2, 1));
+
+        // Direct byte comparison of every layer's state-only captured K/V against the full pass.
+        let kvd = cfg.kv_dim() as usize;
+        let per_layer = (state_len * (kvd / 2)) * 4;
+        let mut cache_k = vec![0u8; per_layer];
+        let mut cache_v = vec![0u8; per_layer];
+        let mut full_k = vec![0u8; per_layer];
+        let mut full_v = vec![0u8; per_layer];
+        let mut mismatched_layers = 0usize;
+        for l in 0..cfg.n_layer as usize {
+            gpu.read_buf(engine.state_cache.layer_k(l), &mut cache_k)?;
+            gpu.read_buf(engine.state_cache.layer_v(l), &mut cache_v)?;
+            gpu.read_buf(full_cache.layer_k(l), &mut full_k)?;
+            gpu.read_buf(full_cache.layer_v(l), &mut full_v)?;
+            if cache_k != full_k || cache_v != full_v {
+                mismatched_layers += 1;
+                if mismatched_layers <= 4 {
+                    let kdiff = cache_k.iter().zip(full_k.iter()).filter(|(a, b)| a != b).count();
+                    let vdiff = cache_v.iter().zip(full_v.iter()).filter(|(a, b)| a != b).count();
+                    eprintln!("layer {l}: K differing bytes {kdiff}/{per_layer}, V differing bytes {vdiff}/{per_layer}");
+                }
+            }
+        }
+        assert_eq!(
+            mismatched_layers, 0,
+            "state-only captured K/V differs from full-pass K/V in {mismatched_layers} layers"
+        );
+        println!(
+            "real state cache bit parity ok: state_len={state_len} q8_tokens={} q1_tokens={} layers={} elapsed={:.1}s cache_bytes={:.2}GiB",
+            ids8.len(),
+            ids1.len(),
+            cfg.n_layer,
+            t0.elapsed().as_secs_f64(),
+            engine.state_cache.bytes() as f64 / (1024.0 * 1024.0 * 1024.0),
+        );
+        Ok(())
     }
 }
 
