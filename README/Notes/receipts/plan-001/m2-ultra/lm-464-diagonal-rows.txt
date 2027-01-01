@@ -1,0 +1,12 @@
+pp4096 stock best_gpu_ms 3937.2
+pp16384 stock best_gpu_ms 22629.4
+pp4096 branch best_gpu_ms 3748.7
+pp16384 branch best_gpu_ms 19633.2
+pp4096 stock best_gpu_ms 3936.1
+pp16384 stock best_gpu_ms 22642.6
+pp4096 branch best_gpu_ms 3746.7
+pp16384 branch best_gpu_ms 19628.7
+stock 1 first token 81.624 s; fact found True ; build 8d331396ab0eca87
+stock 2 first token 81.673 s; fact found True ; build 8d331396ab0eca87
+branch 1 first token 65.579 s; fact found True ; build b52a35789bcc9962
+branch 2 first token 65.639 s; fact found True ; build b52a35789bcc9962

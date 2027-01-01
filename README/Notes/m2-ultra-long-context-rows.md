@@ -94,6 +94,24 @@ The plan lead approved measuring this in scratch. With the softmax and the resca
 - **Not enough for a path that is not bit-identical:** 7 to 10 percent of the kernel's time is 3 to 5 percent of a first token, under every gate in the plan, for outputs that differ by one 16-bit unit in about 5 percent of the halves.
 - **Why the removal measurements overstated it:** the softmax's work is per key, not per round; larger rounds halve only the rescale.
 
+### The diagonal-tile rescale built in registers: 33 to 36 percent of the kernel (PR 464, head `69147f59`)
+
+The decode-roofline lane rebuilt the rescale of PR 464 as one matrix multiply by a diagonal tile built in registers (no specialization, no switch), and the owner asked for pairs on every Metal chip. On this chip, two builds alternating:
+
+| Where | Shape | Stock `42d14e94` | Head `69147f59` | Less |
+| --- | --- | ---: | ---: | ---: |
+| Drained kernel, one layer | 4,096 new tokens after no keys | 58.4 and 59.2 ms | 37.3 and 37.5 ms | 36% |
+| Drained kernel | 4,096 new after 35,550 keys | 1,021 ms | 654 ms | 36% |
+| Drained kernel | 512 new after 16,384 keys | 73.2 ms | 48.8 ms | 33% |
+| Drained kernel | 512 new after 35,550 keys | 158.1 ms | 105.3 ms | 33% |
+| Engine (`perf_graph`) | 4,096-token prefill | 3,937 ms | 3,748 ms | 4.8% |
+| Engine | 16,384-token prefill | 22,636 ms | 19,631 ms | 13.2% |
+| Server, first token | 37,657-token prompt | 81.62 and 81.67 s | 65.58 and 65.64 s | 19.6% |
+
+- **No regression on a short prompt and a third of the kernel on a long one.** The fact was found in all four server runs. Builds: stock `8d331396ab0eca87`, branch `b52a35789bcc9962`.
+- **Why this form and not the one timed here before:** the diagonal multiply measured earlier in this note (101 percent of stock) built its tile in shared memory and loaded it back; this one builds it in registers, which takes the shared-memory round trip and the per-element access out of every step. The earlier reading that the rescale costs nothing in any exact form was wrong: it costs nothing in this form.
+- **Not run here for this head:** the logits and greedy-text checks (the roofline lane's byte-identical logits after prefill and my word-for-word result for the shared-memory form of the same products are the exactness evidence).
+
 ### Where the decision attention kernel's time goes
 
 The stock kernel with one phase left out, drained for one layer of all 32 heads at 16,384 tokens (stock 841 ms; `nd_attn_ablate`):

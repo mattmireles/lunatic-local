@@ -1,8 +1,8 @@
 diff --git a/crates/model/src/qwen4_gpu.rs b/crates/model/src/qwen4_gpu.rs
-index 36551c9c..e7a3371f 100644
+index 36551c9c..e067a33e 100644
 --- a/crates/model/src/qwen4_gpu.rs
 +++ b/crates/model/src/qwen4_gpu.rs
-@@ -4490,8 +4490,33 @@ impl Qwen4Gpu {
+@@ -4490,8 +4490,48 @@ impl Qwen4Gpu {
          };
  
          let record_steps = |steps: &[Q4Step], pipes: &[Pipe]| -> Result<RecordedCmd> {
@@ -18,6 +18,21 @@ index 36551c9c..e7a3371f 100644
 +                    }
 +                }
 +                eprintln!("QWEN4_BREAKDOWN list: {} steps: {:?}", steps.len(), counts);
++                // the op codes of the small classes: which kernels the 32-byte pushes are
++                let mut ops: Vec<(&'static str, u32, usize)> = Vec::new();
++                for st in steps {
++                    let Q4Step(_, push, gx, _, _, _) = st;
++                    if push.len() == 32 {
++                        let op = u32::from_le_bytes(push[0..4].try_into().unwrap());
++                        let c = classify_pass_step(st, pipes, false, false);
++                        match ops.iter_mut().find(|(k, o, _)| *k == c && *o == op) {
++                            Some(e) => e.2 += 1,
++                            None => ops.push((c, op, 1)),
++                        }
++                    }
++                }
++                ops.sort_by_key(|o| (o.0, o.1));
++                for (c, op, n) in ops { eprintln!("QWEN4_BREAKDOWN op: {c} op {op:#x} x{n}"); }
 +            }
 +            let keep_step = |st: &Q4Step| {
 +                let m = std::env::var("QWEN4_BREAKDOWN").unwrap_or_default();
