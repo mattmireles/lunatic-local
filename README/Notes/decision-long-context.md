@@ -41,6 +41,8 @@ M5 Ultra, GPU lock held, alternating arms of one build, Decision-8B Q4_K_M, `Q =
 
 Each arm repeats its own numbers exactly. At `Q = 8` (one run each): 27.4 s against 18.8 s at 6,000 words, 304.7 s against 148.7 s at 24,000.
 
+The stock tile path is not bound by its barriers. Removing one of the four threadgroup barriers per 32-key step (the value tile staged while the softmax runs, and the per-row rescale taken straight from the row state instead of through a staged diagonal matrix) gave outputs bit for bit equal to stock on synthetic rows, but ran at half the rate: 8.3 against 16.2 TFLOPS at 8K keys and 7.4 against 15.4 at 32K. So the tile path's time is in its `simdgroup_matrix` work, and an exact gain there has to come from fewer or larger matrix products, not from scheduling.
+
 ## Outputs
 
 Every field of every answer is the same choice in both arms: `is_duplicate` 0.998167 at 6,000 words and 0.998206 at 24,000 in both, the owner `billing` in both with the same probabilities to six decimals (0.999022 against 0.999023 and 0.000978 against 0.000977 at 6,000 words; 0.999134 and 0.000866 in both at 24,000). The urgency `score` and its level probabilities move by at most 0.0011: 0.473238 against 0.474382 with probabilities 0.62935 / 0.268063 / 0.102587 against 0.628546 / 0.268527 / 0.102927 at 6,000 words; 1.070358 against 1.07044 with 0.329746 / 0.270151 / 0.400104 against 0.329743 / 0.270074 / 0.400183 at 24,000. So the kernel keeps the decisions on these states and changes probabilities in the fourth decimal; it is a reordered-sum kernel, not a bit-identical one.
