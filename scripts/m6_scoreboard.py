@@ -16,6 +16,7 @@ models); the default is the checkpoint file size.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -100,13 +101,14 @@ def run_mode(model: str, serve_args: list[str], ctx: int, long_text: str = LONG)
                              ("code", CODE, 256), ("prose", PROSE, 256)):
         chat(port, prompt, mt)  # warm pass (pipeline compile, projector load)
         n0 = len(done_lines(open(logf.name).read()))
-        chat(port, prompt, mt, cold=(name in ("short", "long")))
+        last = chat(port, prompt, mt, cold=(name in ("short", "long")))
         rows = done_lines(open(logf.name).read())
         d = rows[-1] if len(rows) > n0 else None
         if d is None:
             continue
         dec_ms = d["total_ms"] - d["first_ms"]
         out[name] = {"first_ms": d["first_ms"], "gen": d["gen"], "decode_ms": dec_ms,
+                     "sha": hashlib.sha256((last.get("choices") or [{}])[0].get("message", {}).get("content", "").encode()).hexdigest()[:12],
                      "decode_tok_s": round(d["gen"] * 1000 / dec_ms, 2) if dec_ms > 0 else None}
     kids = subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True).stdout.split()
     for k in kids:  # signal the server only, so the `time` wrapper still prints its totals

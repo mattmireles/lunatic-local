@@ -108,8 +108,8 @@ def run(model: str, ctx: int, state: dict = STATE) -> dict:
         call(port, Q1, state)  # warm-up: pipelines, sidecar pages
         server_pid = int(subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True).stdout.split()[0])
         vm = vm_totals(server_pid)
-        q1 = [call(port, Q1, state) for _ in range(3)]
-        q8 = [call(port, Q8, state) for _ in range(3)]
+        q1 = [call(port, Q1, state) for _ in range(3)] if QS[0] is Q1 else [{"wall_ms": None}]
+        q8 = [call(port, qs, state) for _ in range(3)] if len(QS) == 2 or QS[0] is Q8 else [{"wall_ms": None, "answers": None}]
         so1 = swapouts()
         kids = subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True).stdout.split()
         for k in kids:  # signal the server only so the `time` wrapper still prints its totals
@@ -138,9 +138,11 @@ def main() -> None:
     ap.add_argument("--model", required=True)
     ap.add_argument("--ctx", nargs="+", type=int, default=[8192, 32768])
     ap.add_argument("--state-tokens", type=int, default=0, help="pad the state to about this many tokens")
+    ap.add_argument("--questions", choices=["q1", "q8", "both"], default="both")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
     state = long_state(a.state_tokens) if a.state_tokens else STATE
+    globals()["QS"] = {"q1": [Q1], "q8": [Q8], "both": [Q1, Q8]}[a.questions]
     rows = [run(a.model, c, state) for c in a.ctx]
     for r in rows:
         print(json.dumps(r))

@@ -102,6 +102,21 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
   `owner` billing, `urgency` 1.970, `refund_due` 0.9973, `prod_impact` 0.9976, `channel` phone,
   `priority` 1.958, `needs_eng` 0.842).
 
+### Long context on M6 (stock `7ad0bdc2`, GPU lock held, warm server)
+
+| Model | Prompt | Context | First token | Peak footprint | Max RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Nemotron-3.5-Decision-8B Q4_K_M, Q=1 | 8,035 tokens | 32,768 | 17.75 s (`StateSeesNoQuestions` 18.13 s) | 2,293 MB | 6,083 MB |
+| Nemotron-3.5-Decision-8B Q4_K_M, Q=1 | 16,035 tokens | 32,768 | 50.07 s (`StateSeesNoQuestions` 50.89 s) | 4,187 MB | 6,583 MB |
+| Qwen3.5-4B Q4_K_M | 30,000 tokens | 32,048 | 55.5 s (about 540 tok/s) | 3,403 MB | 3,956 MB |
+| Qwen3.5-4B Q4_K_M | 60,000 tokens | 62,048 | 191.6 s | 5,527 MB | 4,986 MB |
+
+- Both engines slow down by about 3x per doubling of the prompt length beyond 8K: attention
+  dominates and runs far below the chip's multiply rate. The decision workspace adds about
+  2 GB per 8K state tokens on top of the 5.8 GB mapping; the shared-state layout changes nothing
+  at Q=1. An earlier 32K-state call that did not finish in 5.5 minutes ran while another
+  process held the GPU and is not a result.
+
 ### Fleet pull requests measured on M6
 
 | Change | 4B Q4_K_M | 9B Q4_K_M | Verdict for M6 |
@@ -109,7 +124,10 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | PR 421 one row per simdgroup | 20.76 to 20.52 ms/token (-1.16%, 5/5 pairs) | — | below the 5% gate; M6 stays off |
 | PR 443 gemv_kq instruction cuts | 20.11 to 20.01 ms/token (-0.5%, 5/5 pairs) | 36.68 to 36.04 ms/token (-1.7%, 4/5 pairs) | small gain; M6's matvec is memory-bound |
 | PR 445 16-bit weight copies | pp512 377 to 488 ms (-20%), pp4096 4,263 to 4,924 ms (-15%) | — | slower on M6; stays off |
-| NAX attention kernel (fork) | not yet measured; stock pp4096 is about 960 tok/s against 1,350 at 512 | — | long prompts are the lever on M6 |
+| NAX attention kernel (fork `164601e3`, `LUNATIC_ATTN_NAX=1`) | 30K prompt: 53.3 / 53.5 s first token -> 25.9 / 25.3 s (2.1x), two alternating pairs | — | 60K prompt: 183.5 / 182.5 s -> 68.9 / 81.2 s (2.2-2.7x). Greedy text: 9 of 12 frozen prompts identical, 3 diverge at character 108-263; each arm repeats itself. Opt-in only. |
+
+The frozen set is `scripts/m6_attn_parity.py` (Qwen3.5-4B Q4_K_M, `--ctx 8192`, greedy, thinking off,
+96 tokens; 3 code, 3 JSON, 3 prose, 2 chat and 1 short prompt, each arm run twice).
 
 ### Inkling-2-Mini dense multiply (held on the fork, default off)
 
