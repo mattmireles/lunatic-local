@@ -1,0 +1,119 @@
+[
+ {
+  "ctx": 32768,
+  "layout": "state_sees_no_questions",
+  "bin_sha": "a01713085452e22f",
+  "bin": "runs/pair3f/lunatic-local-3f1998a2",
+  "ready_s": 1.31,
+  "footprint_after_load_mb": 5561,
+  "first_request_s": 95.929,
+  "input_tokens": 29083,
+  "q1": {
+   "latency_s": [
+    95.609
+   ],
+   "median_s": 95.609,
+   "correct": "1/1",
+   "usage": {
+    "input_tokens": 29083,
+    "output_tokens": 0
+   },
+   "answers": {
+    "billed_city": {
+     "type": "choice",
+     "choice": "Tbilisi",
+     "confidence": 0.993577,
+     "probabilities": {
+      "Tbilisi": 0.99948,
+      "Tallinn": 0.00052
+     }
+    }
+   }
+  },
+  "q8": {
+   "latency_s": [
+    97.978
+   ],
+   "median_s": 97.978,
+   "correct": "8/8",
+   "usage": {
+    "input_tokens": 29696,
+    "output_tokens": 0
+   },
+   "answers": {
+    "billed_city": {
+     "type": "choice",
+     "choice": "Tbilisi",
+     "confidence": 0.993577,
+     "probabilities": {
+      "Tbilisi": 0.99948,
+      "Tallinn": 0.00052
+     }
+    },
+    "seen_h9177": {
+     "type": "noul",
+     "noul": 0.999284
+    },
+    "seen_zz000": {
+     "type": "noul",
+     "noul": 0.001346
+    },
+    "city_a4107": {
+     "type": "choice",
+     "choice": "Tallinn",
+     "confidence": 0.993084,
+     "probabilities": {
+      "Tallinn": 0.999131,
+      "Pune": 0.000427,
+      "Lyon": 0.000443
+     }
+    },
+    "amount_d8145": {
+     "type": "score",
+     "score": 1.999138,
+     "confidence": 0.995126,
+     "legend": {
+      "0": "Under 100",
+      "1": "Between 100 and 1000",
+      "2": "Over 1000"
+     },
+     "probabilities": {
+      "0": 0.000276,
+      "1": 0.00031,
+      "2": 0.999414
+     }
+    },
+    "count_cities": {
+     "type": "score",
+     "score": 1.952146,
+     "confidence": 0.824038,
+     "legend": {
+      "0": "Fewer than 4",
+      "1": "Between 4 and 7",
+      "2": "8 or more"
+     },
+     "probabilities": {
+      "0": 0.000433,
+      "1": 0.046988,
+      "2": 0.952579
+     }
+    },
+    "city_f3028": {
+     "type": "choice",
+     "choice": "Pune",
+     "confidence": 0.994094,
+     "probabilities": {
+      "Pune": 0.999272,
+      "Kyoto": 0.000389,
+      "Lima": 0.000339
+     }
+    },
+    "seen_e5190": {
+     "type": "noul",
+     "noul": 0.99946
+    }
+   }
+  },
+  "footprint_peak_mb": 8770
+ }
+]
