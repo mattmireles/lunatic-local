@@ -1079,6 +1079,13 @@ pub fn format_systemone_response(
     input_tokens: usize,
     output_tokens: usize,
 ) -> Value {
+    if questions.len() != answers.len() {
+        return DecisionErr::systemone_bad(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("expected {} decision answers, got {}", questions.len(), answers.len()),
+        )
+        .body;
+    }
     let mut ans_map = Map::new();
     for (q, a) in questions.iter().zip(answers.iter()) {
         let qname = q.id.clone().unwrap_or_default();
@@ -2945,6 +2952,14 @@ pub fn evaluate_decisions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn systemone_response_rejects_mismatched_answer_count() {
+        let questions = [mk_choice("city", &["Porto", "Lima"])];
+        let response = format_systemone_response("test", &questions, &[], 0, 0);
+        assert_eq!(response["detail"], "expected 1 decision answers, got 0");
+        assert!(response.get("answers").is_none());
+    }
 
     fn mk_choice(id: &str, keys: &[&str]) -> DecisionQuestion {
         DecisionQuestion {
