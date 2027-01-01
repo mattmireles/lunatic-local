@@ -96,6 +96,26 @@ ScreenContext notes and Qween's live-cua receipt found only scripted aggregate r
 ordered decoder data; one saved `GraftScreenPrefixCache` measurement of 4B same-screen latency). No new
 decoder-state cache is implemented without representative hit-rate evidence; this is a recorded limit.
 
+## Priority experiment: is the idle penalty GPU power state? (owner: Matt; lead: plan 001)
+
+The screen above shows the first GPU submission waits 30–90 ms after idle whatever the work (a 64-row bank
+restore took 0.26 ms warm and 34 ms after 30 s). Waking at receipt cannot overlap that. The remaining
+options are to delete the idleness or get a signal before the request. One stock-binary experiment decides
+which, with no engine change:
+
+- **Tool:** a separate process on the same Mac that commits a trivial Metal compute dispatch every 20 ms
+  (`keepwarm`), plus a CPU-spin control with no GPU use.
+- **Arms, alternated, ≥10 pairs per chip:** none; GPU keepwarm running through the idle; CPU spin; GPU
+  keepwarm stopped 0, 20, 100 and 500 ms before the request (ramp-down time).
+- **Cells:** the `stockidle` extension and miss cells at 3 s and 30 s idle, Qwen3.5-0.8B Q4_K_M, stock
+  `main`. Report median and range, with the expected cached count checked.
+- **Verdict (binding):** GPU keepwarm removes ≥ 50% of the penalty and the CPU spin does not ⇒ GPU power
+  state. Design a bounded in-engine keep-warm tail after each request (window from observed gaps, off on
+  battery or Low Power Mode, cancelled on memory pressure) and gate it on measured idle energy (needs
+  `powermetrics` or a wall-power meter; the owner supplies access) and zero decode-throughput regression.
+  Otherwise delete the idle workstream and keep stock behavior.
+- The cheaper alternative if a real client can announce intent is an opt-in warm call; no client sends one today.
+
 ## M4 Max sampled prefill-cut split
 
 With stock `ae4568f`, an identical 229-token sampled chat (`T=0.6`, `seed=947`, `top_k=40`, `top_p=0.95`)

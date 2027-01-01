@@ -31,6 +31,22 @@ Head `69147f59`; CI running. Same-binary M1 and M6 pairs requested (M6 no longer
 
 ---
 
+## Priority: cold long prefill and decision Q1 at 32K — gap to the matrix-unit peak
+
+Decision Q1 at 32.5K tokens took about 160 s on M4 Max and 56–57 s on M5 Ultra at roughly 16 GFLOP per
+token, so the cold state pass runs near 3 TFLOPS on M4 Max and about 9 on M5 Ultra; M2 Air measured 1.6.
+The copies, tiling and accelerator attention merged so far each moved a request 2–15%. Before any further
+kernel, measure the gap per chip with one receipt:
+
+1. Peak: a microbenchmark of the chip's f16 matrix throughput (`simdgroup_matrix`, and `matmul2d` on M5+).
+2. Achieved: one 8K and one 32K decision-state pass split into dense matmul, attention, recurrent/other and
+   host gaps, in FLOPs and milliseconds per bucket.
+3. Rule: start a kernel only on a bucket holding ≥ 25% of the time with ≥ 1.5× headroom against that peak.
+   Every candidate keeps the frozen-set gate: same choices, probability deltas no larger than before. A
+   bucket below the rule is closed with its number recorded.
+
+Repeated states are already handled by the state cache (PR 466); this item is the first, cold pass.
+
 ## Issue: More than half of a decode token is not weight reading — Active
 
 **First spotted:** 2026-12-31
