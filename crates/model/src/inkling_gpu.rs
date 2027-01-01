@@ -278,6 +278,8 @@ struct InkStep(usize, Vec<u8>, u32, u32, bool);
 enum PrefillOp {
     PerTok { pi: usize, push: Vec<u8>, gx: u32, mul8: bool, bar: bool },
     Gemm { pi: usize, n_rows: u32, n_blocks: u32, tile_n: u32, bar: bool },
+    /// Dense Q8_0 product on the Metal 4 `qwen4_mm` NAX tile (64 rows x 64 tokens).
+    GemmQ4Mm { pi: usize, rows: u32, bm: u32, k: u32, bar: bool },
     F32Gemv { pi: usize, rows: u32, k: u32, x_off: u32, x_stride: u32, bar: bool },
     GateQ8 { pi: usize, rows: u32, k: u32 },
     LoopUp { pi: usize, e: u32, c_off: u32, m_off: u32, d_off: u32, up_strides: u32, bar: bool },
@@ -369,6 +371,9 @@ impl PrefillPlan {
                     pad: 0,
                 })
                 .to_vec(),
+                PrefillOp::GemmQ4Mm { rows, k, .. } => {
+                    bytemuck::bytes_of(&kernels::qwen4::PcQ4Mm { m: *rows, n: t_u32, k: *k, split_k: 1, hc: 0 }).to_vec()
+                }
                 PrefillOp::F32Gemv { rows, k, x_off, x_stride, .. } => bytemuck::bytes_of(&PcGemmF32 {
                     n_rows: *rows,
                     k: *k,
@@ -479,6 +484,9 @@ impl PrefillPlan {
                 }
                 PrefillOp::Gemm { pi, n_rows, tile_n, bar, .. } => {
                     Item::Dispatch2(&self.pipes[*pi], push, n_rows.div_ceil(*tile_n), gy_64, *bar)
+                }
+                PrefillOp::GemmQ4Mm { pi, rows, bm, bar, .. } => {
+                    Item::Dispatch2(&self.pipes[*pi], push, rows.div_ceil(*bm), gy_64, *bar)
                 }
                 PrefillOp::F32Gemv { pi, rows, bar, .. } => {
                     Item::Dispatch2(&self.pipes[*pi], push, rows.div_ceil(32), gy_64, *bar)
@@ -2879,6 +2887,33 @@ impl InklingGpu {
                          bar: bool|
          -> Result<()> {
             match w.canon {
+                Canonical::Q8 if gpu.has_nax() && std::env::var("LUNATIC_INK_GEMM_Q8_NAX").ok().as_deref() == Some("1") => {
+                    // Q8 codes and FP32 per-32 activation scales have the same layout in both
+                    // kernels; `qwen4_mm` reaches about twice the TFLOPS on M5/M6. The row tile
+                    // follows `mm8_tile_rows` unless `LUNATIC_INK_GEMM_Q8_BM` pins 32 or 64.
+                    let bm_q8: u32 = match std::env::var("LUNATIC_INK_GEMM_Q8_BM").ok().as_deref() {
+                        Some("32") => 32,
+                        Some("64") => 64,
+                        _ => kernels::qwen4::mm8_tile_rows(gpu, w.rows),
+                    };
+                    let pi = push_pipe(
+                        pipes,
+                        kernels::qwen4::pipe_q4_mm_q8(
+                            gpu,
+                            kernels::qwen4::Q4_MM_Q8,
+                            0,
+                            bm_q8,
+                            64,
+                            &self.keep[w.ci],
+                            &self.keep[w.pi],
+                            &bufs[q8],
+                            &bufs[out],
+                            &self.keep[self.i_ones_ws],
+                            &bufs[sa],
+                        )?,
+                    );
+                    ops.push(PrefillOp::GemmQ4Mm { pi, rows: w.rows, bm: bm_q8, k: w.k, bar });
+                }
                 Canonical::Q8 => {
                     let pi = push_pipe(pipes, pipe_gemm_q8(gpu, &self.keep[w.ci], &self.keep[w.pi], &bufs[q8], &bufs[sa], &bufs[out])?);
                     ops.push(PrefillOp::Gemm { pi, n_rows: w.rows, n_blocks: w.k / 32, tile_n: tn_q8, bar });
@@ -4126,6 +4161,7 @@ impl InklingGpu {
         for (idx, op) in p.ops.iter().enumerate() {
             let tag = match op {
                 PrefillOp::Gemm { n_blocks, .. } => if *n_blocks >= 32 { "gemm_q8" } else { "gemm_kq" },
+                PrefillOp::GemmQ4Mm { .. } => "gemm_q8",
                 PrefillOp::MoeGemm { push, nvfp4, .. } => {
                     let apply_rw = u32::from_le_bytes(push[16..20].try_into().unwrap());
                     let is_gu = apply_rw == 0 || apply_rw == 3;
