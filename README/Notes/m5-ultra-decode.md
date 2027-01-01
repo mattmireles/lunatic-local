@@ -187,11 +187,13 @@ The `GpuPrefill` integration (the path `Qwen35MetalEngine` uses) picks the NAX
 pipe only for regular `ATTEND_PREFILL`, `head_dim=256`, non-Hunyuan, and
 `gpu.apple_family() >= 10`; segmented/decision prefills, relocated rows and
 speculative verification stay on the stock pipe. It is **default on the
-measured Apple M5 Ultra** and `LUNATIC_ATTN_NAX=0` is the stock escape hatch;
-`LUNATIC_ATTN_NAX=1` opts other Apple10+ devices in. Keep the device/env gate
-until those chips have their own rows. Qwen35Gpu's QSA prefill has a separate
-experimental `LUNATIC_QSA_NAX=1` pipe with the same 16-row query tile and a
-stock fallback for segmented calls.
+measured Apple M5 Ultra and Qwen3.5-4B shape** (`n_embd=2560`, 16 query / 4 KV
+heads) and `LUNATIC_ATTN_NAX=0` is the stock escape hatch;
+`LUNATIC_ATTN_NAX=1` opts other Apple10+ devices and other `head_dim=256`
+Qwen3.5 shapes in (pre-Apple10 hardware cannot construct the NAX pipe). Keep
+the device/env gate until those chips and model shapes have their own rows.
+Qwen35Gpu's QSA prefill has a separate experimental `LUNATIC_QSA_NAX=1` pipe
+with the same 16-row query tile and a stock fallback for segmented calls.
 
 Real-KV server rows (`Qwen3.5-4B-Q4_K_M`, `--ctx 131072`, no draft/mmproj):
 
