@@ -29,17 +29,38 @@ pub(crate) enum Step {
     CopyConv(usize, u32),
 }
 
-pub(crate) const ATTN_SPLIT_MAX: u32 = 64;
+pub(crate) const ATTN_SPLIT_MAX: u32 = 32;
 
 /// Split count for `pos` (KV length `pos + 1`). `force` 0 = auto: one split per
 /// `chunk` tokens, capped at `ATTN_SPLIT_MAX`; a forced value is clamped to the cap.
 fn attn_split_for(force: u32, chunk: u32, pos: u32) -> u32 {
-    if force != 0 {
-        return force.clamp(1, ATTN_SPLIT_MAX).min(pos.saturating_add(1));
+    let kv_len = pos as u64 + 1;
+    if kv_len < 64 {
+        return 1;
     }
-    let n = pos as u64 + 1;
-    let c = chunk.max(1) as u64;
-    ((n + c - 1) / c).clamp(1, ATTN_SPLIT_MAX as u64) as u32
+    let cap = (kv_len / 8).clamp(8, ATTN_SPLIT_MAX as u64) as u32;
+    let mut s = if force != 0 {
+        force.clamp(1, cap)
+    } else {
+        let c = chunk.max(1) as u64;
+        ((kv_len + c - 1) / c).clamp(1, cap as u64) as u32
+    };
+    // Splits of fewer than eight positions put one position in some warps and
+    // none in others; keep the policy in the range where every warp has work.
+    if s > 1 && s < 8 {
+        s = 8;
+    }
+    // Keep at least eight positions in every split, including the remainder
+    // split; idle warps write empty partials and are slower to reduce.
+    while s > 1 {
+        let c = (kv_len + s as u64 - 1) / s as u64;
+        let last = kv_len - (s as u64 - 1) * c;
+        if last >= 8 {
+            break;
+        }
+        s = if s <= 8 { 1 } else { s - 1 };
+    }
+    s
 }
 
 #[derive(Clone, Copy)]
@@ -1110,75 +1131,6 @@ impl GpuDecode {
         };
         let mtp = build_mtp(g, cfg, sc, gpu, &matvecs, ctx)?;
 
-        // Pre-record the static Metal 4 command buffers (`cmd_m1` split and the
-        // short-prompt fused variant) using `i_pos_buf` for dynamic RoPE/KV pos.
-        let matvec_set: std::collections::HashSet<usize> = mv_idx.values().copied().collect();
-        let mut rec_pushes: Vec<Vec<u8>> = Vec::new();
-        for st in &steps {
-            if let Step::Dyn(_, _, which, tok) = st {
-                let sentinel_p1 = -1.0f32 - (*tok as f32);
-                rec_pushes.push(match which {
-                    Dyn::RopeQ => elementwise::push(
-                        elementwise::ROPE, cfg.head_dim, cfg.rope_base, sentinel_p1,
-                        cfg.head_count, cfg.rope_dims, 0,
-                    ),
-                    Dyn::RopeK => elementwise::push(
-                        elementwise::ROPE, cfg.head_dim, cfg.rope_base, sentinel_p1,
-                        cfg.head_count_kv, cfg.rope_dims, 0,
-                    ),
-                    Dyn::Append => bytemuck::bytes_of(&AttnPush {
-                        op: 0, pos: 0xFFFF_FFFF, ctx,
-                        n_heads: cfg.head_count, n_kv: cfg.head_count_kv,
-                        hd: cfg.head_dim, scale, meta: 0,
-                    }).to_vec(),
-                    Dyn::Attend => bytemuck::bytes_of(&AttnPush {
-                        op: 1, pos: 0xFFFF_FFFF, ctx,
-                        n_heads: cfg.head_count, n_kv: cfg.head_count_kv,
-                        hd: cfg.head_dim, scale, meta: 0,
-                    }).to_vec(),
-                });
-            }
-        }
-        let record_cmds = |st: &[Step]| -> Result<Option<vk::RecordedCmd>> {
-            if !fuse_add_norm {
-                return Ok(None);
-            }
-            let mut rdi = 0usize;
-            let mut prev_mv = false;
-            let mut prev_rope_q = false;
-            let mut rec_items: Vec<vk::Item> = Vec::with_capacity(st.len());
-            for step in st {
-                match step {
-                    Step::Fixed(pi, pushb, groups) => {
-                        let is_mv = matvec_set.contains(pi);
-                        let bar = !(is_mv && prev_mv);
-                        rec_items.push(vk::Item::Dispatch2(&pipes[*pi], pushb, *groups, 1, bar));
-                        prev_mv = is_mv;
-                        prev_rope_q = false;
-                    }
-                    Step::FixedNoBar(pi, pushb, groups) => {
-                        rec_items.push(vk::Item::Dispatch2(&pipes[*pi], pushb, *groups, 1, false));
-                        prev_mv = false;
-                        prev_rope_q = false;
-                    }
-                    Step::Dyn(pi, groups, which, _) => {
-                        let bar = !(matches!(which, Dyn::RopeK) && prev_rope_q);
-                        rec_items.push(vk::Item::Dispatch2(&pipes[*pi], &rec_pushes[rdi], *groups, 1, bar));
-                        rdi += 1;
-                        prev_mv = false;
-                        prev_rope_q = matches!(which, Dyn::RopeQ);
-                    }
-                    _ => {
-                        prev_mv = false;
-                        prev_rope_q = false;
-                    }
-                }
-            }
-            Ok(Some(gpu.record_items(&rec_items)?))
-        };
-        let cmd_m1 = record_cmds(&steps)?;
-        let cmd_m1_fused = if steps_fused.is_empty() { None } else { record_cmds(&steps_fused)? };
-
         let mut pipe_op_override = std::collections::HashMap::new();
         pipe_op_override.insert(delta, OP_DELTA);
         pipe_op_override.insert(p_am1, OP_ARGMAX_STAGE1);
@@ -1203,8 +1155,8 @@ impl GpuDecode {
             i_h,
             i_argmax,
             i_pos_buf,
-            cmd_m1,
-            cmd_m1_fused,
+            cmd_m1: None,
+            cmd_m1_fused: None,
             attn_split_force: split_force,
             attn_split_chunk: split_chunk,
             reset_idx,
@@ -1229,6 +1181,17 @@ impl GpuDecode {
             staging_of: staging_of.clone(),
             role_idx,
         };
+        let mut graph = graph;
+        if fuse_add_norm {
+            // Record the long/default split schedule and, when present, the
+            // short-prompt fused schedule. `step` picks by split count.
+            let st = graph.steps.clone();
+            graph.cmd_m1 = Some(graph.record_steps_for(gpu, &st)?);
+            if !graph.steps_fused.is_empty() {
+                let sf = graph.steps_fused.clone();
+                graph.cmd_m1_fused = Some(graph.record_steps_for(gpu, &sf)?);
+            }
+        }
         Ok(graph)
     }
 
@@ -1260,17 +1223,17 @@ impl GpuDecode {
         }
 
         let use_split = self.cmd_m1_fused.is_some() && self.split_for(pos) > 1;
-        let cmd = if use_split {
-            self.cmd_m1.as_ref()
-        } else {
-            self.cmd_m1_fused.as_ref().or(self.cmd_m1.as_ref())
-        };
-        if let Some(cmd) = cmd {
-            if self.debug_max_steps.is_none()
-                && !self.debug_only_matvecs
-                && self.debug_skip_ops.is_empty()
-                && !self.debug_force_barriers
-            {
+        if self.debug_max_steps.is_none()
+            && !self.debug_only_matvecs
+            && self.debug_skip_ops.is_empty()
+            && !self.debug_force_barriers
+        {
+            let cmd = if use_split {
+                self.cmd_m1.as_ref()
+            } else {
+                self.cmd_m1_fused.as_ref().or(self.cmd_m1.as_ref())
+            };
+            if let Some(cmd) = cmd {
                 let pos_arr = [pos, self.split_for(pos), 0u32, 0u32];
                 gpu.write_buf(&self.keep[self.i_pos_buf], bytemuck::cast_slice(&pos_arr))?;
                 let secs = gpu.submit_recorded(cmd)?;
@@ -1312,13 +1275,13 @@ impl GpuDecode {
             }
         }
         let mut di = 0usize;
-        let limit = self.debug_max_steps.unwrap_or(self.steps.len());
+        let limit = self.debug_max_steps.unwrap_or(steps.len());
         let mut items: Vec<vk::Item> = Vec::with_capacity(limit + 4);
         let mut prev_was_mv = false;
         let skip = |pi: usize, push: &[u8]| {
             !self.debug_skip_ops.is_empty() && self.debug_skip_ops.contains(&self.step_op(pi, push))
         };
-        for s in self.steps.iter().take(limit) {
+        for s in steps.iter().take(limit) {
             match s {
                 Step::Fixed(pi, push, groups) => {
                     let is_mv = self.is_matvec_pipe(*pi);
@@ -1377,9 +1340,73 @@ impl GpuDecode {
         Ok((tok[0] as u32, secs))
     }
 
+    fn record_steps_for(&self, gpu: &Gpu, steps: &[Step]) -> Result<vk::RecordedCmd> {
+        let mut rec_pushes: Vec<Vec<u8>> = Vec::new();
+        for st in steps {
+            if let Step::Dyn(_, _, which, tok) = st {
+                let sentinel_p1 = -1.0f32 - (*tok as f32);
+                rec_pushes.push(match which {
+                    Dyn::RopeQ => elementwise::push(
+                        elementwise::ROPE, self.cfg.head_dim, self.cfg.rope_base, sentinel_p1,
+                        self.cfg.head_count, self.cfg.rope_dims, 0,
+                    ),
+                    Dyn::RopeK => elementwise::push(
+                        elementwise::ROPE, self.cfg.head_dim, self.cfg.rope_base, sentinel_p1,
+                        self.cfg.head_count_kv, self.cfg.rope_dims, 0,
+                    ),
+                    Dyn::Append => bytemuck::bytes_of(&AttnPush {
+                        op: 0, pos: 0xFFFF_FFFF, ctx: self.ctx,
+                        n_heads: self.cfg.head_count, n_kv: self.cfg.head_count_kv,
+                        hd: self.cfg.head_dim, scale: self.scale, meta: 0,
+                    }).to_vec(),
+                    Dyn::Attend => bytemuck::bytes_of(&AttnPush {
+                        op: 1, pos: 0xFFFF_FFFF, ctx: self.ctx,
+                        n_heads: self.cfg.head_count, n_kv: self.cfg.head_count_kv,
+                        hd: self.cfg.head_dim, scale: self.scale, meta: 0,
+                    }).to_vec(),
+                });
+            }
+        }
+        let mut rdi = 0usize;
+        let mut prev_mv = false;
+        let mut prev_rope_q = false;
+        let mut items: Vec<vk::Item> = Vec::with_capacity(steps.len());
+        for step in steps {
+            match step {
+                Step::Fixed(pi, pushb, groups) => {
+                    let is_mv = self.is_matvec_pipe(*pi);
+                    let bar = !(is_mv && prev_mv);
+                    items.push(vk::Item::Dispatch2(&self.pipes[*pi], pushb, *groups, 1, bar));
+                    prev_mv = is_mv;
+                    prev_rope_q = false;
+                }
+                Step::FixedNoBar(pi, pushb, groups) => {
+                    items.push(vk::Item::Dispatch2(&self.pipes[*pi], pushb, *groups, 1, false));
+                    prev_mv = false;
+                    prev_rope_q = false;
+                }
+                Step::Dyn(pi, groups, which, _) => {
+                    let bar = !(matches!(which, Dyn::RopeK) && prev_rope_q);
+                    items.push(vk::Item::Dispatch2(&self.pipes[*pi], &rec_pushes[rdi], *groups, 1, bar));
+                    rdi += 1;
+                    prev_mv = false;
+                    prev_rope_q = matches!(which, Dyn::RopeQ);
+                }
+                _ => {
+                    prev_mv = false;
+                    prev_rope_q = false;
+                }
+            }
+        }
+        gpu.record_items(&items)
+    }
+
     pub fn vocab(&self) -> u32 {
         self.vocab
     }
+
+
+
 
     pub fn set_debug_limit(&mut self, n: usize) {
         self.debug_max_steps = Some(n);
@@ -3856,10 +3883,14 @@ mod op_class_tests {
     fn attn_split_for_tracks_kv_len_and_caps() {
         assert_eq!(attn_split_for(0, 2048, 0), 1);
         assert_eq!(attn_split_for(0, 2048, 2047), 1);
-        assert_eq!(attn_split_for(0, 2048, 2048), 2);
+        assert_eq!(attn_split_for(0, 512, 511), 1);
+        assert_eq!(attn_split_for(0, 512, 512), 8);
+        assert_eq!(attn_split_for(0, 512, 2048), 8);
+        assert_eq!(attn_split_for(0, 2048, 2048), 8);
         assert_eq!(attn_split_for(0, 2048, 32767), 16);
         assert_eq!(attn_split_for(0, 2048, 10_000_000), ATTN_SPLIT_MAX);
-        assert_eq!(attn_split_for(7, 2048, 100_000), 7);
-        assert_eq!(attn_split_for(99, 2048, 1), 2);
+        assert_eq!(attn_split_for(7, 2048, 100_000), 8);
+        assert_eq!(attn_split_for(4, 512, 100), 8);
+        assert_eq!(attn_split_for(99, 2048, 1), 1);
     }
 }
