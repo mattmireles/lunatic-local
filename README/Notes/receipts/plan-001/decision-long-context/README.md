@@ -39,3 +39,14 @@ Default layout (`StateSeesOwnQuestion`) against `state_sees_no_questions`. Same 
 The median time gap is not a kernel effect: the no-questions layout prefills fewer tokens, so the time difference is the layout's token count. Treat it as a workload difference, not a speedup of the same work.
 
 Ruling input: stock default stays. `state_sees_no_questions` is not a drop-in at 16K because it flips two choices, including a near-tie (case 9) that moves by 0.47 margin.
+
+### Layout ruling, all lengths (stock engine, 27 questions, same binary)
+
+| length | choice flips | largest margin move | median s default / no-questions (token count differs) |
+|---|---|---|---|
+| 8,192 | 0 | 0.4 | see `decision_layout_8k_*.json` |
+| 16,384 | 2 (case 7 urgency, case 9 owner) | 0.465 | 35.9 / 12.2 |
+| 32,768 | 4 (cases 4 urgency, 7 urgency, 9 owner, 16 is_duplicate) | 0.46 | 123.9 / 41.6 |
+| 65,536 | 1 (case 4 urgency, margin 0.552 to 0.087) | 0.594 | 460.2 / 151.4 |
+
+Flips are not monotone in length (0, 2, 4, 1), so this is near-tie sensitivity, not a length trend. No length passes the zero-flip gate. Shared layout stays opt-in; stock default unchanged.
