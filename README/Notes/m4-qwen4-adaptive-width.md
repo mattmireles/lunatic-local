@@ -1,7 +1,7 @@
 # M4 Qwen4 adaptive-width verification
 
 **Date:** 2026-12-31  
-**Branch:** `perf/m4-adaptive-speculation` (based on `upstream/main` `f42378a`)  
+**Branch:** `perf/m4-live-moe` (based on `upstream/main` `a397526`); initial results on `perf/m4-adaptive-speculation` (`f42378a`)  
 **Hardware:** Apple M4 Max, 128 GB, macOS 27.3.1 (26C91), host `m4-max-studio`  
 **Model:** `Qwen4-35B-A3B-UD-IQ1_M` (2 GGUF shards) + `Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf`, `--ctx 8192 --slots 1`, greedy, 256 generated tokens  
 **Status:** Negative result. No width-policy or exact-width-graph change from this slice is safe to promote under Plan 001's exact-output requirement.
@@ -70,3 +70,47 @@ All used the same frozen cost table `10.720,2.391,16.916,24.989,32.654,41.145,10
 ## Recommended next step
 
 Stay on fixed stock width selection for M4 and pursue bit-identical kernel/dispatch reductions. If exact-width graphs are revisited, first make the N=5/6/7 and N=8 verify paths bit-identical for the same real rows (start with `qwen4_mm` partial-N tiles, then grouped MoE and GDN replay), and require fixed-K hash equality before measuring end-to-end speed.
+## Follow-up: live-row MoE and hybrid-width ablation
+
+**Date:** 2026-12-31  
+**Branch:** `perf/m4-live-moe` (`upstream/main` `a397526`)  
+**Status:** Negative result. No production code change is proposed.
+
+The exact N=5/6/7 graphs changed greedy output. A narrower attempt kept the complete N=8 graph (all specializations, tile shapes, strides, QSA mode, Q8 MMA, GDN `BATCH_M=8`, LM head) and only changed `PF_OP_MOE_SORT_TILES` to sort `n * k_exp` live slots instead of `8 * k_exp`.
+
+### MoE-only live-slot trim
+
+- Fixed-K runs (tree off, decode-ahead off, frozen cost table, `prose,code,json,edit,long`, 256 generated tokens) produced identical text hashes for all prompts at k=5, k=6 and k=7 versus `LUNATIC_QWEN4_LIVE_MOE=0`.
+- Verify time barely moved: k=5 prose 34.54 -> 34.10 ms, code 35.13 -> 34.87, json 34.76 -> 34.72, edit 35.83 -> 35.30, long 37.61 -> 36.73; k=6 mostly within 0.2 ms; k=7 within noise. End-to-end tok/s changes were within run noise and sometimes negative.
+- Same-process same-state parity (stock N=8 verify vs live graph, fixed n=5/6/7 at positions 0, 7, 31, comparing returned argmax rows and the next M=1 token after committing) passed for the MoE-only variant at the tested points.
+- Adding token-grid trimming for `Q4_OP_HC_COMBINE`, `Q4_OP_PLE_GATE_NORM`, `Q4_OP_GDN_QK_NORM_GB` and unused `Q4_OP_RMS_NORM_Q` also passed the direct parity points but did not produce a measurable throughput win.
+- Trimming the grid for `Q4_OP_HC_NORM_Q`, `Q4_OP_HC_LO_SILU_Q`, `Q4_OP_HC_GATE_MIX_Q`, `Q4_OP_GDN_NORM_GATE_Q`, `Q4_OP_ROUTER_TOP8`, shared `Q4_OP_SWIGLU_Q`, `Q4_OP_MOE_SHEXP_COMBINE`, `Q4_OP_HC_COMBINE_NORM_Q` or `Q4_OP_MOE_COMBINE_NORM_Q` produced direct argmax/state mismatches at some positions.
+
+### Hybrid exact-width dispatch ablation
+
+The live graph builder was extended temporarily to mix N=8 steps with N=5/6/7 steps by dispatch class. Only grouped MoE (the live-slot sort above) and the Q8 LM-head class passed same-state argmax/state parity across n=5/6/7 and positions 0, 7, 31. Taking N=5 steps for Q8 dense, qwen4_mm dense, BF16/F16 GEMV, GDN, QSA, HC, router, MoE side ops, other ops, or the non-Q8 LM head each failed direct parity in the full graph.
+
+Kernel-level tests explain only part of this:
+
+| Kernel pair | Same-input bit parity |
+| --- | --- |
+| Q8 GEMV, M=5 vs M=8 (`pipe_q8_m_opt_rows`) | exact for tested rows/K |
+| Q8 hardware-matrix MMA, M=5 vs M=8 (`pipe_q8_m_mma`) | exact for tested rows/K |
+| Q8 `qwen4_mm`, N=5 vs N=8 (`pipe_q4_mm_q8`) | exact for tested rows/K |
+| BF16/F16 GEMV, M=5 vs M=8 (`Q4_OP_GEMV_BF16`) | differs by up to 4.5e-9 (K tile changes: `TILE_K4` 102 vs 64) |
+| Q8 MMA M=4 vs `qwen4_mm` N=4 | differs by up to 6.4e-4 |
+
+Even the bit-identical kernel pairs changed full-graph outputs when taken as N=5 steps: the live/trimmed graph leaves padded-row intermediates different, and those feed later N=8 reductions (including shared Q8 activation-scale normalization and the 8-row MoE sort). A finite same-state argmax check on the MoE-only variant therefore does not prove logits/state identity; promotion was rejected.
+
+### Other checked levers
+
+- **M=1 two-row Q8 pairing (`two_rows=true`):** output matched the 8-row-unpaired kernel, but fixed-k0 end-to-end tok/s fell (prose 88.6 -> 87.7, code 88.5 -> 88.0, json 88.2 -> 87.7, edit 87.8 -> 87.5, long 81.7 -> 80.9). Not enabled.
+- **`LUNATIC_QWEN4_PF_OPS_NATIVE=0`:** changed hashes and was much slower; rejected.
+- **`LUNATIC_QWEN4_MM_MOE=0`:** changed hashes and was slower; rejected.
+- **`LUNATIC_NO_HC_FUSE=1`:** fixed-K hashes matched on the tested prompts, but throughput was mixed/slower; not enabled.
+- **`LUNATIC_WIDE_BURST=0`:** faster on the short edit workload (174.9 vs 136.3 tok/s) but changes long-prompt hashes (`cad4c3af` vs `f84783de` at the frozen table); wide is not bit-identical to ordinary verify and its eligibility also changes proposals. Not enabled.
+- **Prefill chunk size (`QWEN4_PF_NCAP` 512/2048):** changed long/prose hashes and made TTFT slower; rejected.
+
+### Conclusion
+
+The M4 Qwen4 verify path has no promotable exact-output speed win from the width/dispatch changes tested here. The remaining safe direction is a bit-identical kernel/dispatch reduction that never changes padded-row intermediates (for example, a single N=8 kernel family with an explicit live-row bound whose live-row arithmetic and padded-row writes match the stock graph), plus the same fixed-K hash, same-state logits, and seeded-replay gates from Plan 001. Raw benchmark artifacts and the temporary parity harnesses remain untracked under `tmp/` in the M4 worktree.
