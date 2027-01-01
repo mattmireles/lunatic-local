@@ -317,6 +317,8 @@ fn main() {
         "qwen4_prefill_nax",
         "qwen4_prefill_int8_nax",
         "attn_split",
+        "attn_nax",
+        "qwen4_qsa_fa_nax",
         "qwen4_pf_ops_nax",
         "cohere_asr_ops",
         "nemotron_asr_ops",

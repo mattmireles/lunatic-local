@@ -166,7 +166,61 @@ LUNATIC_NO_BURST=1 python3 scripts/m5_longctx_bench.py \
 - Longer free-running greedy comparisons at 32K+ and task-level coding
   outcomes. S>1 changes FP32 reduction order; the frozen 32K check is a
   smoke test, not a bit-exactness proof.
-- Prefill attention is still O(n^2) at 32K/64K; that lane is the M5
-  prefill-attention work in `lunatic-local-affidavit-saffron`.
+- Prefill attention is still O(n^2), but it no longer has to run on the
+  sustained `simdgroup_matrix` path: the Apple10+ NAX prefill kernel below
+  avoids the M5 Ultra's collapsed work state. The `prefill-attention` lane in
+  `lunatic-local-affidavit-saffron` owns the remaining prefill-tile questions.
 - Extend the same treatment to MTP/DFlash verify only after measuring its
   long-context share; verify uses a different attention path.
+
+### NAX prefill attention (Apple10+, `LUNATIC_ATTN_NAX=1`)
+
+Follow-up to the decode work: Qwen3.5 prefill has a separate M5 problem. The
+stock `attn.metal` prefill path reaches a sustained ~620 ms per eight
+512-token-after-15,872-key dispatches in the drained probe, while the NAX
+kernel holds ~94 ms (6.6x). The NAX path uses the same `qsa/attention` layouts
+as stock but runs QK and PV as Metal 4 `matmul2d` tiles with the M=16,N=8,K=256
+and M=16,N=32,K=32 shapes that the decision kernel already sustains. It does
+not change the KV format, the model weights, or the FP32 accumulation.
+
+The `GpuPrefill` integration (the path `Qwen35MetalEngine` uses) picks the NAX
+pipe only for regular `ATTEND_PREFILL`, `head_dim=256`, non-Hunyuan, and
+`gpu.apple_family() >= 10`; segmented/decision prefills, relocated rows and
+speculative verification stay on the stock pipe. It is **default on the
+measured Apple M5 Ultra** and `LUNATIC_ATTN_NAX=0` is the stock escape hatch;
+`LUNATIC_ATTN_NAX=1` opts other Apple10+ devices in. Keep the device/env gate
+until those chips have their own rows. Qwen35Gpu's QSA prefill has a separate
+experimental `LUNATIC_QSA_NAX=1` pipe with the same 16-row query tile and a
+stock fallback for segmented calls.
+
+Real-KV server rows (`Qwen3.5-4B-Q4_K_M`, `--ctx 131072`, no draft/mmproj):
+
+| prompt | stock cold TTFT | NAX cold TTFT | decode | cold text |
+| --- | ---: | ---: | ---: | --- |
+| 32K synthetic, 32 tokens | 47.64 s | 12.80 s | 105.7 tok/s | identical |
+| 64K synthetic, 32 tokens | 178.75 s | 44.85 s | 43.2-43.8 tok/s | identical |
+| 90,467-token `AGENTS.md`, 512 tokens | 334.02 s | 85.37 s | 34.6 tok/s at 90K | identical |
+| 100K synthetic, 32 tokens | not rerun | 108.29 s | 34.6 tok/s | NAX-only row |
+
+The 100K row is NAX-only; the other rows are same-session A/B runs. The
+64K and 32K synthetic prompts and the full 90K `AGENTS.md` prompt are exact
+text matches for every generated token, not just the first divergence.
+
+Frozen real-text parity (`q35_prefill_nax_parity`, `AGENTS.md` tokenized to
+32K): prefill logits `cos=0.999997052`, `max_abs=0.042427`,
+`mean_abs=0.007163`, identical argmax; 0/64 teacher-forced next-token
+mismatches and 0/64 free-running greedy mismatches. As with split-KV decode,
+NAX changes FP32 reduction order, so these exact-match checks are evidence on
+the frozen prompt, not a bit-exactness proof at every position.
+
+Verification:
+
+```bash
+Q35_MODEL=/path/Qwen3.5-4B-Q4_K_M.gguf \
+Q35_QSC=/path/Qwen3.5-4B-Q4_K_M.qsc \
+Q35_N=32768 Q35_NEW=64 Q35_TEXT_FILE=AGENTS.md \
+  cargo test --release --locked --features metal -p model \
+  --test q35_prefill_nax_parity -- --ignored --nocapture
+cargo test --release --locked --features metal -p model \
+  --test qsa_prefill_nax_parity -- --ignored --nocapture
+```
