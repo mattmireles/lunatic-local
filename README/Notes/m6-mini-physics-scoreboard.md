@@ -113,6 +113,7 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | Qwen3.5-4B Q4_K_M | 60,000 tokens | 62,048 | 191.6 s | 5,527 MB | 4,986 MB |
 | Qwen4-35B-A3B UD-IQ4_XS | 30,000 tokens | 32,048 | 10.9 s (about 2,750 tok/s) | 22,680 MB | 16,829 MB |
 | Qwen3.5-9B Q4_K_M | 30,000 tokens | 32,048 | 66.6 s (`LUNATIC_ATTN_NAX` 38.0 s) | 3,400 MB | 6,745 MB |
+| Qwen3.5-27B IQ4_XS (`671ac5fe` binary, sidecar built on first load) | 30,000 tokens (22,896 by the server's count) | 32,048 | 221.2 s (about 104 tok/s) | 4,820 MB | 12,881 MB |
 | Qwen3.5-4B Q4_K_M | 100,000 tokens | 104,448 | 497.6 s | 8,977 MB | 6,395 MB |
 | Nemotron-3.5-Decision-8B Q4_K_M, chunked workspace (`perf/decision-chunked-fit` `83a3d493`), Q=1 | 8,035 tokens | 32,768 | 16.03 s | 605 MB | 5,722 MB |
 | Nemotron-3.5-Decision-8B Q4_K_M, chunked workspace, Q=1 | 16,035 tokens | 32,768 | 47.59 s | 894 MB | 5,824 MB |
@@ -201,8 +202,12 @@ post-scaling added to `qwen4_mm`. Inkling prefill spends 58% in the grouped expe
   end to end (nine stock requests, about 184 s each, then nine kernel requests, about 122 s each).
   The PR 452 paragraph further up records the older head `42ff7762` and is kept as history, not as a
   current row. Eight-question runs above 8K are still unrun.
-- Coding tier: Qwen4-35B-A3B beyond 30K does not fit this Mac; Qwen3.5-27B at long context is
-  downloaded but its run stalled at about 19 GB wired.
+- Coding tier: Qwen4-35B-A3B beyond 30K does not fit this Mac. Qwen3.5-27B IQ4_XS at 30K is now
+  measured (table above): 221.2 s to first token and 9.4-9.8 tok/s decode, which is 0.98-1.02x this
+  model's memory floor, so plain decode has nothing left to gain on it and only a draft model can.
+  Its first-token time is about 3.3x the 9B's on the same prompt for a 3x larger dense model, and
+  the run swapped about 2,600 pages, so it sits at the edge of the 32 GB Mac. The earlier stall at
+  about 19 GB wired was memory contention from this lane's leftover server, not the model.
 - The 16-row verify kernels: tile-shape changes move the 35 ms verify step by at most 5 percent and
   the per-thread dequantisation is the remaining cost, so a real gain needs a new small-M kernel.
 - Inkling's dense Q8 path needs a post-scaling variant of `qwen4_mm` before it can be exact.
