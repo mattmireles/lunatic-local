@@ -137,11 +137,18 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | PR 443 gemv_kq instruction cuts | 20.11 to 20.01 ms/token (-0.5%, 5/5 pairs) | 36.68 to 36.04 ms/token (-1.7%, 4/5 pairs) | small gain; M6's matvec is memory-bound |
 | PR 445 16-bit weight copies | pp512 377 to 488 ms (-20%), pp4096 4,263 to 4,924 ms (-15%) | — | slower on M6; stays off |
 | NAX attention kernel (fork `164601e3`, `LUNATIC_ATTN_NAX=1`) | Qwen3.5-4B first token: 8K prompt 6.82 -> 4.88 s (1.4x), 16K 19.2 -> 11.7 s (1.64x), 30K 53.3 / 53.5 -> 25.9 / 25.3 s (2.1x, two alternating pairs), 60K 182.5 -> 68.9 s (2.6x), 100K 497.6 -> 142.3 s (3.5x); 9B at 30K 66.6 -> 38.0 s (1.75x) | — | 4B greedy text: 9 of 12 frozen short prompts and 1 of 4 long prompts identical, each arm repeating itself; 9B: 10 of 12 short and 3 of 4 long prompts identical. Opt-in only. |
+| GDN NAX fast path (`LUNATIC_GDN_FAST=1`, on by default) against the split FP32 path, upstream/main `8f4dbdca` | 4B greedy text: 12 of 12 short and 4 of 4 long prompts identical | — | the default GDN path keeps greedy text on this set; the attention kernel does not |
 
 The frozen set is `scripts/m6_attn_parity.py` (Qwen3.5-4B Q4_K_M, `--ctx 8192`, greedy, thinking off,
 96 tokens; 3 code, 3 JSON, 3 prose, 2 chat and 1 short prompt, each arm run twice). On four
 8,000-token licence prompts (`--only long`) only 1 of 4 answers is identical; the others diverge at
 characters 36, 95 and 252. The 4B's first-token gain starts at 8K on this chip (1.4x), not above it as on the M5 Ultra.
+
+Second-opinion debate `lunatic-local-plan-001` #724 (two independent reviewers) agreed that the
+attention kernel only helps dense Qwen3.5 at long context, that a last-position margin fallback
+cannot restore identical text, and that bit-exact agreement with `matmul2d` is unproven. The
+recommended exact path is a scheduling-only rewrite of the stock kernel (spread the softmax over
+all eight simdgroups, fewer barriers), bounded by the 32 KiB threadgroup limit at head size 256.
 
 ### Inkling-2-Mini dense multiply (held on the fork, default off)
 
