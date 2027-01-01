@@ -1,0 +1,14 @@
+stock           0 keys before,  4096 new: 58.617 ms a layer for all heads, 100% of the stock time, 2.3 TFLOPS-equivalent
+noqk            0 keys before,  4096 new: 49.481 ms a layer for all heads, 84% of the stock time, 2.8 TFLOPS-equivalent
+nosoftmax       0 keys before,  4096 new: 38.762 ms a layer for all heads, 66% of the stock time, 3.5 TFLOPS-equivalent
+nopv            0 keys before,  4096 new: 43.211 ms a layer for all heads, 74% of the stock time, 3.2 TFLOPS-equivalent
+norescale       0 keys before,  4096 new: 35.227 ms a layer for all heads, 60% of the stock time, 3.9 TFLOPS-equivalent
+nokvload        0 keys before,  4096 new: 54.606 ms a layer for all heads, 93% of the stock time, 2.5 TFLOPS-equivalent
+nobar           0 keys before,  4096 new: 56.908 ms a layer for all heads, 97% of the stock time, 2.4 TFLOPS-equivalent
+stock       35550 keys before,  4096 new: 1018.017 ms a layer for all heads, 100% of the stock time, 2.5 TFLOPS-equivalent
+noqk        35550 keys before,  4096 new: 872.285 ms a layer for all heads, 86% of the stock time, 2.9 TFLOPS-equivalent
+nosoftmax   35550 keys before,  4096 new: 682.449 ms a layer for all heads, 67% of the stock time, 3.7 TFLOPS-equivalent
+nopv        35550 keys before,  4096 new: 762.370 ms a layer for all heads, 75% of the stock time, 3.3 TFLOPS-equivalent
+norescale   35550 keys before,  4096 new: 613.592 ms a layer for all heads, 60% of the stock time, 4.1 TFLOPS-equivalent
+nokvload    35550 keys before,  4096 new: 945.719 ms a layer for all heads, 93% of the stock time, 2.7 TFLOPS-equivalent
+nobar       35550 keys before,  4096 new: 998.797 ms a layer for all heads, 98% of the stock time, 2.5 TFLOPS-equivalent
