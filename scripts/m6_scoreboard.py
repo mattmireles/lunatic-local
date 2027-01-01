@@ -67,7 +67,13 @@ def done_lines(log: str) -> list[dict]:
     return rows
 
 
-def run_mode(model: str, serve_args: list[str], ctx: int) -> dict:
+def long_prompt(tokens: int) -> str:
+    base = open(os.path.join(REPO, "LICENSE"), encoding="utf-8").read().replace("\n", " ")
+    return (base * (tokens * 4 // len(base) + 1))[: tokens * 4] + (
+        "\n\nSummarise the licence above in three sentences and list three of its conditions.")
+
+
+def run_mode(model: str, serve_args: list[str], ctx: int, long_text: str = LONG) -> dict:
     port = free_port()
     logf = tempfile.NamedTemporaryFile("r", delete=False, suffix=".log", dir=os.path.dirname(model) or ".")
     cmd = ["/usr/bin/time", "-l", BIN, "serve", model, "--ctx", str(ctx),
@@ -90,7 +96,7 @@ def run_mode(model: str, serve_args: list[str], ctx: int) -> dict:
         txt = open(logf.name).read()[-2000:]
         raise SystemExit(f"serve failed to become ready:\n{txt}")
     out: dict = {"ready_ms": round(ready)}
-    for name, prompt, mt in (("short", SHORT, 64), ("long", LONG, 128),
+    for name, prompt, mt in (("short", SHORT, 64), ("long", long_text, 128),
                              ("code", CODE, 256), ("prose", PROSE, 256)):
         chat(port, prompt, mt)  # warm pass (pipeline compile, projector load)
         n0 = len(done_lines(open(logf.name).read()))
@@ -124,7 +130,8 @@ def main() -> None:
     ap.add_argument("--serve-arg", action="append", default=[])
     ap.add_argument("--modes", default="plain,default",
                     help="comma list: plain (--no-draft) and/or default")
-    ap.add_argument("--ctx", type=int, default=8192)
+    ap.add_argument("--ctx", type=int, nargs="+", default=[8192])
+    ap.add_argument("--prompt-tokens", type=int, default=0, help="pad the long prompt to about this many tokens")
     ap.add_argument("--bw-gbps", type=float, default=156.0,
                     help="measured streaming read bandwidth of this GPU")
     ap.add_argument("--bytes", type=int, default=None, help="bytes read per decode token")
@@ -139,18 +146,20 @@ def main() -> None:
             nbytes = os.path.getsize(path)
     row = {"label": a.label, "model": path, "bytes": nbytes,
            "floor_ms": round(nbytes / (a.bw_gbps * 1e9) * 1000, 3), "bw_gbps": a.bw_gbps}
+    long_text = long_prompt(a.prompt_tokens) if a.prompt_tokens else LONG
     for mode in a.modes.split(","):
         args = list(a.serve_arg) + (["--no-draft"] if mode == "plain" else [])
-        r = run_mode(path, args, a.ctx)
-        for k in ("code", "prose"):
-            d = r.get(k)
-            if d and d.get("decode_ms"):
-                d["floor_ratio"] = round(d["decode_ms"] / d["gen"] / row["floor_ms"], 3)
-        row[mode] = r
-        print(f"[{a.label}] {mode}: engine={r['engine']} ready={r['ready_ms']}ms "
-              f"code={r.get('code', {}).get('decode_tok_s')} prose={r.get('prose', {}).get('decode_tok_s')} tok/s "
-              f"ratio(code)={r.get('code', {}).get('floor_ratio')} first(long)={r.get('long', {}).get('first_ms')}ms "
-              f"rss={r['max_rss_mb']}MB footprint={r['peak_footprint_mb']}MB", flush=True)
+        for ctx in a.ctx:
+            r = run_mode(path, args, ctx, long_text)
+            for k in ("code", "prose"):
+                d = r.get(k)
+                if d and d.get("decode_ms"):
+                    d["floor_ratio"] = round(d["decode_ms"] / d["gen"] / row["floor_ms"], 3)
+            row[f"{mode}@{ctx}"] = r
+            print(f"[{a.label}] {mode}@{ctx}: engine={r['engine']} ready={r['ready_ms']}ms "
+                  f"code={r.get('code', {}).get('decode_tok_s')} prose={r.get('prose', {}).get('decode_tok_s')} tok/s "
+                  f"ratio(code)={r.get('code', {}).get('floor_ratio')} first(long)={r.get('long', {}).get('first_ms')}ms "
+                  f"rss={r['max_rss_mb']}MB footprint={r['peak_footprint_mb']}MB", flush=True)
     if a.out:
         with open(a.out, "a") as f:
             f.write(json.dumps(row) + "\n")
