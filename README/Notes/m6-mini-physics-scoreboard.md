@@ -111,6 +111,7 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | Qwen3.5-4B Q4_K_M | 30,000 tokens | 32,048 | 55.5 s (about 540 tok/s) | 3,403 MB | 3,956 MB |
 | Qwen3.5-4B Q4_K_M | 60,000 tokens | 62,048 | 191.6 s | 5,527 MB | 4,986 MB |
 | Qwen4-35B-A3B UD-IQ4_XS | 30,000 tokens | 32,048 | 10.9 s (about 2,750 tok/s) | 22,680 MB | 16,829 MB |
+| Qwen3.5-9B Q4_K_M | 30,000 tokens | 32,048 | 66.6 s (`LUNATIC_ATTN_NAX` 38.0 s) | 3,400 MB | 6,745 MB |
 | Qwen3.5-4B Q4_K_M | 100,000 tokens | 104,448 | 497.6 s | 8,977 MB | 6,395 MB |
 | Nemotron-3.5-Decision-8B Q4_K_M, chunked workspace (`perf/decision-chunked-fit` `83a3d493`), Q=1 | 8,035 tokens | 32,768 | 16.03 s | 605 MB | 5,722 MB |
 | Nemotron-3.5-Decision-8B Q4_K_M, chunked workspace, Q=1 | 16,035 tokens | 32,768 | 47.59 s | 894 MB | 5,824 MB |
@@ -153,8 +154,8 @@ post-scaling added to `qwen4_mm`. Inkling prefill spends 58% in the grouped expe
 
 ### Next step
 
-- Coding tier: Qwen4-35B-A3B beyond 30K does not fit this Mac; Qwen3.5-9B and 27B long-context
-  rows are not yet measured.
+- Coding tier: Qwen4-35B-A3B beyond 30K does not fit this Mac; the 27B long-context row is
+  not yet measured.
 - Decision tier: eight-question rows above an 8K state need a quieter 32 GB machine than this one
   was during these runs; the chunked workspace removes 1.7 GB at 8K and 3.3 GB at 16K but still
   holds about 9 GB wired.
