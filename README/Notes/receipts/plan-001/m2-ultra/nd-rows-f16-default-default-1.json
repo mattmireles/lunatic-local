@@ -1,0 +1,66 @@
+[
+ {
+  "ctx": 8192,
+  "layout": "state_sees_no_questions",
+  "bin_sha": "ab4e9170e1c01834",
+  "bin": "/Users/mm/.borg/worktrees.noindex/lunatic-local/m2-ultra-465/target/release/lunatic-local",
+  "ready_s": 1.3,
+  "footprint_after_load_mb": 5566,
+  "first_request_s": 18.151,
+  "input_tokens": 9507,
+  "q1": {
+   "latency_s": [
+    17.903
+   ],
+   "median_s": 17.903,
+   "correct": "1/1",
+   "usage": {
+    "input_tokens": 9507,
+    "output_tokens": 0
+   },
+   "answers": {
+    "billed_city": {
+     "choice": "Tbilisi"
+    }
+   }
+  },
+  "q8": {
+   "latency_s": [
+    19.258
+   ],
+   "median_s": 19.258,
+   "correct": "8/8",
+   "usage": {
+    "input_tokens": 10120,
+    "output_tokens": 0
+   },
+   "answers": {
+    "billed_city": {
+     "choice": "Tbilisi"
+    },
+    "seen_h9177": {
+     "noul": 0.999227
+    },
+    "seen_zz000": {
+     "noul": 0.001203
+    },
+    "city_a4107": {
+     "choice": "Tallinn"
+    },
+    "amount_d8145": {
+     "score": 1.999049
+    },
+    "count_cities": {
+     "score": 1.957138
+    },
+    "city_f3028": {
+     "choice": "Pune"
+    },
+    "seen_e5190": {
+     "noul": 0.999378
+    }
+   }
+  },
+  "footprint_peak_mb": 10240
+ }
+]
