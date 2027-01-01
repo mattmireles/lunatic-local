@@ -171,3 +171,11 @@ The pull request's test `qwen35_decode_position` (two graphs of the same weights
 - Through the server (same build `a8d0456c9f624ac2`, a 16,000-token prompt at a 32,768 context, two output tokens): the first token takes 27.74 s either way; the second takes about 137 ms plain and about 34 ms staged.
 - **What is left at 32,768:** the staged step still spends about 13 ms in the attention over the context. Reading the keys and values of the eight attention layers at that length is 1.07 GB, 1.4 ms at 757 GB/s, so the loop is bound by its dependent loads and warp reductions, not by reading. Splitting the context over more warps or threadgroups would need its partial sums merged, which changes the order of the softmax sums and so the bits of the result.
 
+## Other families on this chip, stock build, default context
+
+| Model | Dispatches a token | Decode | Prefill of 512 tokens |
+| --- | ---: | ---: | ---: |
+| Hy-MT3-1.8B Q4_K_M | 388 | 5.30 ms (188.8 tokens a second) | 2,559 tokens a second |
+| Qwen3.5-0.8B Q4_K_M | 328 | 4.49 ms (222.8 tokens a second) | 5,274 tokens a second |
+| Qwen3.5-4B Q4_K_M | 436 | 9.4 ms | 1,184 tokens a second |
+

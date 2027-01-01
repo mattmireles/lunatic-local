@@ -79,6 +79,21 @@ The four answers the requests share are equal in all three, and the eight facts 
 
 [PR 460](https://github.com/lunaroute/lunatic-local/pull/460) (head `6b2205cb`) runs the Metal projections and feed-forward layers in 1,024-row tiles once the workspace exceeds 2,048 rows. The same 65,790-token request with eight questions on this chip: `phys_footprint` peak 8.6 GB against 33.8 GB on upstream `41130dbe`, the same eight answers, and 574.9 s against 563.9 s on the other build (1.9 percent more; the first request 577.5 against 566.2 s; two builds compared, each measured once at this length, not a timed pair). The state's memory is no longer its whole length times a few hundred kilobytes; a 100,000-token state that needed about 48 GB should now need about 13 GB.
 
+### Thirty-two keys a step: 7 to 10 percent less kernel time, outputs not identical (rejected)
+
+The plan lead approved measuring this in scratch. With the softmax and the rescale run once per 32 keys instead of once per 16 (`attn.k32.metal`; the scores and probabilities of 32 keys in shared memory, the keys and the values staged in two halves), against the stock kernel on the same random buffers:
+
+| Shape | Stock | 32 keys a step | Share of stock | Output halves that differ | Largest difference |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 128 new tokens after no keys | 0.255 ms | 0.237 ms | 93% | 12,533 of 262,144 | 0.00195 |
+| 257 new after 1,000 keys | 3.329 ms | 3.086 ms | 93% | 9,986 of 2,574,336 | 0.00195 |
+| 512 new after no keys | 1.324 ms | 1.219 ms | 92% | 39,082 of 1,048,576 | 0.00195 |
+| 512 new after 35,550 keys | 157.9 ms | 144.5 ms | 92% | 2,381 of 73,854,976 | 0.00195 |
+| 4,096 new after no keys | 58.9 ms | 53.0 ms | 90% | 136,149 of 8,388,608 | 0.00195 |
+
+- **Not enough for a path that is not bit-identical:** 7 to 10 percent of the kernel's time is 3 to 5 percent of a first token, under every gate in the plan, for outputs that differ by one 16-bit unit in about 5 percent of the halves.
+- **Why the removal measurements overstated it:** the softmax's work is per key, not per round; larger rounds halve only the rescale.
+
 ### Where the decision attention kernel's time goes
 
 The stock kernel with one phase left out, drained for one layer of all 32 heads at 16,384 tokens (stock 841 ms; `nd_attn_ablate`):
