@@ -1,0 +1,25 @@
+23:14:58 == Qwen3.5-4B, ctx 131072, LUNATIC_ATTN_STAGE=4, bank budget branch
+  kv        4.00 GiB
+  state     0.05 GiB
+  fixed     0.48 GiB
+  ------------------
+  total     7.07 GiB / card   (GPU heap 17.76 GiB / card)
+  memory after load: phys_footprint: 4717 MB ; resident total 4.6G ; swap 1001.00M
+cold prompt: 2197.4 s, 103796 prompt tokens, cached 0, status None, reason None
+follow-up turn: 6.11 s, 103840 prompt tokens, cached 103792 (header None), status None, reason None
+third turn: 6.04 s, 103876 prompt tokens, cached 103836 (header None), status None, reason None
+  memory after the 100K conversation: phys_footprint: 8413 MB ; resident total 8.1G ; swap 993.00M
+{"prompt_tokens": 103889, "cached": 103836, "first_token_s": 4.02, "completion_tokens": 75, "decode_s": 7.97, "decode_tok_s": 9.41, "sha256": "ecc4dc7b885f35f6", "text": "The document systematically records review statuses for various subjects\u2014bicycle, rainbow,"}
+23:52:14 == Qwen3.6-35B-A3B UD-IQ2_M, ctx 32768, stock decode attention (LUNATIC_ATTN_STAGE unset), bank budget branch
+  kv        0.62 GiB
+  state     0.06 GiB
+  fixed     0.48 GiB
+  ------------------
+  total    11.88 GiB / card   (GPU heap 17.76 GiB / card)
+  memory after load: phys_footprint: 12 GB ; resident total 866.8M ; swap 993.00M
+cold prompt: 293.94 s, 31964 prompt tokens, cached 0, status None, reason None
+follow-up turn: 1.89 s, 32008 prompt tokens, cached 31960 (header None), status None, reason None
+third turn: 1.77 s, 32044 prompt tokens, cached 32004 (header None), status None, reason None
+{"prompt_tokens": 32057, "cached": 32004, "first_token_s": 1.46, "completion_tokens": 63, "decode_s": 4.13, "decode_tok_s": 15.25, "sha256": "536f4299cfaf8665", "text": "The document lists sequential notes, each detailing a specific review type (e.g., bicycle,"}
+  memory after the 32K conversation: phys_footprint: 12 GB ; resident total 1.4G ; swap 993.00M
+SEQ12_DONE

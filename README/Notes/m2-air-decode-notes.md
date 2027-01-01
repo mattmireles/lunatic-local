@@ -229,7 +229,7 @@ Nothing promoted. The owner's decision track (see the plan room, #321 and #373) 
 
 ### Summary
 
-A long conversation pays in three places on this Mac. A cold prompt of 19K tokens prefills at 143 tok/s and one of 38K tokens at 85 to 93 tok/s. The second turn of a conversation above about 32K tokens re-prefills the whole conversation (38K tokens: 440 s to first token) because the saved-conversation banks of the Metal engine may hold at most 1 GiB and 38K tokens of attention KV are 1.2 GiB; below 32K the second turn takes 2 to 3 s. Decoding slows as the conversation grows: 23.5 tok/s at 600 tokens, 15.0 at 10K, with short-context controls at 23 to 25 tok/s on either side, which is 2.7 µs of attention per context token per generated token. With the staged decode attention a decode step at 16K costs 60.6 ms instead of 101.6 ms and the logits do not change.
+A long conversation pays in three places on this Mac. A cold prompt of 19K tokens prefills at 143 tok/s, one of 38K tokens at 85 to 93 tok/s, and one of 104K tokens in 36.6 minutes at 47 tok/s. The second turn of a conversation above about 32K tokens re-prefills the whole conversation (38K tokens: 440 s to first token) because the saved-conversation banks of the Metal engine may hold at most 1 GiB and 38K tokens of attention KV are 1.2 GiB; below 32K the second turn takes 2 to 3 s. Decoding slows as the conversation grows: 23.5 tok/s at 600 tokens, 15.0 at 10K, with short-context controls at 23 to 25 tok/s on either side, which is 2.7 µs of attention per context token per generated token. With the staged decode attention a decode step at 16K costs 60.6 ms instead of 101.6 ms and the logits do not change.
 
 ### Method
 
@@ -245,8 +245,11 @@ A long conversation pays in three places on this Mac. A cold prompt of 19K token
 | 65536 | 38,191 | 410.3 | 93 tok/s | after 4 minutes idle |
 | 65536 | 38,377 | 454.2 | 85 tok/s | warm |
 | 131072 | 65,702 | 1,010.7 | 65 tok/s | after 2 minutes idle |
+| 131072 | 103,796 | 2,197.4 | 47 tok/s | after 2 minutes idle |
 
-Doubling the prompt from 19K to 38K multiplies the time by 2.8 to 3.4; a fit of the two rows gives about 290 s of quadratic attention at 38K, 64 percent of the total.
+Doubling the prompt from 19K to 38K multiplies the time by 2.8 to 3.4; a fit of the two rows gives about 290 s of quadratic attention at 38K, 64 percent of the total. From 65K to 104K the time grows by 2.2 for 1.6 times the tokens, and a 104K-token cold prompt takes 36.6 minutes at 47 tok/s.
+
+Qwen3.6-35B-A3B UD-IQ2_M (MoE) at context 32768 on the same local build ([seq12.txt](receipts/plan-001/m2-air/seq12.txt)): `info` 11.88 GiB with 0.62 GiB of KV; after load `phys_footprint` 12 GB (the weights are a mapped file; resident total 867 MB after load and 1.4 GB after the calls); a cold prompt of 31,964 tokens in 293.9 s (109 tok/s); the second turn 31,960 cached in 1.89 s; a 63-token reply at position 32,057 at 15.3 tok/s with the GPU warm; swap 993 MB before and after.
 
 ### Second turn of a conversation (context 65536)
 
@@ -257,6 +260,7 @@ Doubling the prompt from 19K to 38K multiplies the time by 2.8 to 3.4; a fit of 
 | stock | 38,421 | 0 | 439.9 | |
 | bank budget branch | 38,191 | 38,187 | 3.38 | 3.23 s |
 | bank budget branch, context 131072 | 65,702 | 65,698 | 4.88 | 4.69 s |
+| bank budget and staged attention (local build) | 103,796 | 103,792 | 6.11 | 6.04 s |
 
 The saved-conversation banks may hold 1 GiB (`max_budget` in `Qwen35MetalEngine`, one third of the free working set clamped to 1 GiB). A bank holds the attention KV of the conversation, 32 KB per token for this model, so 30,464 rows (0.95 GiB) are saved and 38,912 rows (1.24 GiB) are not: `sync_bank_anchor` returns without saving when the growth would pass the budget, and the next turn reports `cached_tokens` 0. The free working set on this Mac is about 15 GiB, so one third of it is about 5 GiB. The branch sets the budget to one third of the free working set, capped at 8 GiB, and never above one third.
 
@@ -268,6 +272,7 @@ The saved-conversation banks may hold 1 GiB (`max_budget` in `Qwen35MetalEngine`
 | stock, context 65536 | 2,623 MB | 3,674 MB after the 19K and 30K conversations |
 | bank budget branch, context 65536 | 2,620 MB | 4,242 MB after the 38K conversation; swap 1,153 MB before and after |
 | bank budget branch, context 131072 | 4,717 MB | 7,228 MB after the 65,702-token conversation; swap 1,153 MB before, 1,137 MB after |
+| bank budget and staged attention (local build), context 131072 | 4,717 MB | 8,413 MB after the 103,796-token conversation; swap 1,001 MB before, 993 MB after |
 | context 131072 (`info`) | kv 4.00 GiB, total 7.07 GiB of the 17.76 GiB heap | |
 
 ### Decode against the position (stock, context 32768)
@@ -281,6 +286,7 @@ Over HTTP, 128-token replies ([decode-vs-position.json](receipts/plan-001/m2-air
 | 4,912 | 18.7 tok/s | 24.6 | 24.2 |
 | 10,005 | 15.0 tok/s | 24.4 | 23.3 |
 | 19,014 (earlier run) | 7.8 tok/s | | |
+| 103,900 (100K conversation, staged decode attention `LUNATIC_ATTN_STAGE=4`, GPU after 37 minutes of prefill) | 9.4 tok/s | | |
 
 One decode step of the GPU test:
 
