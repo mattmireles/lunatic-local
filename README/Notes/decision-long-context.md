@@ -45,9 +45,12 @@ Each arm repeats its own numbers exactly. At `Q = 8` (one run each): 27.4 s agai
 
 Every field of every answer is the same choice in both arms: `is_duplicate` 0.998167 at 6,000 words and 0.998206 at 24,000 in both, the owner `billing` in both with the same probabilities to six decimals (0.999022 against 0.999023 and 0.000978 against 0.000977 at 6,000 words; 0.999134 and 0.000866 in both at 24,000). The urgency `score` and its level probabilities move by at most 0.0011: 0.473238 against 0.474382 with probabilities 0.62935 / 0.268063 / 0.102587 against 0.628546 / 0.268527 / 0.102927 at 6,000 words; 1.070358 against 1.07044 with 0.329746 / 0.270151 / 0.400104 against 0.329743 / 0.270074 / 0.400183 at 24,000. So the kernel keeps the decisions on these states and changes probabilities in the fourth decimal; it is a reordered-sum kernel, not a bit-identical one.
 
+## Ruling and the promotion gate
+
+The plan lane accepted the kernel as opt-in ([PR 452](https://github.com/lunaroute/lunatic-local/pull/452), `LUNATIC_DEC_ATTN=1`; the tile path stays the default on every device). Default waits on a frozen held-out decision set with `noul`, `choice` and `score` questions over 8K, 16K, 32K and 100K states, near-threshold and calibrated cases, fact-at-end states and distractors: zero choice flips against stock and the largest probability delta reported. A single state's unchanged choices is not enough, because a 0.0011 move can flip a calibrated decision near its threshold. If a flip appears the kernel stays opt-in or gains a stock-attention fallback for small margins; the M6 and M4 Max are validated separately after that.
+
 ## Open
 
-- Whether unchanged choices with probabilities within 0.0011 pass the plan's decision gate is the main lane's ruling (asked in the plan room with the numbers above).
 - Not measured: 64K and 100K states, `StateSeesNoQuestions`, other devices with the accelerators (the M6), the pplx decider (head size 256, which keeps the stock path).
 - The request layout multiplies the attention work by the number of questions; the kernel does not change that.
 

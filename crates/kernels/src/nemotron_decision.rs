@@ -79,17 +79,13 @@ pub fn pipe_nd_op(
 }
 
 /// Whether the decision attention runs its Neural-Accelerator path: a head size of 128 on a Metal
-/// device with the accelerators. On by default for the devices where it was measured; `LUNATIC_DEC_ATTN=1`
-/// forces it on another such device and `=0` keeps the tile path.
+/// device with the accelerators, opt-in with `LUNATIC_DEC_ATTN=1`. The tile path is the default
+/// on every device until the kernel passes the decision set the plan holds for it.
 pub fn attn_long_context(gpu: &Gpu, head_dim: u32) -> bool {
     if !cfg!(target_os = "macos") || head_dim != 128 || !gpu.has_nax() {
         return false;
     }
-    match std::env::var("LUNATIC_DEC_ATTN").as_deref() {
-        Ok("0") => false,
-        Ok("1") => true,
-        _ => gpu.device_name() == "Apple M5 Ultra",
-    }
+    std::env::var("LUNATIC_DEC_ATTN").as_deref() == Ok("1")
 }
 
 
