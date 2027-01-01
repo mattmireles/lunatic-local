@@ -1,0 +1,18 @@
+03:16:47 == fixed build: prompt 4 seeded with thinking, eight fresh servers
+fix-p4-run1: 514 deltas, saved tmp/m2air/trace-fix-p4-run1.json
+fix-p4-run2: 514 deltas, saved tmp/m2air/trace-fix-p4-run2.json
+fix-p4-run3: 514 deltas, saved tmp/m2air/trace-fix-p4-run3.json
+fix-p4-run4: 514 deltas, saved tmp/m2air/trace-fix-p4-run4.json
+fix-p4-run5: 514 deltas, saved tmp/m2air/trace-fix-p4-run5.json
+fix-p4-run6: 514 deltas, saved tmp/m2air/trace-fix-p4-run6.json
+fix-p4-run7: 514 deltas, saved tmp/m2air/trace-fix-p4-run7.json
+fix-p4-run8: 514 deltas, saved tmp/m2air/trace-fix-p4-run8.json
+03:21:03 == seeded decode rate, old against new, chat then repetitive document, two pairs
+{"tag": "old-1-chat", "kind": "chat", "prompt_tokens": 38, "tokens": 256, "decode_s": 14.88, "tok_s": 17.2, "sha": "385aabb69d70"}
+Traceback (most recent call last):
+  File "/Users/mattmireles/GitHub/lunatic-local/tmp/sampled_rate.py", line 19, in <module>
+    line = r.fp.readline()
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/socket.py", line 704, in readinto
+    return self._sock.recv_into(b)
+socket.timeout: timed out
+{"tag": "new-1-chat", "kind": "chat", "prompt_tokens": 38, "tokens": 256, "decode_s": 9.87, "tok_s": 25.9, "sha": "c46bdb80382f"}

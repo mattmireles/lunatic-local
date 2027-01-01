@@ -326,10 +326,10 @@ Batch 8 against 4 in the same test: 65.5 ms at 16K against 60.6 ms for 4, so 4 s
 
 ---
 
-## Issue: Seeded replies are not reproducible from run to run — Active
+## Issue: Replies are not reproducible from run to run when they think — Active (fix in draft PR 468)
 
 **First spotted:** 2027-01-01
-**Status:** Active. Found while gating [PR 462](https://github.com/lunaroute/lunatic-local/pull/462); present with that change off. Cause narrowed to the speculative path being chosen by measured step time. No fix.
+**Status:** Fix in [draft PR 468](https://github.com/lunaroute/lunatic-local/pull/468), not merged. Found while gating [PR 462](https://github.com/lunaroute/lunatic-local/pull/462); present with that change off.
 
 ### Summary
 
@@ -376,7 +376,20 @@ Also found: `LUNATIC_NO_BURST` is read by the Dory engine only, not by this gene
 
 ### Fix
 
-Not made. A seeded request needs either one way of producing tokens, or two ways that give the same result: the choice could be made without measured time, or both ways could sample from the same full-precision logits with the same number of draws.
+[Draft PR 468](https://github.com/lunaroute/lunatic-local/pull/468) (branch `fix/qwen35-seeded-determinism`): every request on this path admits every proposal of the prompt-lookup drafter, so the choice of way depends only on the tokens; `LUNATIC_SPEC_GOVERNOR=1` keeps the governor for A/B runs, and `LUNATIC_NO_BURST=1` now turns the drafter off on this path. Greedy replies that think had the same defect (the argmax of the half-precision rows against the argmax of the full logits), so the rule covers greedy requests too.
+
+| Check on the branch build | Result |
+| --- | --- |
+| Regression test `qwen35_seeded_determinism`, Qwen3.5-4B, the server prompt, 512 tokens, two fresh engines, four runs each | before: run 1 differs from run 0 at token 384; after: 8 runs identical at temperature 0.6 and at 0 |
+| Seeded reply with thinking (prompt 4), 8 fresh servers | one reply (three before) |
+| Parity prompts, 6, greedy and seeded, with and without thinking, two runs | 24 replies identical |
+| With `LUNATIC_NO_BURST=1`, the same reply, 2 fresh servers | identical, and the same text as a plain-step-only reply |
+| Greedy decode, every proposal admitted against the governor, one build, two alternating pairs | chat 24.0 and 24.5 against 25.4 and 23.8 tok/s; a 5,085-token document followed by listing its statuses 74.1 and 74.0 against 52.0 and 61.0; the document with an unrelated request 18.8 and 18.6 against 17.0 and 17.3; texts identical |
+| Seeded decode, old build against the branch, two pairs | chat 20.0 and 19.0 against 19.1 and 19.1 tok/s; the document 24.2 and 22.3 against 25.6 and 24.8 |
+
+Rows: [seq25.txt](receipts/plan-001/m2-air/seq25.txt), [seq26.txt](receipts/plan-001/m2-air/seq26.txt), [seq27.txt](receipts/plan-001/m2-air/seq27.txt), [seq28.txt](receipts/plan-001/m2-air/seq28.txt).
+
+A reply still depends on which proposals the drafter makes, because the two ways take the token from different precision; that is now the same in every run, but a reply with the drafter off, or a reply made before this change, can be a different text. The drafter is the prompt-lookup one only; the path with the neural drafter is not touched and was not examined for the same effect.
 
 ---
 

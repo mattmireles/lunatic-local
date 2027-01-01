@@ -1,0 +1,63 @@
+04:05:31 == greedy, every proposal admitted (admit) against the governor (gov)
+{"tag": "admit-1-chat", "kind": "chat", "prompt_tokens": 38, "tokens": 256, "decode_s": 10.67, "tok_s": 24.0, "sha": "6b5400ec4c93"}
+{"tag": "admit-1-list", "kind": "list", "prompt_tokens": 5085, "tokens": 256, "decode_s": 3.45, "tok_s": 74.1, "sha": "e7b38db2c605"}
+{"tag": "admit-1-haiku", "kind": "haiku", "prompt_tokens": 5076, "tokens": 22, "decode_s": 1.17, "tok_s": 18.8, "sha": "0f1c25176137"}
+{"tag": "gov-1-chat", "kind": "chat", "prompt_tokens": 38, "tokens": 256, "decode_s": 10.1, "tok_s": 25.4, "sha": "6b5400ec4c93"}
+{"tag": "gov-1-list", "kind": "list", "prompt_tokens": 5085, "tokens": 256, "decode_s": 4.92, "tok_s": 52.0, "sha": "e7b38db2c605"}
+{"tag": "gov-1-haiku", "kind": "haiku", "prompt_tokens": 5076, "tokens": 22, "decode_s": 1.29, "tok_s": 17.0, "sha": "0f1c25176137"}
+{"tag": "admit-2-chat", "kind": "chat", "prompt_tokens": 38, "tokens": 256, "decode_s": 10.43, "tok_s": 24.5, "sha": "6b5400ec4c93"}
+{"tag": "admit-2-list", "kind": "list", "prompt_tokens": 5085, "tokens": 256, "decode_s": 3.46, "tok_s": 74.0, "sha": "e7b38db2c605"}
+{"tag": "admit-2-haiku", "kind": "haiku", "prompt_tokens": 5076, "tokens": 22, "decode_s": 1.18, "tok_s": 18.6, "sha": "0f1c25176137"}
+{"tag": "gov-2-chat", "kind": "chat", "prompt_tokens": 38, "tokens": 256, "decode_s": 10.75, "tok_s": 23.8, "sha": "6b5400ec4c93"}
+{"tag": "gov-2-list", "kind": "list", "prompt_tokens": 5085, "tokens": 256, "decode_s": 4.2, "tok_s": 61.0, "sha": "e7b38db2c605"}
+{"tag": "gov-2-haiku", "kind": "haiku", "prompt_tokens": 5076, "tokens": 22, "decode_s": 1.27, "tok_s": 17.3, "sha": "0f1c25176137"}
+04:08:45 == branch default, parity prompts, two runs
+default-a 0 greedy: 461 chars c3299d90df06fb1c
+default-a 0 seeded: 475 chars d629cf93af4defc6
+default-a 0 greedy-think: 2208 chars b21b8c13ae6d6809
+default-a 0 seeded-think: 2487 chars b8c207e7e8790142
+default-a 1 greedy: 647 chars d0466fc65d6dc93c
+default-a 1 seeded: 681 chars 4c6a7eec71b2e351
+default-a 1 greedy-think: 1627 chars 3e3fe15a33e66be9
+default-a 1 seeded-think: 1190 chars 00cd1c5234e89874
+default-a 2 greedy: 360 chars d0ee99dbc284a0b1
+default-a 2 seeded: 228 chars 793de00e816bb277
+default-a 2 greedy-think: 1293 chars 8758b5c9b52b7a86
+default-a 2 seeded-think: 1157 chars 48a5e1403f206ef8
+default-a 3 greedy: 261 chars 6720c4ef5f640877
+default-a 3 seeded: 256 chars 8aed156821d3ee48
+default-a 3 greedy-think: 2082 chars 38c4a6ce0ba13b6d
+default-a 3 seeded-think: 1959 chars 3bb6c005b404906c
+default-a 4 greedy: 564 chars db07641c74f9f25f
+default-a 4 seeded: 557 chars b77b0fac7e9c5da7
+default-a 4 greedy-think: 1620 chars 239e44084fab6bf1
+default-a 4 seeded-think: 1423 chars f35a606ad0d2c604
+default-a 5 greedy: 49 chars 726f4e52fb8140bd
+default-a 5 seeded: 51 chars 98a105367c2aee61
+default-a 5 greedy-think: 1911 chars 414dc4ef46a38dc7
+default-a 5 seeded-think: 1806 chars 09a1d067a7daed5b
+default-b 0 greedy: 461 chars c3299d90df06fb1c
+default-b 0 seeded: 475 chars d629cf93af4defc6
+default-b 0 greedy-think: 2208 chars b21b8c13ae6d6809
+default-b 0 seeded-think: 2487 chars b8c207e7e8790142
+default-b 1 greedy: 647 chars d0466fc65d6dc93c
+default-b 1 seeded: 681 chars 4c6a7eec71b2e351
+default-b 1 greedy-think: 1627 chars 3e3fe15a33e66be9
+default-b 1 seeded-think: 1190 chars 00cd1c5234e89874
+default-b 2 greedy: 360 chars d0ee99dbc284a0b1
+default-b 2 seeded: 228 chars 793de00e816bb277
+default-b 2 greedy-think: 1293 chars 8758b5c9b52b7a86
+default-b 2 seeded-think: 1157 chars 48a5e1403f206ef8
+default-b 3 greedy: 261 chars 6720c4ef5f640877
+default-b 3 seeded: 256 chars 8aed156821d3ee48
+default-b 3 greedy-think: 2082 chars 38c4a6ce0ba13b6d
+default-b 3 seeded-think: 1959 chars 3bb6c005b404906c
+default-b 4 greedy: 564 chars db07641c74f9f25f
+default-b 4 seeded: 557 chars b77b0fac7e9c5da7
+default-b 4 greedy-think: 1620 chars 239e44084fab6bf1
+default-b 4 seeded-think: 1423 chars f35a606ad0d2c604
+default-b 5 greedy: 49 chars 726f4e52fb8140bd
+default-b 5 seeded: 51 chars 98a105367c2aee61
+default-b 5 greedy-think: 1911 chars 414dc4ef46a38dc7
+default-b 5 seeded-think: 1806 chars 09a1d067a7daed5b
+SEQ28_DONE

@@ -1,0 +1,13 @@
+03:59:35 == seeded decode rate, old against new, chat then repetitive document, two pairs
+{"tag": "old-1-chat", "kind": "chat", "prompt_tokens": 38, "tokens": 256, "decode_s": 12.78, "tok_s": 20.0, "sha": "385aabb69d70"}
+{"tag": "old-1-document", "kind": "document", "prompt_tokens": 5081, "tokens": 19, "decode_s": 0.79, "tok_s": 24.2, "sha": "623abda08214"}
+{"tag": "new-1-chat", "kind": "chat", "prompt_tokens": 38, "tokens": 256, "decode_s": 13.39, "tok_s": 19.1, "sha": "c46bdb80382f"}
+{"tag": "new-1-document", "kind": "document", "prompt_tokens": 5081, "tokens": 19, "decode_s": 0.74, "tok_s": 25.6, "sha": "623abda08214"}
+{"tag": "old-2-chat", "kind": "chat", "prompt_tokens": 38, "tokens": 256, "decode_s": 13.47, "tok_s": 19.0, "sha": "a5ae337f2317"}
+{"tag": "old-2-document", "kind": "document", "prompt_tokens": 5081, "tokens": 19, "decode_s": 0.85, "tok_s": 22.3, "sha": "623abda08214"}
+{"tag": "new-2-chat", "kind": "chat", "prompt_tokens": 38, "tokens": 256, "decode_s": 13.43, "tok_s": 19.1, "sha": "c46bdb80382f"}
+{"tag": "new-2-document", "kind": "document", "prompt_tokens": 5081, "tokens": 19, "decode_s": 0.77, "tok_s": 24.8, "sha": "623abda08214"}
+04:02:40 == new build with LUNATIC_NO_BURST=1: prompt 4 seeded with thinking, two fresh servers
+noburst-p4-run1: 514 deltas, saved tmp/m2air/trace-noburst-p4-run1.json
+noburst-p4-run2: 514 deltas, saved tmp/m2air/trace-noburst-p4-run2.json
+SEQ27_DONE
