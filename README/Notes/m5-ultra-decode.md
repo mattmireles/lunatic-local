@@ -1,0 +1,155 @@
+# M5 Ultra decode and long-context notes
+
+First measured 2026-12-31 on the fork branch `perf/m5-physics-01a2` for
+[Plan 001](../Plans/001-inference-throughput-and-latency-plan.md). Hardware: one
+M5 Ultra (64 GPU cores, 96 GiB, macOS 27.3.0). Every timing below was taken
+under `/usr/bin/lockf /tmp/qween-gpu.lock` with `heavy.sh --quiet`; the
+fast-step harness needs no prefill and prints the GPU time of the recorded
+M=1 graph.
+
+Models: `Qwen3.5-4B-Q4_K_M.gguf` (Unsloth `Qwen3.5-4B-GGUF`) and its `.qsc`
+sidecar, `Qwen3.5-9B-Q4_K_M.gguf`, `Qwen4-35B-A3B-UD-IQ4_XS` (two shards).
+
+**Read every row with its GPU state.** The first fast step in a process warms
+pipelines and clocks (about 100 ms); use the median of the following runs.
+
+---
+
+## Long-context M=1 decode is latency-bound in the fused attention tail
+
+Stock Qwen3.5-4B at 32K context, `serve --ctx 131072 --no-draft`, 32K-token
+prompt:
+
+| quantity | stock |
+| --- | ---: |
+| cold TTFT (prefill) | 50.0 s |
+| 128-token decode | 11.16 tok/s |
+
+The 64K row was 180.1 s TTFT and 7.60 tok/s. The decode slowdown is the
+256-thread fused `ATTEND_SIGMUL_QUANT` tail (`crates/vk/metal_shaders/attn.metal`):
+one threadgroup per head, eight KV warps, one dependent K load / `simd_sum` /
+online-softmax / V load chain per KV position. It reads about 30 GB/s of KV.
+
+### Fix: split KV across threadgroups, with two recorded command buffers
+
+**Files:** `crates/model/src/gpu.rs`, `crates/kernels/src/lib.rs`,
+`crates/kernels/build.rs`, `crates/vk/metal_shaders/attn_split.metal`,
+`crates/model/tests/q35_step_profile.rs`.
+
+- `GpuDecode` records two M=1 command buffers for a head_dim=256 Qwen3.5
+  model: the stock fused schedule for short context, and a split schedule for
+  long context. `step()` picks by `split_for(pos)`, so short prompts keep the
+  stock kernel, dispatch count and arithmetic.
+- `attn_split.metal` splits the KV range into `S` contiguous chunks per head,
+  with eight warps per chunk, and writes per-warp `(m, l, acc)` partials. A
+  second dispatch reduces the partials in FP32, applies the sigmoid gate and
+  writes the same F32 attention row and Q8_0 row/scales as the stock fused
+  tail. No approximate attention, no requantization, no KV compression.
+- `S = clamp(ceil((pos+1)/chunk), 1, S_MAX)` with `chunk = 512` and
+  `S_MAX = 32`. `attn_split_for` then enforces that every split, including the
+  remainder split, has at least eight positions (one per warp): if the
+  candidate cannot satisfy that it is reduced, and counts below eight map to
+  the fused schedule. This avoids empty/idle-warp partials, which were wrong
+  in the recorded-command path. `LUNATIC_ATTN_SPLIT_CHUNK`,
+  `LUNATIC_ATTN_SPLIT` (force 1..S_MAX) and `LUNATIC_ATTN_SPLIT=0` (stock
+  fused only) are the A/B controls.
+- `pos_buf` is `[pos, split_count, 0, 0]`. The split count is dynamic per
+  token, so a 32K prompt does not pay the 100K split count.
+- Scratch is `n_heads * S_MAX * 8 * (2 + 2*KV_STRIDE) * 4` bytes, about
+  4 MiB at S_MAX=32 for the 4B. The prefix-bank budget is the
+  separate `history_bank_budget` fix (`min(free/3, 8 GiB)`), cherry-picked
+  from `cf50efd7`.
+
+### Fast-step A/B (GPU ms, median of 3)
+
+`Q35_MODEL=... Q35_QSC=... Q35_POS=N [LUNATIC_ATTN_SPLIT=0|N] cargo test
+--release --locked --features metal -p model --test q35_step_profile -- --ignored --nocapture`
+
+| position | stock fused | split (S) |
+| ---: | ---: | ---: |
+| 2,048 | 9.96-9.98 | 5.8-6.0 (auto S=8) |
+| 8,192 | 11.98-12.44 | 6.8 (auto S=16) |
+| 32,768 | 85.4-85.7 | 9.24 (auto S=32) |
+| 65,536 | 165.7-165.8 | 12.39 (auto S=32) |
+| 102,400 | 256.0-256.2 | 15.89 (auto S=32) |
+
+32K improves 8.2x, 64K 13.4x and 100K 16.1x. The other dense Qwen3.5 sizes
+share head_dim 256, so the same schedule applies:
+
+| model | 32K stock -> split | 100K stock -> split |
+| --- | ---: | ---: |
+| Qwen3.5-0.8B-Q4_K_M | 63.9 -> 9.7 ms | 195.9 -> 9.3 ms |
+| Qwen3.5-9B-Q4_K_M | 88.4 -> 11.9 ms | 259.5 -> 18.5 ms |
+
+At pos=50 the auto policy is S=1 and uses the stock fused command, so there
+is no short-context split overhead; the fast harness's short rows are
+clock/warm-up sensitive, so they are not quoted as a regression number.
+
+### Correctness boundary
+
+- S=1 is the stock fused command buffer, bit-identical by construction.
+- S>1 changes the FP32 reduction tree: each split computes its own online
+  softmax and the reduce combines them. This is exact attention over the
+  full KV, but it is not bitwise equal to the stock 8-warp accumulation.
+  `LUNATIC_ATTN_SPLIT=0` is the stock escape hatch.
+- The split policy keeps at least eight positions per split, including the
+  remainder split. Forced-S edge cases that previously read empty/idle
+  partials now match stock. `attn_split.metal` also clamps the reduce to
+  non-empty splits and zeroes `l` on the early-out.
+- Greedy parity (`q35_split_parity`, two engines, real prefill KV): auto
+  policy is identical for 8 generated tokens at N=100, 1000, 2048 and
+  32768 on the 4B, and at N=1000 on the 0.8B and 9B. Forced
+  S=4/8/15/16 at N=100, and S=4/8/12/15/16 at N=1000/2048, are also
+  identical. These are short greedy checks, not a proof of bitwise equality
+  at every position.
+
+### Server rows
+
+`serve --ctx 131072 --no-draft --no-mmproj --sidecar memory`, unique-token
+32K/64K prompts, 128 greedy tokens, `LUNATIC_NO_BURST=1` (the prompt n-gram
+index is disabled so prompt-lookup cannot change the decode rate):
+
+| context | stock decode | split decode | cold TTFT | peak RSS |
+| ---: | ---: | ---: | ---: | ---: |
+| 32K | 11.49 tok/s | 90.17 tok/s | 48.2 s | 7.7 GB |
+| 64K | 5.80 tok/s | 44.45 tok/s | 178.4 s | 7.7 GB |
+
+These are real-KV server rows with the unique-suffix prompt. The fast-step
+table above zeroes the KV cache, which is useful for tuning but optimistic at
+long context; the server rows are the honest decode number. Prompt-lookup
+(`ShadowBurstDrafter`) is disabled with `LUNATIC_NO_BURST=1` on both arms so
+the prompt cannot change the decode rate.
+
+Prefix reuse at 38K (`prefix_probe.py`, actual assistant text appended):
+cold prompt 64.66 s, follow-up 0.86 s with 38,187 cached tokens, third turn
+0.55 s with 38,235 cached tokens.
+
+### Verification
+
+```bash
+# Fast-step timing, stock vs split, at arbitrary positions
+Q35_MODEL=/path/Qwen3.5-4B-Q4_K_M.gguf Q35_QSC=/path/Qwen3.5-4B-Q4_K_M.qsc \
+Q35_POS=32768 LUNATIC_ATTN_SPLIT=0 \
+  cargo test --release --locked --features metal -p model --test q35_step_profile -- --ignored --nocapture
+
+# Pure split-policy and prefix-budget tests
+cargo test --release --locked --features metal -p model --lib attn_split_for -- --nocapture
+cargo test --release --locked --features metal -p model --lib history_bank_budget -- --nocapture
+
+# Server rows (TTFT, decode tok/s, RSS) at 32K/64K/100K, random non-repetitive prompt
+LUNATIC_NO_BURST=1 python3 scripts/m5_longctx_bench.py \
+  --families qwen35-4b --targets 32768,65536,102400 \
+  --random-prompt --max-tokens 128 --out /tmp/m5-longctx.json
+```
+
+### Open
+
+- Server rows at 32K/64K/100K with the split default (TTFT, decode tok/s,
+  peak RSS), plus 0.8B/9B (same head_dim 256) coverage.
+- Longer free-running greedy comparisons at 32K+ and task-level coding
+  outcomes. S>1 changes FP32 reduction order; the short parity runs are a
+  smoke test, not a bit-exactness proof.
+- Prefill attention is still O(n^2) at 32K/64K; that lane is the M5
+  prefill-attention work in `lunatic-local-affidavit-saffron`.
+- Extend the same treatment to MTP/DFlash verify only after measuring its
+  long-context share; verify uses a different attention path.
