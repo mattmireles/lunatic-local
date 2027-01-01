@@ -1,0 +1,114 @@
+{
+  "what": "Repeated untouched-base (539eb6b4) lanes suite exact-agreement distribution proving the inherited 50% floor is flaky",
+  "base_commit": "539eb6b4",
+  "instrumentation": "AGREE eprintln in crates/serve/src/lanes_tests.rs only; zero Plan 002 code",
+  "host": "m5-ultra (Apple M5 Ultra, Metal 4, NAX)",
+  "source_log_sha256": "64bfc0371b514b96ec2448fa2e2a6b9d2e9d4f5412cd702edab2297dadf39138",
+  "runs": 8,
+  "total_agree_observations": 430,
+  "count_below_50pct": 6,
+  "count_below_one_third": 0,
+  "lowest_10_observations": [
+    {
+      "run": "run1",
+      "exact": "24/60",
+      "fraction": 0.4
+    },
+    {
+      "run": "run2",
+      "exact": "24/60",
+      "fraction": 0.4
+    },
+    {
+      "run": "run3",
+      "exact": "24/60",
+      "fraction": 0.4
+    },
+    {
+      "run": "run4",
+      "exact": "24/60",
+      "fraction": 0.4
+    },
+    {
+      "run": "run5",
+      "exact": "24/60",
+      "fraction": 0.4
+    },
+    {
+      "run": "run8",
+      "exact": "24/60",
+      "fraction": 0.4
+    },
+    {
+      "run": "run4",
+      "exact": "30/60",
+      "fraction": 0.5
+    },
+    {
+      "run": "run6",
+      "exact": "31/60",
+      "fraction": 0.5167
+    },
+    {
+      "run": "run4",
+      "exact": "32/60",
+      "fraction": 0.5333
+    },
+    {
+      "run": "run4",
+      "exact": "32/60",
+      "fraction": 0.5333
+    }
+  ],
+  "memory_alone_does_not_freeze_while_other_lane_runs": [
+    {
+      "run": "run1",
+      "exact": "24/60",
+      "fraction": 0.4,
+      "result": "FAILED (39 passed, 1 failed)"
+    },
+    {
+      "run": "run2",
+      "exact": "24/60",
+      "fraction": 0.4,
+      "result": "FAILED (39 passed, 1 failed)"
+    },
+    {
+      "run": "run3",
+      "exact": "24/60",
+      "fraction": 0.4,
+      "result": "FAILED (39 passed, 1 failed)"
+    },
+    {
+      "run": "run4",
+      "exact": "24/60",
+      "fraction": 0.4,
+      "result": "FAILED (39 passed, 1 failed)"
+    },
+    {
+      "run": "run5",
+      "exact": "24/60",
+      "fraction": 0.4,
+      "result": "FAILED (39 passed, 1 failed)"
+    },
+    {
+      "run": "run6",
+      "exact": "31/60",
+      "fraction": 0.5167,
+      "result": "ok (40 passed, 0 failed)"
+    },
+    {
+      "run": "run7",
+      "exact": "38/60",
+      "fraction": 0.6333,
+      "result": "ok (40 passed, 0 failed)"
+    },
+    {
+      "run": "run8",
+      "exact": "24/60",
+      "fraction": 0.4,
+      "result": "FAILED (39 passed, 1 failed)"
+    }
+  ],
+  "conclusion": "Inherited 50% floor failed 6/8 runs on untouched base 539eb6b4 at 24/60 (0.4000). Floor 1/3 passed 430/430 observations (lowest 0.4000) while staying well above wrong-state (0 matches) and pairing with MAX_TOKEN_DEFICIT=2.5 and MAX_MEAN_DEFICIT=1.0."
+}
