@@ -287,6 +287,16 @@ The rebased opt-in head `b811484e` selects the specialization only on macOS with
 
 The [same binary and input on the forced legacy path](https://github.com/lunaroute/lunatic-local/pull/464#issuecomment-8278299554) also matched all logits with the specialization off and on (`LUNATIC_METAL4=0 LUNATIC_MSL3=1`). Both hashes matched Metal 4. This does not test the native macOS 15 runtime.
 
+**Diagonal rescale supersedes the unity-skip experiment.** [PR #464 `69147f59`](https://github.com/lunaroute/lunatic-local/pull/464#issuecomment-8281938342) replaces the scalar accumulator rescale with a register-built diagonal matrix multiply and removes the public switch. On base M1 Metal 4, the pinned Qwen3.5-4B Q4_K_M model with a prebuilt file sidecar and 512-row chunks matched all 248,320 F32 logits at each cut. One release binary, four fresh processes in scalar/diagonal/diagonal/scalar order, with median wall times:
+
+| Input | Scalar | Diagonal | Wall reduction |
+| --- | ---: | ---: | ---: |
+| 512 cold tokens | 3.084 s | 3.044 s | 1.3% |
+| 4,096 cold tokens | 28.632 s | 26.213 s | 8.4% |
+| 512 appended after 4,096 | 4.257 s | 3.613 s | 15.1% |
+
+Both diagonal samples were faster than either scalar sample at each length. This is engine-direct prefill, not HTTP timing, a long-context result, or a test on native macOS 15. To reproduce, apply the [scalar-control patch](receipts/plan-001/m1/qwen464-scalar-control.patch) on the pinned head in a disposable tree and copy the [probe](receipts/plan-001/m1/qwen464_diagonal_probe.rs) to `crates/model/tests/diagonal_rescale_probe.rs`. Build `cargo test --release --locked --features metal -p model --test diagonal_rescale_probe --no-run`, then run the test executable with `--nocapture`, `QWEN35_GGUF`, `LUNATIC_ENABLE_NAX=0` and `LUNATIC_AB_SCALAR_ATTN=1/0/0/1`, holding the GPU lock. The selector exists only in the scratch patch. [Raw rows](receipts/plan-001/m1/qwen464-diagonal.jsonl).
+
 The [#445 copied-weight r2 arm](https://github.com/lunaroute/lunatic-local/pull/445) independently measured 23% and 19% higher M1 cold prefill throughput at 512 and 4,096 tokens. At the exact `4e6355ca` ref on M1, copies off/on produced identical answers, cache usage and finish reasons in all three real short requests (`2b67014c…`). With `--ctx 104000`, cold TTFT fell 10.102 → 8.585 s, but the 48- and 40-uncached-token append turns rose from 0.867/0.867 to 1.101/1.091 s. Sampled system wired high-water rose by about 106 MiB, with no swap-outs in either arm. These are one-pair latency and memory readings. Do not enable it by default on M1 before the short-chunk quantized fallback is qualified; do not infer 8 GiB fit from this 16 GiB run.
 
 On the same r2 ref, an off/on/on/off sweep over a 1,024-token reused prefix found the first measured win at **128 actual uncached rows**: 864 → 809 ms. Copies lost 13.9%, 6.9%, and 14.4% wall time at 40, 64, and 96 rows, and saved 10.7%, 14.4%, 16.2%, and 17.4% at 192, 256, 384, and 512. All paired top tokens matched and the timing ranges did not overlap at the tested sizes. This supports selecting on actual chunk rows, not total context.
