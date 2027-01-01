@@ -686,6 +686,10 @@ pub struct DeltaPush {
 // ===================== attention decode =====================
 
 pub const ATTN_SPV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/attn.spv"));
+#[cfg(target_os = "macos")]
+pub const ATTN_SPLIT_SPV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/attn_split.spv"));
+#[cfg(not(target_os = "macos"))]
+pub const ATTN_SPLIT_SPV: &[u8] = &[];
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -736,6 +740,52 @@ pub fn attn_pipe_pos(
     pos_buf: &Buf,
 ) -> Result<Pipe> {
     gpu.new_pipe(ATTN_SPV, &[a, b, k, v, out, scores, pos_buf], std::mem::size_of::<AttnPush>() as u32, 256, &[])
+}
+
+/// Split-KV decode partials for the fused Qwen3.5 Q8 attention tail (macOS).
+#[allow(clippy::too_many_arguments)]
+pub fn attn_split_pipe(
+    gpu: &Gpu,
+    a: &Buf,
+    b: &Buf,
+    k: &Buf,
+    v: &Buf,
+    out: &Buf,
+    scores: &Buf,
+    pos_buf: &Buf,
+    partial: &Buf,
+) -> Result<Pipe> {
+    gpu.new_pipe_sg(
+        ATTN_SPLIT_SPV,
+        &[a, b, k, v, out, scores, pos_buf, partial],
+        std::mem::size_of::<AttnPush>() as u32,
+        256,
+        &[(0, 0)],
+        None,
+    )
+}
+
+/// Reduce split partials and emit the fused Q8 attention row + scales (macOS).
+#[allow(clippy::too_many_arguments)]
+pub fn attn_split_reduce_pipe(
+    gpu: &Gpu,
+    a: &Buf,
+    b: &Buf,
+    k: &Buf,
+    v: &Buf,
+    out: &Buf,
+    scores: &Buf,
+    pos_buf: &Buf,
+    partial: &Buf,
+) -> Result<Pipe> {
+    gpu.new_pipe_sg(
+        ATTN_SPLIT_SPV,
+        &[a, b, k, v, out, scores, pos_buf, partial],
+        std::mem::size_of::<AttnPush>() as u32,
+        256,
+        &[(0, 1)],
+        None,
+    )
 }
 
 /// A generic-f32 GEMV bound to caller-owned input/output buffers: the decode
