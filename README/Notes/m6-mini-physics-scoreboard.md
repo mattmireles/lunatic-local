@@ -121,7 +121,7 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to the current head `6360ab15`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 8,035 tokens | 32,768 | 20.3 s stock -> 15.6 s kernel (medians of nine frozen cases; every case 1.27-1.32x faster) | — | ~5.9 GB resident, zero new swap-outs |
 | Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to the current head `6360ab15`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 16,035 tokens | 32,768 | 56.9 s stock -> 39.8 s kernel (medians of nine frozen cases; every case faster, 1.42-1.46x) | — | ~5.9 GB resident, zero new swap-outs |
 | Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to the current head `6360ab15`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 32,000 tokens | 32,768 | 184.2 s stock -> 121.6 s kernel (medians of nine frozen cases; every case 1.45-1.52x faster) | — | ~6.2 GB resident, zero new swap-outs |
-| Qwen4-35B-A3B UD-IQ4_XS | 60,000+ tokens | 62,048+ | not attempted: 30K already holds 22.7 GB of 32 GB | — | — |
+| Qwen4-35B-A3B UD-IQ4_XS, ctx 65,536, engine `metal4 (plain+f16gdn+kv_nvfp4)` | 60,000 tokens | 65,536 | 19.7 s (first token; about 3,000 tok/s) | 3,237 MB | 12,988 MB |
 
 - Correction (2027-01-01): the stalls recorded in this paragraph, and the "wired about 12 GB"
   figure, were caused by a leftover Decision-8B server from this lane's own footprint measurement
@@ -224,7 +224,18 @@ post-scaling added to `qwen4_mm`. Inkling prefill spends 58% in the grouped expe
   about 6 GB resident and zero new swap-outs. This is the hardest M6 test of the kernel so far,
   and it is still one run per case at one length: a shift of 0.0012 is real, so a case with a
   margin smaller than that could change its answer, and the path stays opt-in.
-- Coding tier: Qwen4-35B-A3B beyond 30K does not fit this Mac. Qwen3.5-27B IQ4_XS at 30K is now
+- Coding tier: Qwen4-35B-A3B at 60K is now measured (table above) and corrects the earlier line
+  that it "does not fit beyond 30K". Its memory barely depends on context (`info` estimates 19.45 GiB
+  at a 30K context and 19.68 GiB at 64K; the KV cache is 0.44 GiB at 64K). The run loads in 31 s,
+  answers short prompts at 47.7 tok/s and takes 19.7 s to the first token on the 60K prompt, with
+  decode at 47.7-47.9 tok/s. Two caveats. First, it fits only by pushing other memory out: the server
+  process peaked at 12,988 MB resident and a 3,237 MB footprint, but the run swapped about 3,000 MB,
+  so the whole-machine cost is near this Mac's 32 GB and a concurrent process would compete. Second,
+  this run used the engine's `kv_nvfp4` cache, which it selected on its own at this context, and the
+  30K row above used a different cache; the 30K row's 10.9 s and this row's 19.7 s are therefore
+  not a like-for-like comparison of context length. The row is a single run and its output was not
+  checked against a reference.
+- Qwen3.5-27B IQ4_XS at 30K is now
   measured (table above): 221.2 s to first token and 9.4-9.8 tok/s decode, which is 0.98-1.02x this
   model's memory floor, so plain decode has nothing left to gain on it and only a draft model can.
   Its first-token time is about 3.3x the 9B's on the same prompt for a 3x larger dense model, and
