@@ -4117,9 +4117,21 @@ impl InklingGpu {
 
     /// Profile isolated GPU time per kernel category for one `t_cap`-token prefill chunk.
     pub fn profile_prefill(&self, gpu: &Gpu, tokens: &[u32]) -> Result<()> {
+        self.profile_prefill_at(gpu, tokens, 0)
+    }
+
+    /// Same as `profile_prefill`, but profiles the `t_cap`-token chunk starting at
+    /// `pos0`. The prefix is prefilled first so KV/conv state and the frame tau
+    /// match a real long-context chunk.
+    pub fn profile_prefill_at(&self, gpu: &Gpu, tokens: &[u32], pos0: usize) -> Result<()> {
         let p = self.ensure_prefill_plan(gpu)?;
-        let t = tokens.len().min(p.t_cap);
-        let (_, full_secs) = self.prefill(gpu, &tokens[..t], 0, false)?;
+        anyhow::ensure!(pos0 < tokens.len(), "profile position {pos0} beyond tokens {}", tokens.len());
+        let t = (tokens.len() - pos0).min(p.t_cap);
+        if pos0 > 0 {
+            self.reset_state(gpu)?;
+            let _ = self.prefill(gpu, &tokens[..pos0], 0, false)?;
+        }
+        let (_, full_secs) = self.prefill(gpu, &tokens[pos0..pos0 + t], pos0 as u32, false)?;
         let pushes = p.build_pushes(t);
         let items = p.build_items(&pushes, t);
         let mut cats: std::collections::BTreeMap<&'static str, Vec<usize>> = Default::default();
@@ -4144,7 +4156,9 @@ impl InklingGpu {
                 PrefillOp::KvPrep { .. } => "kv_prep",
                 PrefillOp::ShortConv { .. } => "op_short_conv",
                 PrefillOp::MoeGroup { .. } => "op_moe_group",
-                PrefillOp::AttnPrefill { .. } => "ink_attn",
+                PrefillOp::AttnPrefill { pc_base, .. } => {
+                    if pc_base.window == u32::MAX { "ink_attn_full" } else { "ink_attn_swa" }
+                }
                 PrefillOp::FillZero { .. } => "fill_zero",
                 PrefillOp::PerTok { push, .. } => {
                     if push.len() == 40 {

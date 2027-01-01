@@ -666,6 +666,7 @@ OPTIONS:
     let _kv_fp8 = args.iter().any(|a| a == "--kv-fp8");
     let ppl_path = flag_str("--ppl");
     let pp_len = flag_u32("--pp", 0) as usize;
+    let profile_pos = flag_u32("--profile-pos", 0) as usize;
     let niah_len = flag_u32("--niah", 0) as usize;
     let verify_sampled = args.iter().any(|a| a == "--verify-sampled");
     let verify_parity = args.iter().any(|a| a == "--verify-parity") || verify_sampled;
@@ -1158,7 +1159,11 @@ OPTIONS:
             );
             if do_prof {
                 graph.reset_state(&gpu)?;
-                graph.profile_prefill(&gpu, &prompt)?;
+                if profile_pos > 0 {
+                    graph.profile_prefill_at(&gpu, &prompt, profile_pos)?;
+                } else {
+                    graph.profile_prefill(&gpu, &prompt)?;
+                }
             }
             return Ok(());
         }

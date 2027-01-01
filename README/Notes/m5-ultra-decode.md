@@ -259,3 +259,27 @@ Q35_N=32768 Q35_NEW=512 Q35_TEXT_FILE=AGENTS.md \
 cargo test --release --locked --features metal -p model \
   --test qsa_prefill_nax_parity -- --ignored --nocapture
 ```
+
+### Inkling-2-Mini long-context profile (2027-01-01)
+
+`perf_inkling --pp 33280 --profile-pos 32768 --profile` profiles a real
+512-token chunk after a valid prefix, splitting full-attention from SWA
+(`crates/model/src/inkling_gpu.rs`, `crates/cli/src/bin/perf_inkling.rs`). At
+position 32K the chunk is 872.6 ms: 8 full-attention dispatches are 469.3 ms
+(52.9%), 40 SWA dispatches 68.5 ms (7.7%), and NVFP4 MoE gate/up + down
+134.8 + 67.2 ms. At position 0 the same profile is MoE-dominated (54%), so the
+32K position matters.
+
+An experimental HD=128 NAX full-attention kernel (32 query rows, direct FP16
+K/V device tensors) reduced the full-attention category to 106 ms; adding the
+existing sigmoid+Q8 epilogue brought the NAX path to 214 ms, and the 32K
+server TTFT from 45.8 s to 33.8 s. It was **not merged**: on the real model its
+Q8/attention path changed logits immediately (4K logits cosine about 0.76 with
+one full-attention layer replaced, and different free-running tokens from the
+first token), so it does not meet the output-quality bar. The profiling and
+full/SWA split are retained; the NAX experiment is not enabled.
+
+```bash
+perf_inkling --model /path/Inkling-2-Mini-UD-IQ4_XS.gguf \
+  --pp 33280 --profile-pos 32768 --profile
+```
