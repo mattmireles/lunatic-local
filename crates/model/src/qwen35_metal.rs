@@ -48,9 +48,29 @@ use crate::Config;
 
 const ANCHOR_STRIDE: usize = 512;
 const BANK_GROW_STRIDE: usize = 512;
-const PF_CHUNK: usize = 512;
+
+fn pf_chunk() -> usize {
+    static CHUNK: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CHUNK.get_or_init(|| {
+        std::env::var("LUNATIC_Q35_PF_CHUNK")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&v| (64..=4096).contains(&v))
+            .unwrap_or(512)
+    })
+}
 const DEFAULT_MAX_BANKS: usize = 8;
 const MAX_TOTAL_ANCHORS: usize = 16;
+/// Upper bound on GPU memory held by saved conversations, whatever the working set leaves free.
+const HISTORY_BANK_BUDGET_MAX: usize = 8 << 30;
+
+/// GPU memory the saved-conversation banks may hold: one third of the working set the model
+/// leaves free, capped at `HISTORY_BANK_BUDGET_MAX`. A bank holds the conversation's attention
+/// KV (32 KB/token for Qwen3.5-4B), so the earlier 1 GiB ceiling stopped saving conversations
+/// past ~32K tokens and every later turn re-prefilled the whole conversation.
+fn history_bank_budget(free_est: usize) -> usize {
+    (free_est / 3).min(HISTORY_BANK_BUDGET_MAX)
+}
 
 fn common_prefix_len(a: &[u32], b: &[u32]) -> usize {
     a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count()
@@ -377,7 +397,7 @@ impl Qwen35MetalEngine {
             Config::from_gguf(g)?
         };
         let dec = GpuDecode::new(g, &cfg, sc, gpu, ctx)?;
-        let mut pf = GpuPrefill::new(&dec, g, sc, gpu, PF_CHUNK)?;
+        let mut pf = GpuPrefill::new(&dec, g, sc, gpu, pf_chunk())?;
 
         let dflash = if let Some(dp) = draft_path.filter(|_| enable_spec) {
             let g_dft = Gguf::open(dp)?;
@@ -385,7 +405,7 @@ impl Qwen35MetalEngine {
                 let dcfg = crate::dflash_gpu::DFlashConfig::from_gguf(&g_dft)?;
                 let req_align: u64 = if cfg!(target_os = "macos") { 16384 } else { 4096 };
                 let sc_dft = crate::weight_image::open(&g_dft, gpu, req_align, sc.working_set())?;
-                pf.init_dflash_taps(gpu, cfg.n_embd as usize, &dcfg.target_layers, PF_CHUNK)?;
+                pf.init_dflash_taps(gpu, cfg.n_embd as usize, &dcfg.target_layers, pf_chunk())?;
                 let runner = DFlashGpu::new(
                     &dec,
                     pf.taps_buf().unwrap(),
@@ -394,7 +414,7 @@ impl Qwen35MetalEngine {
                     &g_dft,
                     &sc_dft,
                     gpu,
-                    PF_CHUNK,
+                    pf_chunk(),
                 )?;
                 eprintln!(
                     "lunatic-local: loaded Metal 4 DFlash+Weaver drafter {} (B={}, draft_vocab={})",
@@ -427,13 +447,10 @@ impl Qwen35MetalEngine {
         );
         let max_banks = if single_bank { 1 } else { DEFAULT_MAX_BANKS };
         let max_anchors = if single_bank { 4 } else { MAX_TOTAL_ANCHORS };
-        let ssm_b = dec.keep[dec.i_ssm].size as usize;
         let heap = gpu.device_local_heap_bytes() as usize;
         let model_est = sc.raw_bytes().len();
         let free_est = heap.saturating_sub(model_est);
-        // Scale GPU history bank budget automatically across 16 GiB .. 512+ GiB UMA (`>= 3` recurrent anchors guaranteed).
-        let min_budget = (ssm_b * 4).max(128 << 20);
-        let max_budget = (free_est / 3).clamp(min_budget, 1024 << 20);
+        let max_budget = history_bank_budget(free_est);
 
         let this = Self {
             cfg,
@@ -1328,7 +1345,7 @@ impl Qwen35MetalEngine {
         let mut cur = start_pos;
         while cur < ids.len() {
             cancel::check()?;
-            let mut chunk_end = (cur + PF_CHUNK).min(ids.len());
+            let mut chunk_end = (cur + pf_chunk()).min(ids.len());
             if let Some(&(tp, _)) = targets.get(next_target_idx) {
                 if cur < tp && chunk_end > tp {
                     chunk_end = tp;
@@ -2417,7 +2434,24 @@ impl Qwen35MetalEngine {
 
 #[cfg(test)]
 mod history_cache_tests {
-    use super::{GpuHistoryBank, GpuHistoryCache};
+    use super::{history_bank_budget, GpuHistoryBank, GpuHistoryCache};
+
+    #[test]
+    fn bank_budget_follows_the_free_working_set() {
+        let mib = 1usize << 20;
+        // One row of a Qwen3.5-4B bank: 8 attention layers, 4 KV heads of 256, K+V, FP16.
+        let kv_row = 8 * 4 * 256 * 2 * 2;
+        let old_ceiling = 1024 * mib;
+        let budget = history_bank_budget((15 * 1024 + 200) * mib);
+        assert_eq!(budget, (15 * 1024 + 200) * mib / 3);
+        assert!(32 * 1024 * kv_row <= old_ceiling);
+        assert!(38 * 1024 * kv_row > old_ceiling);
+        assert!(38 * 1024 * kv_row <= budget);
+        assert!(131 * 1024 * kv_row <= budget);
+        assert_eq!(history_bank_budget(300 << 30), 8 << 30);
+        assert_eq!(history_bank_budget(450 * mib), 150 * mib);
+        assert_eq!(history_bank_budget(0), 0);
+    }
 
     #[test]
     fn bank_eviction_tracks_the_pinned_conversation() {
