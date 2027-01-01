@@ -81,6 +81,12 @@ The plan lane accepted the kernel as opt-in ([PR 452](https://github.com/lunarou
 
 A default at 32,768 tokens or fewer waits on the M6 and the M4 Max running the same frozen set at 8K, 16K and 32K tokens (zero choice flips there, as on the M5 Ultra, with the largest probability delta reported). Beyond that the plan lane's direction is either an exact match of the tile path's order of sums, which a different matmul engine cannot give, or error-bounded work; the one failure at 100K is recorded and the other two 100K cases were not run.
 
+## Dense projections from 16-bit weight copies
+
+The six square dense projections (query, key, value, output, gate and up) read 16-bit copies of their weights for requests of at least 1,024 tokens, the same change as [PR 445](https://github.com/lunaroute/lunatic-local/pull/445) makes for the Qwen3.5 trunk: one flat dequantizing dispatch per projection into a shared scratch (117 MB, inside the workspace estimate), then the stock pipe over the copy; the same products and sums bit for bit ([PR 465](https://github.com/lunaroute/lunatic-local/pull/465), a draft stacked on PR 445). Drained at 8,192 tokens on the M5 Ultra: q 3,859 to 2,983, k 1,073 to 797, v 1,082 to 806, o 3,987 to 2,995, gate 14,557 to 9,755 and up 14,035 to 9,778 microseconds per layer; the down projection is 38 percent slower from copies (16,630 to 22,903) and stays quantized.
+
+Through the server on the M5 Ultra (Q4_K_M, one run each, answers byte for byte the same with and without copies): a 6,000-word state (about 8K tokens) 6.33 against 5.70 s with one question and 16.59 against 14.85 s with eight (10 percent less), a 24,000-word state 55.95 against 53.59 s with one question (4 percent less, since attention grows with the state), and 1,000, 2,000 and 4,000-word states 5, 8 and 9.5 percent less. Default on the M5 Ultra only until the M2 Ultra and M6 lanes measure.
+
 ## Open
 
 - Not measured: 64K and 100K states, `StateSeesNoQuestions`, other devices with the accelerators (the M6), the pplx decider (head size 256, which keeps the stock path).
