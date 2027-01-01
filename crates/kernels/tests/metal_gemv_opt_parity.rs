@@ -477,6 +477,51 @@ fn gemv_kq_q4k_load_ahead_is_bit_identical_to_stock() {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore] // a measurement: `cargo test --release -p kernels --test metal_gemv_opt_parity gemv_kq_grid_curve -- --ignored --nocapture`
+fn gemv_kq_grid_curve() {
+    // How the two-row Q4_K matvec's rate grows with the grid on this GPU. Each repeat is one
+    // dispatch of `rows` rows (rows / 16 threadgroups) with a barrier before it, so every
+    // repeat ramps up and drains alone; `rate` is the drained rate. The whole-grid time
+    // divided by the per-threadgroup time of the smallest grid says how many threadgroups
+    // overlapped. Prints one line per grid; assert nothing.
+    let Some(gpu) = try_gpu() else { return };
+    use std::time::Instant;
+    for (label, k, nb_spec, rows_max) in [("K=2560", 2560usize, 10u32, 524288usize), ("K=9216", 9216usize, 0u32, 131072usize)] {
+        let bb = Canonical::Q4K.block_bytes() as usize;
+        let nb = k / 256;
+        let mut raw = det_bytes(rows_max * nb * bb, 0x9e37);
+        sanitize_halves(&mut raw);
+        let (codes, params) = split_streams(Canonical::Q4K, &raw);
+        drop(raw);
+        let bytes_per_row = (codes.len() + params.len()) as f64 / rows_max as f64;
+        println!("{label}: {} B per row, up to {rows_max} rows", bytes_per_row as u64);
+        let bc = buf_bytes(&gpu, &codes);
+        let bp = buf_bytes(&gpu, &params);
+        let xs = make_acts(1, k, 3);
+        let (q8, sa) = pack_q8_batch(&xs);
+        let bq = buf_bytes(&gpu, bytemuck::cast_slice(&q8));
+        let bs = buf_f32(&gpu, &sa);
+        let bo = buf_f32(&gpu, &vec![0.0; rows_max]);
+        let p = kernels::inkling::pipe_kq_contig_m_spec_rows(&gpu, Canonical::Q4K, 1, nb_spec, true, &bc, &bp, &bq, &bs, &bo).unwrap();
+        let mut first = 0.0f64;
+        for rows in [256usize, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288] {
+            if rows > rows_max { break; }
+            let pc = PcL4t { n_rows: rows as u32, n_blocks: nb as u32 };
+            let groups = (rows as u32).div_ceil(16);
+            let reps = (96u64 * 1024 * 1024 / (rows as u64 * bytes_per_row as u64)).clamp(4, 400) as usize;
+            let items: Vec<Item> = (0..reps).map(|_| Item::Dispatch(&p, bytemuck::bytes_of(&pc), groups)).collect();
+            let t = Instant::now();
+            gpu.run_items(&items, 1).unwrap();
+            let per = t.elapsed().as_secs_f64() / reps as f64;
+            if rows == 256 { first = per; }
+            println!("{label} rows={rows:7} groups={groups:6} per-dispatch {:9.1} us  {:6.1} GB/s drained  time / (groups x 16-group time) = {:.2}",
+                     per * 1e6, bytes_per_row * rows as f64 / per / 1e9, per / (first * groups as f64 / 16.0));
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn gemv_kq_two_rows_parity() {
     use kernels::inkling::pipe_kq_contig_m_spec_rows;
 
