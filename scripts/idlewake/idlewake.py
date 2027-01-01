@@ -7,7 +7,7 @@ times the first streamed token of an extension request (prefix cached, suffix ne
   python3 scripts/idlewake/idlewake.py --bin target/release/lunatic-local \
       --model Qwen3.5-0.8B-Q4_K_M.gguf --out tmp/idlewake-m5.json [--pairs 10] [--energy]
 
-Arms: none | gpu (keepwarm runs through the idle and the request) | cpu (busy loop, no GPU)
+Arms: none | gpu (tiny keepwarm runs through the idle and the request) | gpu_mem (keepwarm streaming 512 MB per tick) | cpu (busy loop, no GPU)
       | gpu_stop_<ms> (keepwarm stops <ms> before the request).
 Hold the GPU lock (/tmp/qween-gpu.lock) before running; nothing else may use the GPU.
 --energy adds a 60 s idle per arm under `sudo -n powermetrics` (mean CPU/GPU/combined mW).
@@ -20,7 +20,7 @@ ap.add_argument('--model', required=True)
 ap.add_argument('--out', required=True)
 ap.add_argument('--pairs', type=int, default=10)
 ap.add_argument('--idles', default='3,30')
-ap.add_argument('--arms', default='none,gpu,cpu,gpu_stop_20,gpu_stop_100,gpu_stop_500')
+ap.add_argument('--arms', default='none,gpu,gpu_mem,cpu,gpu_stop_20,gpu_stop_100,gpu_stop_500')
 ap.add_argument('--keepwarm', default=os.path.join(os.path.dirname(__file__), 'keepwarm'))
 ap.add_argument('--interval-ms', type=int, default=20)
 ap.add_argument('--port', type=int, default=18931)
@@ -66,10 +66,15 @@ for _ in range(600):
         if srv.poll() is not None: sys.exit('server died')
         time.sleep(.5)
 
-kw = subprocess.Popen([a.keepwarm, str(a.interval_ms)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-assert kw.stdout.readline().strip() == 'ready'
-def kwcmd(c):
-    kw.stdin.write(c + '\n'); kw.stdin.flush(); kw.stdout.readline()
+def launch(mb):
+    k = subprocess.Popen([a.keepwarm, str(a.interval_ms), str(mb)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    assert k.stdout.readline().strip() == 'ready'
+    return k
+kws = {'tiny': launch(0), 'mem': launch(512)}   # mem: streams 512 MB per tick to keep the memory system awake too
+def kwcmd(c, which=None):
+    for name, k in kws.items():
+        if which and name != which: continue
+        k.stdin.write(c + '\n'); k.stdin.flush(); k.stdout.readline()
 
 spin_proc = None
 def cpu(on):
@@ -82,10 +87,11 @@ def cpu(on):
 
 def wait_idle(arm, idle):
     """Start the arm's background load, wait `idle` s, leave the arm in the state the request sees."""
-    if arm == 'gpu': kwcmd('on')
+    if arm == 'gpu': kwcmd('on', 'tiny')
+    elif arm == 'gpu_mem': kwcmd('on', 'mem')
     elif arm == 'cpu': cpu(True)
     elif arm.startswith('gpu_stop_'):
-        kwcmd('on'); time.sleep(max(0, idle - int(arm.split('_')[-1]) / 1000)); kwcmd('off')
+        kwcmd('on', 'tiny'); time.sleep(max(0, idle - int(arm.split('_')[-1]) / 1000)); kwcmd('off')
         time.sleep(int(arm.split('_')[-1]) / 1000); return
     time.sleep(idle)
 
@@ -116,7 +122,8 @@ try:
     if a.energy:
         for arm in arms:
             stop_all(); post(req(' warm')); 
-            if arm == 'gpu': kwcmd('on')
+            if arm == 'gpu': kwcmd('on', 'tiny')
+            elif arm == 'gpu_mem': kwcmd('on', 'mem')
             elif arm == 'cpu': cpu(True)
             elif arm.startswith('gpu_stop_'): continue
             out = subprocess.run(['sudo', '-n', 'powermetrics', '--samplers', 'cpu_power,gpu_power', '-i', '1000', '-n', '60'],

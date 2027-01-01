@@ -1,5 +1,6 @@
 // keepwarm: commit one trivial Metal compute dispatch every INTERVAL_MS while "on".
 // Controlled over stdin: "on", "off", "quit". Used only to test whether the idle penalty is GPU power state.
+// Usage: keepwarm [interval_ms] [buffer_MB]   (0 MB = one tiny dispatch; >0 MB = read+write that much memory per tick)
 // Build: swiftc -O keepwarm.swift -o keepwarm
 import Foundation
 import Metal
@@ -12,7 +13,9 @@ guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeComman
 let src = "kernel void tick(device uint *o [[buffer(0)]], uint i [[thread_position_in_grid]]) { o[i] = o[i] + 1u; }"
 let lib = try! device.makeLibrary(source: src, options: nil)
 let pso = try! device.makeComputePipelineState(function: lib.makeFunction(name: "tick")!)
-let buf = device.makeBuffer(length: 4096, options: .storageModeShared)!
+let mb = CommandLine.arguments.count > 2 ? (Int(CommandLine.arguments[2]) ?? 0) : 0
+let n = max(1024, mb * 1024 * 1024 / 4)          // uint elements; with MB > 0 every tick streams the whole buffer
+let buf = device.makeBuffer(length: n * 4, options: .storageModePrivate)!
 var running = false
 let lock = NSLock()
 var quit = false
@@ -22,7 +25,7 @@ func tick() {
     let enc = cb.makeComputeCommandEncoder()!
     enc.setComputePipelineState(pso)
     enc.setBuffer(buf, offset: 0, index: 0)
-    enc.dispatchThreads(MTLSize(width: 1024, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
+    enc.dispatchThreads(MTLSize(width: n, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
     enc.endEncoding()
     cb.commit()
     cb.waitUntilCompleted()
