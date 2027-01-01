@@ -147,6 +147,17 @@ To reproduce, use a scratch checkout of `41130dbe`, save the original `nemotron_
 
 Times are the better of two warmed, eight-dispatch means per arm in ABBA order. This removes work from only one of 34 attention layers, not from the full decision by the ratio in the table. No full-model timing, logits claim, or production change. [Probe](receipts/plan-001/m1/decision_readout_tiles_probe.rs) · [Raw samples](receipts/plan-001/m1/decision-readout-tiles.txt).
 
+**Final projection and FFN compaction, real checkpoint.** Independent of query pruning: run full attention, then gather the F32 residual and FP16 attention readout rows using the inactive `i_sub` and `i_q16` buffers. Reuse the existing projection, RMSNorm and FFN pipes on those rows only. On base M1 Metal 4 with real Decision-8B Q4_K_M and stock `41130dbe` as the control, bit-compare each arm to the first stock run in one process. Four label logits per readout use the checkpoint's actual output weight rows. No growth in tracked GPU allocation after warmup.
+
+| Fixture | Packed tokens → readouts after attention | F32 hidden / logits compared per arm, all exact | Stock wall | Compacted wall |
+| --- | ---: | ---: | ---: | ---: |
+| Q1 isolated | 80 → 1 | 4,096 / 4 | 1.259–1.264 s | 1.243–1.247 s |
+| Q8 isolated | 771 → 8 | 32,768 / 32 | 8.923–8.930 s | 8.686–8.688 s |
+| Q8 shared | 260 → 8 | 32,768 / 32 | 3.346–3.348 s | 3.273–3.274 s |
+| Duplicate and out-of-order positions | 102 → 5 | 20,480 / 20 | 1.496–1.505 s | 1.469–1.481 s |
+
+Ranges are two warmed forward samples per arm (ABBA, one model load), not fleet results. No tiled-path, long-context or HTTP qualification. No production edit. On a scratch checkout of `41130dbe`, apply the [experiment patch](receipts/plan-001/m1/decision-final-tail.patch) and run `NEMOTRON_DECISION_GGUF=/path/to/model.gguf cargo test --locked --release --features metal -p model --lib compact_final_tail_real_q4km -- --nocapture --test-threads=1` with the sidecar already present. [Raw results](receipts/plan-001/m1/decision-final-tail.txt).
+
 [PR #451](https://github.com/lunaroute/lunatic-local/pull/451) preflights ordered packs in the default isolated-question layout before any inference. It leaves both shared-state layouts unsplit. On M1, packed Q8 and eight solo segments returned identical probabilities and input usage on both endpoints. A later over-fit pack returned HTTP 400 without partial answers; a short request afterward matched its earlier output. For the `/v1/decisions` 1,449-token probe, peak physical footprint was 470.29 MiB packed versus 146.63 MiB solo; wall time was 16.31 versus 17.87 s (one pair). This bounds active memory, not the amount of exact computation required for long questions. Composed with #460 at `6b2205cb`, the same short packed-vs-solo HTTP checks pass on both routes while the inapplicable long rejection fixture alone is skipped.
 
 ## Borg coding: use the deployed checkpoints
