@@ -76,3 +76,30 @@ Sharing the same warm-cache path with Cohere and Nemotron preserved text, words 
 | Whisper Turbo, JFK 11 s | 154 → 82 ms | 746.02 → 113.95 MiB | 2,037.27 → 2,032.48 ms |
 | Cohere Nano, JFK 11 s | 83 → 49 ms | 459.55 → 146.59 MiB | 226.18 → 227.94 ms |
 | Nemotron 3.5 ASR Streaming 0.6B, English FLEURS 10.02 s | 87 → 43 ms | 531.94 → 128.02 MiB | 293.83 → 289.78 ms |
+
+## Decision-8B: process footprint is not a capacity gate
+
+Baseline `c1489484`, 16 GiB base M1, [ggml-org Nemotron 3.5 Decision 8B Q4_K_M](https://huggingface.co/ggml-org/NVIDIA-Nemotron-3.5-Decision-8B-GGUF/blob/be8a762f2ec4572a4e1498fd080c122e4cdbda04/NVIDIA-Nemotron-3.5-Decision-8B-Q4_K_M.gguf), SHA-256 `70d8ea741be0d1a896dac4b4dc57c750ac62a994dc919e5c47e6c72e8c0a0768`. Warm disk sidecar, Metal 4, `--ctx 8192`. The 16-repeat billing state produced deterministic repeat responses on both endpoints. `/v1/systemone` took 7.05–7.38 s for one question and 53.96–54.19 s for eight; `/v1/decisions` took 7.33 s and 56.06–56.27 s respectively. Default `StateSeesOwnQuestion` makes a distinct bidirectional sequence per question. Sharing that state with `StateSeesNoQuestions` changes attention semantics and is not a parity-preserving fix.
+
+Readiness was 2.05 s; idle process physical footprint 359 MiB, idle RSS 6,174 MiB. Measured peak physical footprint was 2,694 MiB and peak RSS 6,193 MiB, but system-wide wired pages grew by 465,244 pages (7.10 GiB) and swap-outs by 153,620 pages (2.34 GiB of 16 KiB pages) before shutdown. A second map's `mincore` saw almost the full sidecar at readiness but only 184 MiB after inference, while system wire grew. That probe is not the residency of the Metal-imported mapping.
+
+The `info` line calls 4.92 GiB “weights”: that includes a hard-coded 384 MiB scratch estimate and excludes both the output and input embedding tables. It reports zero persistent KV. The actual 2,048-row stock workspace sizes to about 449 MiB from tensor dimensions; it can grow with the packed request independently of advertised context. The packed sidecar carries 4,658 MiB of layer projections, a 288 MiB input embedding and 544 MiB output weights. The serving path only reads label rows from the GGUF output table. It separately copies the GGUF input table into host memory.
+
+With the same billing state once instead of 16 repeats, SystemOne packed 156 and 1,257 tokens for one and eight questions. `/v1/decisions` packed 180 and 1,449. Two fresh processes at each configured context returned the same answers and probabilities. The test did not fill the 8K or 32K window:
+
+| Configured context | Ready | SystemOne Q=1 / Q=8 | Peak process footprint / RSS | System wired growth | System swap-outs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 8,192 | 0.60–0.64 s | 2.15–2.16 / 14.09–14.13 s | 833 / 6,222 MiB | 6.25–6.75 GiB | 1.38–1.43 GiB |
+| 32,768 | 1.05–1.21 s | 2.17–2.18 / 14.08–14.13 s | 832 / 6,221 MiB | 5.37–5.81 GiB | 0.78–0.98 GiB |
+
+Wired growth and swap-outs are global `vm_stat` deltas from process start through requests, not bytes charged solely to Lunatic. Do not add either to RSS or physical footprint as though the counters describe disjoint memory.
+
+[PR #446](https://github.com/lunaroute/lunatic-local/pull/446), commit `9d407b89`, removed the anonymous embedding copy and bounded input-activation staging. Both short endpoint payloads matched stock at both configured contexts. Idle physical footprint fell from 359 to 71 MiB; peak physical footprint from about 833 to 539 MiB; peak RSS from about 6,222 to 5,629 MiB. SystemOne timing remained approximately 2.15 s / 14.1 s. Swap-outs still occurred, so this was not a zero-swap fit.
+
+The stock Metal trace registered all 476 projection code/parameter streams without copying. It registered three parent ranges: `0..4294967296`, `4294967296..5757861888`, and `4287528960..4316889088` (28 MiB counted twice). The allocated counter after first dispatch was 6,258,945,968 bytes with zero bytes marked nonresident by the import manager. The first two parents include unneeded input/output table ranges even though the decoder never binds them to a kernel.
+
+[PR #448](https://github.com/lunaroute/lunatic-local/pull/448) bounds those imports to `805371904..5097226240`, `5097226240..5227282432`, and `5294391296..5757861888`: 476 imported streams, zero fallbacks, zero nonresident bytes. The same allocation counter fell to 5,357,105,072 bytes (−860.06 MiB). Both endpoints matched stock at Q=1 and Q=8 in both configured contexts. The short-run process physical footprint stayed about 832 MiB; the gain is fewer registered GPU bytes, not an equal decrease in physical footprint.
+
+At 32K **active** tokens, not merely `--ctx 32768`, the stock workspace grows to about 7 GiB. Together with the stock Metal parents it exceeds the M1's reported 11.84 GiB working-set budget, even before accounting for overlap while replacing an old workspace. Eight independent 32K questions would require about 56 GiB of workspace in the default packed layout. The short-context parity runs above do not establish long-context fit.
+
+A tiled workspace prototype keeps full-context residual, position and packed attention rows, and reuses 1,024 rows of dense FP32 projection/FFN scratch. It does not tile the attention mask or change the model's arithmetic. On top of `9d407b89`, a 2,185-packed-token SystemOne request returned the same probabilities as untiled. One pair gave 1,422.40 → 926.94 MiB peak process footprint, 5,645.41 → 5,645.88 MiB peak RSS, and 24.67 → 24.86 s wall time. A single pair does not establish a latency regression. The cross-tile toy test also matched solo logits, reversed-question replay and short-after-growth logits exactly.
