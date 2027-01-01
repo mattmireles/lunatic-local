@@ -10162,6 +10162,57 @@ mod queue_order_tests {
     }
 
     #[test]
+    fn assign_batched_slots_leaves_busy_slots_alone_and_preserves_miss_order() {
+        let (stale, _rx0) = req("stale", 50);
+        let (miss, _rx1) = req("miss", 60);
+        let (hit, _rx2) = req("hit", 70);
+        let mut free = vec![4, 3, 2, 0];
+        let rows = super::assign_batched_slots(&mut free, vec![stale, miss, hit], |ids, available| {
+            assert!(!available.contains(&1));
+            match ids.len() {
+                50 => Some(1), // busy
+                60 => None,
+                _ => Some(0),
+            }
+        });
+        assert_eq!(rows.iter().map(|(s, _)| *s).collect::<Vec<_>>(), [2, 3, 0]);
+        assert_eq!(free, [4]);
+    }
+
+    #[test]
+    fn drive_batched_slots_reserves_hits_before_assigning_misses() {
+        use super::{BatchedSlotCall, drive_batched_slots};
+        use std::sync::Mutex;
+
+        // The cold request would normally pop slot 0. Both extensions prefer 0
+        // and can use a shorter prefix in slot 1 if 0 was already reserved.
+        let (mut cold, mut rx0) = req("cold", 50);
+        let (mut first, mut rx1) = req("first", 60);
+        let (mut second, mut rx2) = req("second", 61);
+        for r in [&mut cold, &mut first, &mut second] {
+            r.max_new = 1;
+        }
+        let q = Mutex::new(std::collections::VecDeque::from([cold, first, second]));
+        let tok = Arc::new(qwen35_protocol_special_false_tokenizer());
+        drive_batched_slots(256, 3, &q, &tok, &mut |call| match call {
+            BatchedSlotCall::Hint(ids, free) if ids.len() >= 60 => {
+                Ok((0..2).find(|s| free.contains(s)).map(|s| s as u32).into_iter().collect())
+            }
+            BatchedSlotCall::Hint(..) | BatchedSlotCall::Reset(_) => Ok(Vec::new()),
+            BatchedSlotCall::Prefill(rows) => {
+                let slots: Vec<_> = rows.iter().map(|(slot, _)| *slot).collect();
+                assert_eq!(slots, [2, 0, 1]);
+                Ok(vec![11, 22, 33])
+            }
+            BatchedSlotCall::LastHits => Ok(vec![0, 42, 30]),
+            BatchedSlotCall::Step(..) => unreachable!(),
+        });
+        assert_eq!(rx0.try_recv().unwrap(), 11);
+        assert_eq!(rx1.try_recv().unwrap(), 22);
+        assert_eq!(rx2.try_recv().unwrap(), 33);
+    }
+
+    #[test]
     fn drive_batched_slots_publishes_per_slot_prefix_hits() {
         use std::sync::Mutex;
         use super::{drive_batched_slots, BatchedSlotCall};
