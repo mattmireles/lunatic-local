@@ -1,0 +1,92 @@
+# Plan 002 Phase 1 — Metal hardware lane (scripts/hw-verify.sh --backend metal)
+# host: m5-ultra (Apple M5 Ultra, Metal 4, NAX); source of commit 599557e6 (ci.yml comment aside, identical to the runs); sha256 of the serve lib test binary rebuilt from 599557e6: 251307a32750f825f1848f215626c6363d9ab502fa69e1b86986b6106fa4bcf6
+## run 1
+test lanes::tests::a_client_that_leaves_ends_its_lane_only ... ok
+test lanes::tests::a_failing_admission_ends_no_other_request ... ok
+test lanes::tests::a_newcomer_that_leaves_while_it_is_read_harms_nobody ... ok
+test lanes::tests::a_panic_with_the_engine_is_told_to_all_whose_replies_it_cuts ... ok
+test lanes::tests::a_reply_at_the_context_end_does_not_wait_for_the_lanes ... ok
+test lanes::tests::a_request_that_lanes_do_not_take_is_not_passed ... ok
+test lanes::tests::a_single_request_steps_aside_for_one_that_can_join_it ... ok
+test lanes::tests::admit_batch_max_new_zero_preserves_own_prefix_report ... ok
+test lanes::tests::admit_batch_why_memory_before_lane_interleaves_in_mem_alone ... ok
+test lanes::tests::alone_cold_prefill_cancels_mid_prefill_when_client_drops ... ok
+test lanes::tests::alone_cold_prefill_yields_to_short_waiter_and_resumes_from_checkpoint ... ok
+test lanes::tests::batched_cold_burst_admits_all_lanes_and_matches_target ... ok
+test lanes::tests::collect_batch_admits_groups_short_cold_lanes_and_respects_barriers ... ok
+test lanes::tests::collect_batch_admits_sjf_skips_left_and_respects_aging ... ok
+test lanes::tests::contended_single_chunk_admit_accrues_decode_debt ... ok
+test lanes::tests::decision_does_not_starve_during_long_lane_admit ... ok
+test lanes::tests::decisions_and_lanes_take_turns ... ok
+test lanes::tests::decisions_get_their_turn_between_rounds ... ok
+test lanes::tests::lanes_interleave_uses_decode_share_carry_over_and_adaptive_chunk_sizing ... ok
+test lanes::tests::lanes_that_vanish_go_on ... ok
+test lanes::tests::lanes_whose_memory_runs_out_go_on_alone ... ok
+test lanes::tests::lanes_write_on_while_a_newcomer_is_read ... ok
+test lanes::tests::max_abs_diff_rejects_an_all_nan_row - should panic ... ok
+test lanes::tests::max_abs_diff_rejects_one_nan - should panic ... ok
+test lanes::tests::max_abs_diff_rejects_unequal_rows - should panic ... ok
+test lanes::tests::memory_alone_does_not_freeze_while_other_lane_runs ... ok
+test lanes::tests::nobody_is_admitted_past_a_request_that_must_run_alone ... ok
+test lanes::tests::one_request_alone_stays_on_the_single_path ... ok
+test lanes::tests::replies_reach_the_context_end ... ok
+test lanes::tests::replies_that_join_and_leave_are_whole ... ok
+test lanes::tests::requests_that_lanes_still_hold_at_the_end_are_told ... ok
+test lanes::tests::sampled_replies_have_their_length_and_stops_end_them ... ok
+test lanes::tests::short_chat_does_not_starve_during_long_lane_admit ... ok
+test lanes::tests::short_waiter_compares_uncached_tokens_and_preserves_invariants ... ok
+test lanes::tests::should_coalesce_lanes_only_skips_warm_long_and_alone ... ok
+test lanes::tests::the_last_lane_goes_back_after_a_while_if_it_pays ... ok
+test lanes::tests::the_last_lane_goes_back_and_comes_again ... ok
+test lanes::tests::tiny_final_chunk_does_not_poison_interleave_ema ... ok
+test lanes::tests::two_that_can_run_together_do ... ok
+test lanes::tests::warm_long_turn_is_not_preempted_by_shorter_total_cold_turn ... ok
+test lanes::tests::what_a_lane_takes ... ok
+test lanes::tests::without_lanes_everything_is_left_to_the_single_path ... ok
+test lanes::tests::without_memory_for_lanes_requests_take_turns ... ok
+test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 210 filtered out; finished in 132.48s
+## run 2
+test lanes::tests::a_client_that_leaves_ends_its_lane_only ... ok
+test lanes::tests::a_failing_admission_ends_no_other_request ... ok
+test lanes::tests::a_newcomer_that_leaves_while_it_is_read_harms_nobody ... ok
+test lanes::tests::a_panic_with_the_engine_is_told_to_all_whose_replies_it_cuts ... ok
+test lanes::tests::a_reply_at_the_context_end_does_not_wait_for_the_lanes ... ok
+test lanes::tests::a_request_that_lanes_do_not_take_is_not_passed ... ok
+test lanes::tests::a_single_request_steps_aside_for_one_that_can_join_it ... ok
+test lanes::tests::admit_batch_max_new_zero_preserves_own_prefix_report ... ok
+test lanes::tests::admit_batch_why_memory_before_lane_interleaves_in_mem_alone ... ok
+test lanes::tests::alone_cold_prefill_cancels_mid_prefill_when_client_drops ... ok
+test lanes::tests::alone_cold_prefill_yields_to_short_waiter_and_resumes_from_checkpoint ... ok
+test lanes::tests::batched_cold_burst_admits_all_lanes_and_matches_target ... ok
+test lanes::tests::collect_batch_admits_groups_short_cold_lanes_and_respects_barriers ... ok
+test lanes::tests::collect_batch_admits_sjf_skips_left_and_respects_aging ... ok
+test lanes::tests::contended_single_chunk_admit_accrues_decode_debt ... ok
+test lanes::tests::decision_does_not_starve_during_long_lane_admit ... ok
+test lanes::tests::decisions_and_lanes_take_turns ... ok
+test lanes::tests::decisions_get_their_turn_between_rounds ... ok
+test lanes::tests::lanes_interleave_uses_decode_share_carry_over_and_adaptive_chunk_sizing ... ok
+test lanes::tests::lanes_that_vanish_go_on ... ok
+test lanes::tests::lanes_whose_memory_runs_out_go_on_alone ... ok
+test lanes::tests::lanes_write_on_while_a_newcomer_is_read ... ok
+test lanes::tests::max_abs_diff_rejects_an_all_nan_row - should panic ... ok
+test lanes::tests::max_abs_diff_rejects_one_nan - should panic ... ok
+test lanes::tests::max_abs_diff_rejects_unequal_rows - should panic ... ok
+test lanes::tests::memory_alone_does_not_freeze_while_other_lane_runs ... ok
+test lanes::tests::nobody_is_admitted_past_a_request_that_must_run_alone ... ok
+test lanes::tests::one_request_alone_stays_on_the_single_path ... ok
+test lanes::tests::replies_reach_the_context_end ... ok
+test lanes::tests::replies_that_join_and_leave_are_whole ... ok
+test lanes::tests::requests_that_lanes_still_hold_at_the_end_are_told ... ok
+test lanes::tests::sampled_replies_have_their_length_and_stops_end_them ... ok
+test lanes::tests::short_chat_does_not_starve_during_long_lane_admit ... ok
+test lanes::tests::short_waiter_compares_uncached_tokens_and_preserves_invariants ... ok
+test lanes::tests::should_coalesce_lanes_only_skips_warm_long_and_alone ... ok
+test lanes::tests::the_last_lane_goes_back_after_a_while_if_it_pays ... ok
+test lanes::tests::the_last_lane_goes_back_and_comes_again ... ok
+test lanes::tests::tiny_final_chunk_does_not_poison_interleave_ema ... ok
+test lanes::tests::two_that_can_run_together_do ... ok
+test lanes::tests::warm_long_turn_is_not_preempted_by_shorter_total_cold_turn ... ok
+test lanes::tests::what_a_lane_takes ... ok
+test lanes::tests::without_lanes_everything_is_left_to_the_single_path ... ok
+test lanes::tests::without_memory_for_lanes_requests_take_turns ... ok
+test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 210 filtered out; finished in 122.10s
