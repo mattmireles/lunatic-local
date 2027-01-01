@@ -11,6 +11,7 @@ Standalone programs behind the claims in [M2 Ultra decode](../../m2-ultra-decode
 | `ab9.sh A B OUT PAIRS` | two `perf_graph` builds on Qwen3.5-9B and 4B, alternating, plus a 512-token prefill with greedy decode for each |
 | `baseline.sh TAG BIN` | stock `perf_graph` default mode and `--breakdown` on the 0.8B and 4B, with the streaming read beside them |
 | `dumpbin.mm` | writes the compiled AGX code of a kernel to a file |
+| `wgab.sh` | the K-quant matvec with 256 against 128 threads per threadgroup through `perf_graph` (needs a build that reads `LUNATIC_KQ_WG`; raw rows on request) |
 
 `kq3.metal` is the copy of the block with its switches; `PR 443` carries the engine version.
 
