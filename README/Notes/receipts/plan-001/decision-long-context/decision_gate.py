@@ -75,6 +75,13 @@ def make_state(idx, tokens):
             'message': message, 'fact_at_end': at_end, 'distractor': with_distractor}
 
 
+def server_ctx(tokens):
+    """The server's --ctx: 32,768 covers every length up to 32K tokens (a 10K context wired 12 GB on
+    a 32 GB Mac and stalled there, where 32,768 ran the same request in 1.5 GB); longer lengths
+    get their own size up to the model's maximum."""
+    return 32768 if tokens <= 32768 else min(max(tokens + 2048, 32768), 131072)
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0)); return s.getsockname()[1]
@@ -141,7 +148,7 @@ def search(binary, model, tokens, out_path):
                           'distractor': idx >= 2 * len(FACTS),
                           'stock': f, 'margins': m, 'seconds': dt})
         return cases
-    cases = with_server(binary, model, min(max(tokens + 2048, 4096), 131072), run)
+    cases = with_server(binary, model, server_ctx(tokens), run)
     chosen = []
     for k in QUESTIONS:
         near = sorted([c for c in cases if c['margins'][k] <= 0.12], key=lambda c: c['margins'][k])[:4]
@@ -175,7 +182,7 @@ def compare(binary, model, set_path, lengths, out_path):
                     print(f"{arm} {tokens} case {idx:03d}: {dt:.1f} s", flush=True)
                 return out
             os.environ.update(envset) if envset else os.environ.pop('LUNATIC_DEC_ATTN', None)
-            results[(arm, tokens)] = with_server(binary, model, min(max(tokens + 2048, 4096), 131072), run)
+            results[(arm, tokens)] = with_server(binary, model, server_ctx(tokens), run)
     flips, worst = [], 0.0
     table = []
     for tokens in lengths:

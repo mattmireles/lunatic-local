@@ -945,11 +945,72 @@ impl NdWorkspace {
                 }
             }
 
-            let items: Vec<Item> = meta
+            let all: Vec<Item> = meta
                 .iter()
                 .zip(pushes.iter())
                 .map(|(&(pi, gx, gy, gz, bar), p)| Item::Dispatch3(&self.pipes[pi], p, gx, gy, gz, bar))
                 .collect();
+            // Fork measurement (`ND_ABLATE=attn|mm|other|quant`): drop one class of dispatch and time
+            // the rest; the remaining dispatches read whatever is left.
+            let items: Vec<Item> = match std::env::var("ND_ABLATE").ok().as_deref() {
+                Some(drop) => {
+                    let kind_of = |st: &OpTemplate| match st {
+                        OpTemplate::Attn { .. } => "attn",
+                        OpTemplate::Mm { .. } => "mm",
+                        OpTemplate::Quant { .. } => "quant",
+                        _ => "other",
+                    };
+                    let _ = &all;
+                    (0..meta.len())
+                        .filter(|&j| kind_of(&self.steps[j]) != drop)
+                        .map(|j| {
+                            let (pi, gx, gy, gz, bar) = meta[j];
+                            Item::Dispatch3(&self.pipes[pi], &pushes[j], gx, gy, gz, bar)
+                        })
+                        .collect()
+                }
+                None => all,
+            };
+            // Fork measurement: cumulative GPU time over prefixes of the dispatch list, with the
+            // step kinds, written as JSON lines (`ND_TRACE=<file>`; timing only, the list is re-run).
+            if let Ok(path) = std::env::var("ND_TRACE") {
+                let n = items.len();
+                eprintln!("ND_TRACE items {n} steps {}", self.steps.len());
+                if std::env::var("ND_TRACE_COUNT_ONLY").is_ok() {
+                    let mut out = String::new();
+                    for (j, (it, st)) in items.iter().zip(self.steps.iter()).enumerate() {
+                        let kind = match st {
+                            OpTemplate::Attn { .. } => "attn",
+                            OpTemplate::Mm { i8, .. } => if *i8 { "mm_i8" } else { "mm_q" },
+                            OpTemplate::Quant { .. } => "quant",
+                            OpTemplate::Op { push, .. } => { let _ = push; "op" }
+                            _ => "other",
+                        };
+                        out.push_str(&format!("{}\n", serde_json::json!({"i": j, "kind": kind, "cum_ms": 0.0})));
+                    }
+                    std::fs::write(&path, out)?;
+                }
+                let step = (n / 64).max(1);
+                let mut out = String::new();
+                let mut prev = 0usize;
+                let mut t_prev = 0.0f64;
+                for i in (0..=n).step_by(step).chain(std::iter::once(n)) {
+                    let t = if i == 0 { 0.0 } else { gpu.run_items(&items[..i], 1)? };
+                    for (j, st) in self.steps[prev..i].iter().enumerate() {
+                        let kind = match st {
+                            OpTemplate::Attn { .. } => "attn",
+                            OpTemplate::Mm { i8, .. } => if *i8 { "mm_i8" } else { "mm_q" },
+                            OpTemplate::Quant { .. } => "quant",
+                            _ => "other",
+                        };
+                        out.push_str(&format!("{}\n", serde_json::json!({"i": prev + j, "kind": kind, "cum_ms": t * 1e3})));
+                    }
+                    prev = i;
+                    t_prev = t;
+                }
+                let _ = t_prev;
+                std::fs::write(&path, out)?;
+            }
             // Split into watchdog-sized submissions on Linux so one compute submission stays
             // under amdgpu's 2 s ring timeout and Intel Xe's 5 s job timeout.
             let batch = if cfg!(target_os = "macos") {
