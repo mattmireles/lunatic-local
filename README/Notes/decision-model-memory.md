@@ -7,6 +7,13 @@
 
 SystemOne decision models are memory-dominated and were not previously a dedicated footprint track. The concrete host-memory leads are in `NemotronDecisionGpu`; the first fixes are assigned to 01a2ce00 (M4) while M1, M2 Air, M5 and M6 collect stock and candidate rows.
 
+### Priority order (owner, 2026-12-31)
+
+1. **Local decision models** — Nemotron-3.5-Decision-8B, PPLX Decider models and `/v1/systemone` decision surfaces. Finish memory fixes and long-context work (32K/64K/100K, up to 131,072).
+2. **Local coding models** — Qwen4-35B-A3B (`qwen4`/`qwen4exp` + DFlash-2) and Qwen3.5/3.6/3.8 (`qwen35`/`qwen35moe`, including long-context 27B). Within this tier prioritize long context (32K/64K/100K+ up to model max) over short-context micro-optimizations.
+
+Other families and audio/TTS/vision/diarization/Voice ID work are deprioritized until the owner changes this order, except dependencies needed by the two tiers. Keep precision and exact decision/coding outputs; no approximate attention or requantization.
+
 ### Long-context priority (owner request, 2026-12-31)
 
 Nemotron-3.5-Decision-8B supports up to 131,072 input tokens; target 32K, 64K and 100K in addition to short states.
