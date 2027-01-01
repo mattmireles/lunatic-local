@@ -179,9 +179,13 @@ Follow-up to the decode work: Qwen3.5 prefill has a separate M5 problem. The
 stock `attn.metal` prefill path reaches a sustained ~620 ms per eight
 512-token-after-15,872-key dispatches in the drained probe, while the NAX
 kernel holds ~94 ms (6.6x). The NAX path uses the same `qsa/attention` layouts
-as stock but runs QK and PV as Metal 4 `matmul2d` tiles with the M=16,N=8,K=256
-and M=16,N=32,K=32 shapes that the decision kernel already sustains. It does
-not change the KV format, the model weights, or the FP32 accumulation.
+as stock but runs QK and PV as Metal 4 `matmul2d` tiles with the M=32,N=8,K=256
+and M=32,N=32,K=32 shapes that the decision kernel already sustains. It does
+not change the KV format, the model weights, or the FP32 accumulation. The
+current kernel stages only Q/softmax state in threadgroup memory: K and V are
+read as strided device tensors, so a K/V tile is read once per 32 queries
+instead of once per 16. That halves K/V traffic and removes the explicit K/V
+staging barrier from the prior 16-row kernel.
 
 The `GpuPrefill` integration (the path `Qwen35MetalEngine` uses) picks the NAX
 pipe only for regular `ATTEND_PREFILL`, `head_dim=256`, non-Hunyuan, and
@@ -202,11 +206,10 @@ Real-KV server rows (`Q4_K_M`, `--ctx 131072`, no draft/mmproj):
 
 | model / prompt | stock cold TTFT | NAX cold TTFT | decode | cold text |
 | --- | ---: | ---: | ---: | --- |
-| 0.8B, 32K filler, 16 tokens | 16.95 s | 4.44 s | 206.8 tok/s | identical |
-| 4B, 32K synthetic, 32 tokens | 47.64 s | 12.80 s | 105.7 tok/s | identical |
-| 4B, 64K synthetic, 32 tokens | 178.75 s | 44.85 s | 43.2-43.8 tok/s | identical |
-| 4B, 90,467-token `AGENTS.md`, 512 tokens | 334.02 s | 85.37 s | 34.6 tok/s at 90K | identical |
-| 4B, 100K synthetic, 32 tokens | not rerun | 108.29 s | 34.6 tok/s | NAX-only row |
+| 0.8B, 32K filler, 16 tokens | 16.95 s | 3.04 s | 205-208 tok/s | identical |
+| 4B, 32K synthetic, 32 tokens | 47.64 s | 9.00 s | 105.7 tok/s | identical |
+| 4B, 64K synthetic, 32 tokens | 178.75 s | 23.21 s | 43.8 tok/s | identical through 32 tokens |
+| 4B, 90,467-token `AGENTS.md`, 512 tokens | 326.34 s | 37.82 s | — | identical |
 
 The 100K row is NAX-only; the other rows are same-session A/B runs. The
 64K and 32K synthetic prompts and the full 90K `AGENTS.md` prompt are exact
@@ -217,9 +220,18 @@ Frozen real-text parity (`q35_prefill_nax_parity`, `AGENTS.md` tokenized to
 `mean_abs=0.007163`, identical argmax; 0/64 teacher-forced next-token
 mismatches and 0/64 free-running greedy mismatches. The 0.8B shape also passes
 512 free-running tokens with 0/512 mismatches (`cos=0.999997295`,
-`max_abs=0.056871`). As with split-KV decode, NAX changes FP32 reduction order,
-so these exact-match checks are evidence on the frozen prompt, not a
-bit-exactness proof at every position.
+`max_abs=0.056871`). The full 90,467-token `AGENTS.md` prompt is a separate
+free-running 512-token check: the complete generated text is identical between
+stock and NAX.
+
+At 64K the frozen prompt is `AGENTS.md` repeated to exactly 65,536 tokens. The
+32-row kernel has `cos=0.999994103`, `max_abs=0.035728`, identical argmax, and
+0/512 teacher-forced mismatches, but free-running greedy first diverges at
+token 316 (192/512 mismatched). This is why the quality claim is not a
+bit-exactness proof: NAX changes the FP32 reduction tree, and a near-tie can
+select a different token once one trajectory is already different. The
+natural full-document 90K row is the more representative long-context check,
+but the 64K repeated-text row is retained as a known limit.
 
 The 9B shape is **not** default. On the same frozen 32K prompt its prefill
 argmax matches and all 16 teacher-forced tokens match, but free-running greedy

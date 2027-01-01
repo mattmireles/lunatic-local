@@ -746,7 +746,8 @@ pub fn attn_pipe_pos(
     gpu.new_pipe(ATTN_SPV, &[a, b, k, v, out, scores, pos_buf], std::mem::size_of::<AttnPush>() as u32, 256, &[])
 }
 
-/// M5+ NAX causal GQA prefill probe (macOS). Same bindings and push layout as `attn_pipe_pos`.
+/// M5+ NAX causal GQA prefill (macOS): 32 query rows per threadgroup, K/V read
+/// as strided device tensors. Same bindings and push layout as `attn_pipe_pos`.
 pub fn attn_nax_pipe(
     gpu: &Gpu,
     a: &Buf,
@@ -759,6 +760,7 @@ pub fn attn_nax_pipe(
 ) -> Result<Pipe> {
     gpu.new_pipe(ATTN_NAX_SPV, &[a, b, k, v, out, scores, pos_buf], std::mem::size_of::<AttnPush>() as u32, 256, &[])
 }
+
 
 /// Split-KV decode partials for the fused Qwen3.5 Q8 attention tail (macOS).
 #[allow(clippy::too_many_arguments)]
