@@ -140,6 +140,12 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
   at Q=1. An earlier 32K-state call that did not finish in 5.5 minutes ran while another
   process held the GPU and is not a result.
 
+### Pull request state
+
+- PR 424 (`perf/m6-mini-upstream`, the M6 memory and GDN prefill work) is approved by the plan
+  lane's audit and out of draft at `fdb39f31`, with CI green on Linux and macOS.
+- PR 437 (Nemotron chat rendering) is merged upstream (`09d1a5ec`).
+
 ### Fleet pull requests measured on M6
 
 | Change | 4B Q4_K_M | 9B Q4_K_M | Verdict for M6 |
