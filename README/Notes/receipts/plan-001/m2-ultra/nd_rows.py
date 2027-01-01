@@ -11,7 +11,9 @@ import json, os, subprocess, sys, time, urllib.request, urllib.error
 model, out = sys.argv[1], sys.argv[2]
 ctxs = [int(x) for x in (sys.argv[3] if len(sys.argv) > 3 else "8192,32768,65536,100000").split(",")]
 targets = [int(x) for x in (sys.argv[4] if len(sys.argv) > 4 else "7000,30000,60000,95000").split(",")]
-BIN = os.environ["LUNATIC_BIN"]
+BIN = os.environ.get("LUNATIC_BIN") or os.path.expanduser("~/.borg/worktrees.noindex/lunatic-local/m2-ultra-herbs/target/release/lunatic-local")
+import hashlib
+BIN_SHA = hashlib.sha256(open(BIN, "rb").read()).hexdigest()[:16]  # recorded with every row: proves which build ran
 PORT = 18610
 
 CITIES = ["Tallinn", "Porto", "Kyoto", "Lima", "Oslo", "Pune", "Lyon", "Tbilisi"]
@@ -110,7 +112,7 @@ for ctx, tokens in zip(ctxs, targets):
         log = open(f"{os.path.dirname(out)}/nd-{ctx}-{layout}.log", "w")
         t0 = time.time()
         p = subprocess.Popen([BIN, "serve", model, "--ctx", str(ctx), "--host", "127.0.0.1", "--port", str(PORT)], env=env, stdout=log, stderr=subprocess.STDOUT)
-        row = {"ctx": ctx, "layout": layout}
+        row = {"ctx": ctx, "layout": layout, "bin_sha": BIN_SHA, "bin": BIN}
         try:
             while True:
                 try:

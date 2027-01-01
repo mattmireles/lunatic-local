@@ -36,6 +36,8 @@ The dense Qwen3.5 rows are `lm-qwen35-4b-256k.json` and `lm-qwen35-9b-256k.json`
 
 `pplx-flash-rows.json`: `nd_rows.py` rows for `pplx-decider-flash-v1.3` from its directory (`ND_LAYOUTS=default`; the binary is read from `LUNATIC_BIN`).
 
+`nd_rows.py` and `lm_rows.py` are the row scripts (they read the binary from `LUNATIC_BIN` and record its SHA-256 as `bin_sha` in every row); `lm464b.sh` is the corrected PR 464 server pair and `lm-464-*.json` its rows; `ablate.sh` times one pass of the dense prefill attention in the engine through a scratch hook in `crates/vk/src/metal.rs` (`LUNATIC_PF_ABLATE=dup:2` runs every dispatch whose push constant is 32 bytes and starts with the attention code twice, `drop:2` leaves it out).
+
 `nd_attn_probe.rs` (scratch binary of the `cli` crate) times the decision model's bidirectional attention kernel drained for one layer at one state length.
 
 Set `LUNATIC_BIN` to the `lunatic-local` binary and replace `<models dir>` and `<scratch dir>` with local paths; the decision rows need the lock held for the whole run, since one 65,790-token request takes 9.5 minutes.

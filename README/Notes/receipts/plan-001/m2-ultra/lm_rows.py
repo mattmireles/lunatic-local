@@ -12,7 +12,9 @@ import json, os, subprocess, sys, time, urllib.request
 model, out, ctx = sys.argv[1], sys.argv[2], sys.argv[3]
 targets = [int(x) for x in (sys.argv[4] if len(sys.argv) > 4 else "4096,32768,65536").split(",")]
 extra = sys.argv[5:]
-BIN = os.environ["LUNATIC_BIN"]
+BIN = os.environ.get("LUNATIC_BIN") or os.path.expanduser("~/.borg/worktrees.noindex/lunatic-local/m2-ultra-herbs/target/release/lunatic-local")
+import hashlib
+BIN_SHA = hashlib.sha256(open(BIN, "rb").read()).hexdigest()[:16]  # recorded with every row: proves which build ran
 PORT = 18620
 FILLER = ("Operations note {n}: the on-call engineer reviewed overnight alerts for service {s}, confirmed that the "
           "retry policy absorbed the transient failures on node {d}, and closed the incident review. Capacity headroom "
@@ -81,7 +83,7 @@ def chat(body, timeout=7200):
 log = open(f"{os.path.dirname(out)}/lm-{ctx}.log", "w")
 t0 = time.time()
 p = subprocess.Popen([BIN, "serve", model, "--ctx", ctx, "--host", "127.0.0.1", "--port", str(PORT)] + extra, stdout=log, stderr=subprocess.STDOUT)
-rows = {"model": os.path.basename(model), "ctx": int(ctx), "cells": []}
+rows = {"bin_sha": BIN_SHA, "bin": BIN, "model": os.path.basename(model), "ctx": int(ctx), "cells": []}
 try:
     while True:
         try:
