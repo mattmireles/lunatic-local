@@ -2148,6 +2148,43 @@ All `pplx_decider`,
 are not publicly redistributable — synthetic tests only; the 27B pplx checkpoint was not downloaded on
 this 97 %-full disk).
 
+### Pure decision models on AMD Strix Point (`pplx-decider-v4` & `Nemotron-3.5-Decision-8B`)
+
+[Perplexity Decider v1.3 / Flash v1.3 and Nemotron-3.5-Decision-8B on AMD Strix Point](../recipes/pplx-decider/pplx-decider-rdna35.md),
+verified 2026-12-31 on AMD Ryzen AI 9 HX 370 / Radeon 890M (RADV STRIX1, Mesa 26.3.1, Vulkan 1.4.363,
+60.43 GiB UMA, 36.29 GiB GPU heap, `--features vulkan`). Both engines use `qwen4_mm` `SWAP_GRID` for
+their F16 fallbacks (`LUNATIC_DECIDER_SWAP=0` opts out) and int8 cooperative-matrix dense GEMMs with
+per-32-block Q8 activations (`LUNATIC_DECIDER_INT8=0` opts out): Intel Xe `gemm_kq_xmx` and AMD RDNA
+3/3.5 `gemm_kq_wmma` (row-major — its non-swap path keeps the GRP=2 L2 swizzle). On RDNA the engines
+also repack all int8-canonical dense weights at load into tile-packed per-128-block int8 codes + f32
+scales for `gemm_decider_i8_128.comp` (64×128 tile, `BK=64`, 256 threads, single-buffered 21 KB LDS
+with register prefetch → 2 WGs/CU and ~14.5 TF/s out of the 20.8 TF/s pure-WMMA roof; coalesced
+`ND_OP_QUANT_Q8_128` activations; automatic when heap headroom >= 1 GiB, `LUNATIC_DECIDER_B256=0`
+opts out; adds ~0.8–2.6 s load). Both engines also split their per-request dispatch list into token-scaled
+`record_chain` submissions (`batch = clamp(32*1024/n_tok, 16, 128)`) so an AMD Strix forward no longer
+exceeds amdgpu's 2 s compute ring timeout — before this, >256 tokens per request returned a stale/zero
+answer and wedged the next request with `ring comp_1.0.1 timeout` (Intel's 5 s job timeout had hidden
+it). `pplx_decider`/`pipe_nd_op`/`pipe_nd_attn` also use RDNA's native Wave64 subgroup instead of
+forcing Wave32 (the kernels' 32-lane `warp_sum` stays valid). `pplx-decider-flash-v1.3` (public GGUF
+conversions): Q8_0 3-question warm **250 ms** (`342 ms` with `LUNATIC_DECIDER_B256=0`, `431 ms` with
+`LUNATIC_DECIDER_INT8=0`), 1,151-token state **904 ms** (`1,273 ms` / `1,578 ms`), 3,307-token state
+**2,909 ms** (was `4,304 ms` at 3,013 tok), 1.59 MP vision `1.68 s` warm / `3.22 s` cold, `isolated` `221 ms`;
+IQ4_XS 3-question **248 ms** (`366 ms` / `385 ms`; pre-`SWAP_GRID` baseline `716 ms`), 1,151-token state
+**913 ms** (`1,309 ms` / `1,517 ms`). `Nemotron-3.5-Decision-8B` Q4_K_M (`b256` on all dense layers):
+4-question 587-token request **787 ms** (`1,163 ms` with `B256=0`, `1,981 ms` with
+`INT8=0`; Intel Xe non-int8 `877 ms`), 1,231-token **2,104 ms** (`5,139 ms` for 1,146 tok with `INT8=0`),
+2,896-token `10.9 s` (pre-packed-64×128); HF NVFP4 directory (`--quant native`,
+imports once to `.lunatic-nemotron-decision-v1-native.{gguf,qsc}`) 599-token 4-question `1,889 ms`.
+Real 8B GPU-vs-CPU parity `cos 0.999980 mad 0.095572` with `b256` (`cos 1.000000 mad 0.029489` with
+`LUNATIC_DECIDER_INT8=0`), same argmax; probabilities track the Intel non-int8 reference within ~1
+point (`duplicate 0.998804`, `outage 0.999115`, `owner billing 0.998641`, `urgency high ~0.973`),
+Q=1 vs Q=3 exact invariance kept. Kernel A/B (`decider_dense_gemm_bench`): F16 `qwen4_mm` swap vs
+int8 `gemm_kq_wmma`, n=288/700: pplx `q 8192×2560` `2.12 → 1.58 ms` (1.34×), `qkv_gate` `3.12 → 2.37 ms`
+(1.32×), `ff_gate/up` `2.37 → 1.85 ms` (1.28×), `ff_down` `2.79 → 2.87 ms`, Nemotron `q 4096×4096`
+`1.94 → 1.74 ms` (1.11×), `ff_gate/up` 14336×4096 `5.57 → 4.28 ms` (1.30×), `ff_down` 4096×14336
+`7.77 → 4.61 ms` (1.69×) / n=700 `17.75 → 9.69 ms` (1.83×); F16 `qwen4_mm` row-major is 2–4× slower
+than `SWAP_GRID` on RDNA.
+
 ### Nemotron on Arc B390
 
 [Nano and Decision protocol, checkpoints and raw measurements](../recipes/nemotron-3.5/nemotron-3.5-arc-b390.md). At 32K capacity, Nemotron-3-Nano-4B Q4_K_M Responses decode improved from 32.80 to 35.36 tok/s for sampled coding and 31.53 to 34.81 for sampled prose. Each short case matched text, token counts and prefix reuse across four processes. The greedy control was noisy; no greedy or long-context speed claim. Decision-8B Q4_K_M used the unchanged bidirectional scoring path: warm `/v1/decisions` averaged 444 ms for one question and 1,543 ms for four. All per-question probabilities matched after reversal.
