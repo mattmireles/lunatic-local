@@ -111,6 +111,7 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | Qwen3.5-4B Q4_K_M | 30,000 tokens | 32,048 | 55.5 s (about 540 tok/s) | 3,403 MB | 3,956 MB |
 | Qwen3.5-4B Q4_K_M | 60,000 tokens | 62,048 | 191.6 s | 5,527 MB | 4,986 MB |
 | Qwen4-35B-A3B UD-IQ4_XS | 30,000 tokens | 32,048 | 10.9 s (about 2,750 tok/s) | 22,680 MB | 16,829 MB |
+| Qwen3.5-4B Q4_K_M | 100,000 tokens | 104,448 | 497.6 s | 8,977 MB | 6,395 MB |
 | Nemotron-3.5-Decision-8B Q4_K_M, chunked workspace (`perf/decision-chunked-fit` `83a3d493`), Q=1 | 8,035 tokens | 32,768 | 16.03 s | 605 MB | 5,722 MB |
 | Nemotron-3.5-Decision-8B Q4_K_M, chunked workspace, Q=1 | 16,035 tokens | 32,768 | 47.59 s | 894 MB | 5,824 MB |
 | Qwen4-35B-A3B UD-IQ4_XS | 60,000+ tokens | 62,048+ | not attempted: 30K already holds 22.7 GB of 32 GB | — | — |
@@ -152,11 +153,15 @@ post-scaling added to `qwen4_mm`. Inkling prefill spends 58% in the grouped expe
 
 ### Next step
 
-- Decision model long-context rows (8K / 16K / 32K state, Q=1 and Q=8, both layouts) once this
-  Mac is quiet, then Qwen3.5-9B and Qwen3.6-35B-A3B at 32K / 64K.
-- Measure active bytes per token for the MoE models (Qwen3.6-35B-A3B, Inkling-2-Mini, Flint,
-  Neutrino-2) so their floors are real numbers rather than whole-file bounds.
-- Measure the NAX attention kernel on M6; profile the 16-row verify kernels.
+- Coding tier: Qwen4-35B-A3B beyond 30K does not fit this Mac; Qwen3.5-9B and 27B long-context
+  rows are not yet measured.
+- Decision tier: eight-question rows above an 8K state need a quieter 32 GB machine than this one
+  was during these runs; the chunked workspace removes 1.7 GB at 8K and 3.3 GB at 16K but still
+  holds about 9 GB wired.
+- The 16-row verify kernels: tile-shape changes move the 35 ms verify step by at most 5 percent and
+  the per-thread dequantisation is the remaining cost, so a real gain needs a new small-M kernel,
+  not a parameter change.
+- Inkling's dense Q8 path needs a post-scaling variant of `qwen4_mm` before it can be exact.
 
 ### Related Guides
 
