@@ -171,6 +171,8 @@ def report_reuse(warm, restored):
 def run_external(a):
     turns = run_turns(a, a.port)
     if turns is None or not a.switch_model:
+        if turns is None:
+            print("note: replay-only external turn2 (no reuse verdict computed)")
         return 0
     turn2, warm = turns
     before = model_status(a.port, a.model)

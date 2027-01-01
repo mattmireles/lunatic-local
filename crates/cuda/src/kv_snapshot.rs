@@ -120,22 +120,7 @@ impl Header {
 }
 
 /// `(model file-name hash, size, mtime secs)`: rejects a snapshot written for a different model file.
-pub fn ident(model_path: &Path) -> [u64; 3] {
-    let md = std::fs::metadata(model_path).ok();
-    let name = model_path
-        .file_name()
-        .map_or(&b""[..], |n| n.as_encoded_bytes());
-    let mtime = md
-        .as_ref()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs());
-    [
-        prefix_cache::fnv1a64(name),
-        md.as_ref().map_or(0, |m| m.len()),
-        mtime,
-    ]
-}
+pub use prefix_cache::kv_snapshot_ident as ident;
 
 /// The configured snapshot path for `model_path`, or `None` when disabled.
 pub fn env_path(model_path: &Path) -> Option<(PathBuf, [u64; 3])> {
@@ -246,6 +231,18 @@ impl Writer {
         let mut out = self.header.encode().to_vec();
         out.extend_from_slice(&self.body);
         out
+    }
+
+    /// Stream header and body straight into the atomic snapshot file without a second full-file copy.
+    pub fn write_to(self, path: &Path) -> Result<u64> {
+        let header = self.header.encode();
+        let (_, written) = model::write_file_atomic_streaming(path, |out| {
+            out.write_all(&header)?;
+            out.write_all(&self.body)?;
+            Ok(())
+        })
+        .with_context(|| format!("publish {}", path.display()))?;
+        Ok(written)
     }
 }
 

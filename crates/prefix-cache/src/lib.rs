@@ -25,6 +25,24 @@ pub fn kv_snapshot_env_path() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(raw.trim()))
 }
 
+/// `(model file-name hash, size, mtime secs)`: rejects a snapshot written for a different model file.
+pub fn kv_snapshot_ident(model_path: &std::path::Path) -> [u64; 3] {
+    let md = std::fs::metadata(model_path).ok();
+    let name = model_path
+        .file_name()
+        .map_or(&b""[..], |n| n.as_encoded_bytes());
+    let mtime = md
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    [
+        fnv1a64(name),
+        md.as_ref().map_or(0, |m| m.len()),
+        mtime,
+    ]
+}
+
 /// Derive a snapshot filename while distinguishing IDs that sanitize to the same string.
 pub fn kv_snapshot_file(dir: &std::path::Path, model_id: &str) -> std::path::PathBuf {
     let safe: String = model_id

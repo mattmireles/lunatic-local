@@ -111,9 +111,9 @@ def main():
     targets = [int(x) for x in (sys.argv[4] if len(sys.argv) > 4 else "4096,32768,65536").split(",")]
     extra = sys.argv[5:]
     nd_rows.validate_extra_serve_args(extra)
-    bin_path = os.environ.get("LUNATIC_BIN") or os.path.expanduser(
-        "~/.borg/worktrees.noindex/lunatic-local/m2-ultra-herbs/target/release/lunatic-local"
-    )
+    bin_path = os.environ.get("LUNATIC_BIN")
+    if not bin_path:
+        raise SystemExit("set LUNATIC_BIN to the lunatic-local binary to benchmark")
     bin_sha = hashlib.sha256(Path(bin_path).read_bytes()).hexdigest()[:16]
     rows = {"bin_sha": bin_sha, "bin": bin_path, "model": os.path.basename(model), "ctx": int(ctx), "cells": []}
     env = {**os.environ, "LUNATIC_PROXY_CHILD": "1"}

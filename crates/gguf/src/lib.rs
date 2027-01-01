@@ -635,6 +635,21 @@ mod tests {
             }
             bytes[index] = original;
         }
+        // Exercise Gguf::open_header_only, Gguf::open, and tensor_bytes on mutated copies too.
+        let (mut_dir, _) = fixture()?;
+        let mut_path = mut_dir.0.join("mutated.gguf");
+        for index in [0, 4, 8, 16, header_end.saturating_sub(1)] {
+            let original = bytes[index];
+            bytes[index] = original ^ 0xff;
+            std::fs::write(&mut_path, &bytes)?;
+            let _ = Gguf::open_header_only(&mut_path);
+            if let Ok(g) = Gguf::open(&mut_path) {
+                for t in &g.tensors {
+                    let _ = g.tensor_bytes(&t.name);
+                }
+            }
+            bytes[index] = original;
+        }
         Ok(())
     }
 

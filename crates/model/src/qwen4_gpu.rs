@@ -102,16 +102,7 @@ const KV_SNAPSHOT_MAX_ANCHORS: usize = 3;
 const QWEN4_PLE_CACHE_MIB: usize = 64;
 
 /// `(model file name hash, size, mtime)`: rejects a snapshot written for a different model file.
-fn kv_snapshot_ident(path: &Path) -> [u64; 3] {
-    let md = std::fs::metadata(path).ok();
-    let name = path.file_name().map_or(&b""[..], |n| n.as_encoded_bytes());
-    let mtime = md
-        .as_ref()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs());
-    [prefix_cache::fnv1a64(name), md.as_ref().map_or(0, |m| m.len()), mtime]
-}
+use prefix_cache::kv_snapshot_ident;
 
 fn put_u64(w: &mut Vec<u8>, v: u64) {
     w.extend_from_slice(&v.to_le_bytes());
