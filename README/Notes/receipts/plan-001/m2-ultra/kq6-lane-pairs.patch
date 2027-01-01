@@ -1,0 +1,75 @@
+diff --git a/crates/vk/metal_shaders/gemv_kq.metal b/crates/vk/metal_shaders/gemv_kq.metal
+index ef87f10b..50eb234b 100644
+--- a/crates/vk/metal_shaders/gemv_kq.metal
++++ b/crates/vk/metal_shaders/gemv_kq.metal
+@@ -93,6 +93,25 @@ inline void kq4_dot(uint2 qw, threadgroup const half2* sh_af, uint sb_t, uint sb
+ }
+ #endif
+ 
++#if SPEC_0 == 7u
++// Q6_K: one float4 of a lane's weights from two 16-bit lane pairs (bytes 0 and 2, then 1 and 3),
++// each converted once. `q` holds four low-or-high nibbles masked 0x0F0F0F0F at bits 0..3 of each
++// byte and `h` their two high bits masked 0x03030303 at bits 0..1; a lane's byte is the weight times
++// four (nibble shifted two, highs shifted six), and the 16-bit lane holds the signed-char value of the
++// byte path (that byte exclusive-or 128) sign-extended.
++inline float4 kq6_quad(uint q, uint h) {
++    uint qa = q & 0x000F000Fu, qb = (q >> 8) & 0x000F000Fu;
++    uint ha = h & 0x00030003u, hb = (h >> 8) & 0x00030003u;
++    uint va = ((qa << 2) | (ha << 6)) ^ 0x00800080u;
++    uint vb = ((qb << 2) | (hb << 6)) ^ 0x00800080u;
++    uint ea = ((va & 0x00800080u) >> 7) * 0xFF00u;
++    uint eb = ((vb & 0x00800080u) >> 7) * 0xFF00u;
++    float2 A = float2(as_type<short2>((va & 0x00FF00FFu) | ea));
++    float2 B = float2(as_type<short2>((vb & 0x00FF00FFu) | eb));
++    return float4(A.x, B.x, A.y, B.y);
++}
++#endif
++
+ kernel void main0(
+     device const uint*  codes  [[buffer(0)]],
+     device const uint*  params [[buffer(1)]],
+@@ -263,10 +282,10 @@ kernel void main0(
+                     uint ql0 = codes[c_u32 + half128 * 16u + l8];
+                     uint ql1 = codes[c_u32 + half128 * 16u + 8u + l8];
+                     uint qhw = codes[c_u32 + 32u + half128 * 8u + l8];
+-                    float4 w0 = float4(as_type<char4>((((ql0 & 0x0F0F0F0Fu) << 2u) | ((qhw & 0x03030303u) << 6u)) ^ 0x80808080u));
+-                    float4 w1 = float4(as_type<char4>((((ql1 & 0x0F0F0F0Fu) << 2u) | (((qhw >> 2u) & 0x03030303u) << 6u)) ^ 0x80808080u));
+-                    float4 w2 = float4(as_type<char4>((((ql0 >> 2u) & 0x3C3C3C3Cu) | (((qhw >> 4u) & 0x03030303u) << 6u)) ^ 0x80808080u));
+-                    float4 w3 = float4(as_type<char4>((((ql1 >> 2u) & 0x3C3C3C3Cu) | (((qhw >> 6u) & 0x03030303u) << 6u)) ^ 0x80808080u));
++                    float4 w0 = kq6_quad(ql0 & 0x0F0F0F0Fu, qhw);
++                    float4 w1 = kq6_quad(ql1 & 0x0F0F0F0Fu, qhw >> 2u);
++                    float4 w2 = kq6_quad((ql0 >> 4u) & 0x0F0F0F0Fu, qhw >> 4u);
++                    float4 w3 = kq6_quad((ql1 >> 4u) & 0x0F0F0F0Fu, qhw >> 6u);
+                     uint sb_base = half128 * 4u;
+                     #pragma unroll
+                     for (uint m2 = 0u; m2 < M; ++m2) {
+@@ -471,10 +490,10 @@ kernel void main0(
+                     uint ql0 = codes[c_u32 + half128 * 16u + l8];
+                     uint ql1 = codes[c_u32 + half128 * 16u + 8u + l8];
+                     uint qhw = codes[c_u32 + 32u + half128 * 8u + l8];
+-                    float4 w0 = float4(as_type<char4>((((ql0 & 0x0F0F0F0Fu) << 2u) | ((qhw & 0x03030303u) << 6u)) ^ 0x80808080u));
+-                    float4 w1 = float4(as_type<char4>((((ql1 & 0x0F0F0F0Fu) << 2u) | (((qhw >> 2u) & 0x03030303u) << 6u)) ^ 0x80808080u));
+-                    float4 w2 = float4(as_type<char4>((((ql0 >> 2u) & 0x3C3C3C3Cu) | (((qhw >> 4u) & 0x03030303u) << 6u)) ^ 0x80808080u));
+-                    float4 w3 = float4(as_type<char4>((((ql1 >> 2u) & 0x3C3C3C3Cu) | (((qhw >> 6u) & 0x03030303u) << 6u)) ^ 0x80808080u));
++                    float4 w0 = kq6_quad(ql0 & 0x0F0F0F0Fu, qhw);
++                    float4 w1 = kq6_quad(ql1 & 0x0F0F0F0Fu, qhw >> 2u);
++                    float4 w2 = kq6_quad((ql0 >> 4u) & 0x0F0F0F0Fu, qhw >> 4u);
++                    float4 w3 = kq6_quad((ql1 >> 4u) & 0x0F0F0F0Fu, qhw >> 6u);
+                     uint sb_base = half128 * 4u;
+                     #if KQ_TWO != 0u
+                     float ds1_0 = 0.0f, ds1_1 = 0.0f, ds1_2 = 0.0f, ds1_3 = 0.0f;
+@@ -491,10 +510,10 @@ kernel void main0(
+                         uint ql10 = codes[c1_u32 + half128 * 16u + l8];
+                         uint ql11 = codes[c1_u32 + half128 * 16u + 8u + l8];
+                         uint qhw1 = codes[c1_u32 + 32u + half128 * 8u + l8];
+-                        w10 = float4(as_type<char4>((((ql10 & 0x0F0F0F0Fu) << 2u) | ((qhw1 & 0x03030303u) << 6u)) ^ 0x80808080u));
+-                        w11 = float4(as_type<char4>((((ql11 & 0x0F0F0F0Fu) << 2u) | (((qhw1 >> 2u) & 0x03030303u) << 6u)) ^ 0x80808080u));
+-                        w12 = float4(as_type<char4>((((ql10 >> 2u) & 0x3C3C3C3Cu) | (((qhw1 >> 4u) & 0x03030303u) << 6u)) ^ 0x80808080u));
+-                        w13 = float4(as_type<char4>((((ql11 >> 2u) & 0x3C3C3C3Cu) | (((qhw1 >> 6u) & 0x03030303u) << 6u)) ^ 0x80808080u));
++                        w10 = kq6_quad(ql10 & 0x0F0F0F0Fu, qhw1);
++                        w11 = kq6_quad(ql11 & 0x0F0F0F0Fu, qhw1 >> 2u);
++                        w12 = kq6_quad((ql10 >> 4u) & 0x0F0F0F0Fu, qhw1 >> 4u);
++                        w13 = kq6_quad((ql11 >> 4u) & 0x0F0F0F0Fu, qhw1 >> 6u);
+                     }
+                     #endif
+                     #pragma unroll

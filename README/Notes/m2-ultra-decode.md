@@ -235,3 +235,20 @@ Both on PR 462's staged loop for the fused gated decode attention (op 3), measur
 - **Reading:** the dispatch overhead is structural to this graph on this chip (1,066 dependent dispatches at 4.8 µs); the exact fusion work available is a few percent, in two or three kernel projects on the state recurrence and the indexer. Reported to the plan lead before any kernel was built; the plan lead ruled that the fusion is not built now and the lane stays on queue checks (Borg room, 2027-01-01 05:03).
 - **Not built:** the measuring hook only (`qwen4-breakdown-hook.patch`), pending the plan lead's release of a scratch build.
 
+## The PR 443 pattern on the Q6_K matvec: exact and slower (scratch, rejected)
+
+**First spotted:** 2027-01-01
+**Status:** Measured once in the engine on both Qwen3.5 models; reverted.
+
+PR 443 converts two Q4_K weights per conversion from 16-bit lanes and tables the block scales for the two-row tile. A Q6_K weight is signed: the kernel keeps it as a signed byte holding four times the weight (the packed bits exclusive-or 128), so a 16-bit lane form has to sign-extend every lane after the exclusive-or, which is about three times the integer work of the byte unpacking it replaces.
+
+| Model | Stock | Two weights per 16-bit conversion | Pairs faster | Greedy text |
+| --- | ---: | ---: | ---: | --- |
+| Qwen3.5-9B Q4_K_M | 14.92 ms a token | 15.72 ms (+5.4%) | 1 of 8 | identical |
+| Qwen3.5-4B Q4_K_M | 9.15 ms a token | 9.52 ms (+4.0%) | 1 of 8 | identical |
+
+- **Exact and slower:** the form gives the same text and costs more; the sign extension is the whole difference from the Q4_K case.
+- **The scale table does not transfer:** in the Q6_K block the eight lanes of a half read different sub-block scales; the one value they share is the block's own scale, one half load and one multiply a lane.
+- **The multi-row verify block is a separate item:** speculative decoding alone runs it, the standalone bench measures single-row shapes, and an engine gate needs a drafter.
+- Receipts: `kq6-lane-pairs.patch` (the shader change that was measured).
+
