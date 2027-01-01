@@ -255,6 +255,22 @@ fn cfg(temp: f32) -> cuda::runner::CudaSampleCfg {
     presence_penalty: 0.0, }
 }
 
+fn check_sampled_or_greedy(bi: usize, got: u32, sample_want: Option<u32>, greedy_want: u32, greedy_margin: f32) {
+    if let Some(want) = sample_want {
+        // Seeded sampling must match the host seeded sampler on the batched logits verbatim,
+        // with zero margin excuse (the serial greedy top-two margin never excuses a sample mismatch).
+        assert_eq!(got, want, "row {bi}: seeded sample mismatch");
+    } else if got != greedy_want {
+        assert!(greedy_margin < 1e-2, "row {bi}: batched {got} != single {greedy_want} (margin {greedy_margin})");
+    }
+}
+
+#[test]
+#[should_panic(expected = "seeded sample mismatch")]
+fn sampled_row_mismatch_fails_even_with_tiny_greedy_margin() {
+    check_sampled_or_greedy(1, 42, Some(7), 42, 0.0001);
+}
+
 #[test]
 fn batched_mixed_greedy_sampled_rows_match_single_slot() -> Result<()> {
     if !has_cuda_gpu() {
@@ -286,13 +302,15 @@ fn batched_mixed_greedy_sampled_rows_match_single_slot() -> Result<()> {
             // Batched logits use the `M = B` head projection; they match single-slot logits closely ...
             let d = max_abs_diff(&lg[bi], &wl);
             assert!(d < 1e-2, "row {bi}: max |logit diff| {d}");
-            // ... and the sampled row is the per-row seeded sampler applied to those logits (greedy rows: argmax).
-            if let Some((c, seed)) = samples[bi] {
-                let want = oracles[bi].0.sample_rows_f32_doc_hidden(&lg[bi], &c, seed)?;
-                assert_eq!(got[bi], want, "row {bi}: seeded sample mismatch");
-            } else if got[bi] != wt {
-                assert!(wm < 1e-2, "row {bi}: batched {} != single {wt} (margin {wm})", got[bi]);
-            }
+            // Logit parity against the single-slot oracle `wl` is enforced above (`max_abs_diff < 1e-2`).
+            // Because `M = B` vs `M = 1` head projections differ by up to `1e-2`, the sampled row check
+            // verifies the GPU per-row seeded sampler reproduces the host seeded sampler on `lg[bi]`
+            // verbatim — with no serial greedy-margin excuse. Greedy rows compare against `wt`.
+            let sample_want = match samples[bi] {
+                Some((c, seed)) => Some(oracles[bi].0.sample_rows_f32_doc_hidden(&lg[bi], &c, seed)?),
+                None => None,
+            };
+            check_sampled_or_greedy(bi, got[bi], sample_want, wt, wm);
         }
         toks = got;
         for p in poss.iter_mut() {
@@ -388,6 +406,7 @@ fn qwen4_tp1_engine_exposes_slots() -> Result<()> {
 
 #[test]
 fn qwen4_tp2_batched_slots_parity() -> Result<()> {
+    // If `has_cuda_gpu()` returns false, respect LUNATIC_FORCE_NO_GPU / LUNATIC_REQUIRE_GPU=1 first.
     if !has_cuda_gpu() || cuda::runtime::Device::count().unwrap_or(0) < 2 {
         eprintln!("skipping qwen4 TP=2 slots test: fewer than 2 CUDA GPUs");
         return Ok(());

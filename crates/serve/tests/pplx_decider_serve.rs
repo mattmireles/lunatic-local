@@ -223,8 +223,18 @@ fn build_synthetic_hf_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "vulkan")]
+#[path = "common/vk_gpu.rs"]
+mod vk_gpu;
+
 fn has_hardware_gpu() -> bool {
-    vk::Gpu::new().ok().is_some_and(|g| g.subgroup.2 >= 32)
+    let require_gpu = std::env::var("LUNATIC_REQUIRE_GPU").ok().as_deref() == Some("1");
+    let Some(g) = vk_gpu::try_vk_gpu() else {
+        return false;
+    };
+    let ok = g.subgroup.2 >= 32;
+    assert!(!require_gpu || ok, "LUNATIC_REQUIRE_GPU=1 but Vulkan/Metal subgroup size < 32");
+    ok
 }
 
 #[test]

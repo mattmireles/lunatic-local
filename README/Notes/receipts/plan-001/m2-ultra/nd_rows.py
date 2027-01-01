@@ -73,10 +73,24 @@ def parse_question_counts(raw):
 
 def require_intervention(first, second):
     # Environment mappings compare by value and CLI flags compare in argument order.
-    if (first["bin_sha"], first["env"], tuple(first["flags"])) == (
-        second["bin_sha"], second["env"], tuple(second["flags"])
-    ):
+    # Exactly one axis (binary, env, or flags) may vary; the other two must stay controlled.
+    axes = (
+        ("bin_sha", first["bin_sha"], second["bin_sha"]),
+        ("env", first["env"], second["env"]),
+        ("flags", tuple(first["flags"]), tuple(second["flags"])),
+    )
+    changed = [name for name, a, b in axes if a != b]
+    if not changed:
         raise ValueError("benchmark arms have identical declared interventions")
+    if len(changed) > 1:
+        raise ValueError(f"benchmark arms change multiple axes ({', '.join(changed)}); hold controlled variables equal")
+
+
+def validate_extra_serve_args(args):
+    reserved = ("--port", "--host", "--ctx")
+    for arg in args:
+        if any(arg == flag or arg.startswith(f"{flag}=") for flag in reserved):
+            raise ValueError(f"conflicting serve flag {arg!r}; harness owns host, port, and ctx")
 
 
 def is_probability(value):

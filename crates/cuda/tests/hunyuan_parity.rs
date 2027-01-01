@@ -381,6 +381,9 @@ fn cpu_oracle(g: &gguf::Gguf, prompt: &[u32], tied: bool) -> Result<Vec<f32>> {
 }
 
 fn test_device_ord() -> Option<usize> {
+    if !cuda::runtime::has_cuda_gpu() {
+        return None;
+    }
     let req = std::env::var("LUNATIC_REQUIRE_GPU").ok().as_deref() == Some("1");
     let ord = std::env::var("LUNATIC_CUDA_DEVICE").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
     if let Err(e) = init() {

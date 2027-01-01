@@ -1722,13 +1722,17 @@ fn issue27_qwen4_anthropic_thinking_stray_close_and_sse_disconnect() {
 }
 
 #[cfg(feature = "vulkan")]
+#[path = "common/vk_gpu.rs"]
+mod vk_gpu;
+
+#[cfg(feature = "vulkan")]
 #[test]
 fn issue27_live_http_qwen4_messages_and_tcp_disconnect_cancels_generation() -> anyhow::Result<()> {
     use std::io::{Read, Write};
 
-    if vk::Gpu::new().is_err() {
+    let Some(_gpu) = vk_gpu::try_vk_gpu() else {
         return Ok(());
-    }
+    };
 
     // Build a tiny self-contained Qwen4 GGUF with byte+special vocabulary so `Engine::open` + `serve_with_opts`
     // run a real live HTTP server over TCP!
@@ -2489,9 +2493,9 @@ fn prepare_prompt_emits_structural_hints_and_session_keys() {
 fn live_http_prefix_cache_multi_turn_attribution_and_anthropic_usage() -> anyhow::Result<()> {
     use std::io::{Read, Write};
 
-    if vk::Gpu::new().is_err() {
+    let Some(_gpu) = vk_gpu::try_vk_gpu() else {
         return Ok(());
-    }
+    };
 
     // Build a minimal 1-layer Qwen4 GGUF with the same compact geometry as the issue27 test.
     let dir = tempfile::tempdir()?;

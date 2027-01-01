@@ -65,7 +65,7 @@ jobs:
           for f in "${files[@]}"; do
             # `case` patterns are not pathname globs: `*` also matches `/`, so these cover nested files.
             case "$f" in
-              scripts/*.py|README/Notes/receipts/*.py|.github/workflows/ci.yml) run_python=true ;;
+              scripts/*|README/Notes/receipts/*.py|.github/workflows/ci.yml) run_python=true ;;
             esac
             case "$f" in
               *.md|docs/*|recipes/*|tools/*|scripts/*.py|.gitignore)

@@ -66,6 +66,9 @@ const STEP_REL: f32 = 2e-2;
 const EXACT_TOL: f32 = 1e-6;
 
 fn test_device_ord() -> Option<usize> {
+    if !cuda::runtime::has_cuda_gpu() {
+        return None;
+    }
     let req = std::env::var("LUNATIC_REQUIRE_GPU").ok().as_deref() == Some("1");
     let ord = std::env::var("LUNATIC_CUDA_DEVICE").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
     if let Err(e) = init() {

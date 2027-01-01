@@ -1552,13 +1552,25 @@ pub fn cubin_kernel_names(image: &[u8]) -> Result<Vec<String>> {
 }
 
 pub fn has_cuda_gpu() -> bool {
+    has_cuda_devices(1)
+}
+
+pub fn has_cuda_devices(min_devices: usize) -> bool {
     let force_no_gpu = std::env::var_os("LUNATIC_FORCE_NO_GPU").is_some();
     let require_gpu = std::env::var("LUNATIC_REQUIRE_GPU").ok().as_deref() == Some("1");
     if skip_cuda_probe(force_no_gpu, require_gpu) {
         return false;
     }
-    let ok = Device::get(0).is_ok();
-    assert!(!require_gpu || ok, "LUNATIC_REQUIRE_GPU=1 but no CUDA device is available");
+    let count = if init().is_ok() {
+        Device::count().unwrap_or(0)
+    } else {
+        0
+    };
+    let ok = count >= min_devices && Device::get(0).is_ok();
+    assert!(
+        !require_gpu || ok,
+        "LUNATIC_REQUIRE_GPU=1 but fewer than {min_devices} CUDA device(s) available (found {count})"
+    );
     ok
 }
 

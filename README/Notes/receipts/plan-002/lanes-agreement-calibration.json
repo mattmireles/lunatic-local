@@ -2,7 +2,7 @@
   "what": "Lanes reply-agreement calibration for crates/serve/src/lanes_tests.rs (Plan 002 Phase 1)",
   "host": "m5-ultra (Apple M5 Ultra, Metal 4, NAX)",
   "command": "LUNATIC_REQUIRE_GPU=1 cargo test --release --locked --features metal -p serve --lib lanes::tests:: -- --test-threads=1 (temporary CALIB eprintln in assert_agreement)",
-  "base_revision": "edd1e9c5 + uncommitted Phase 1 candidate",
+  "base_revision": "source of commit 599557e6 except crates/serve/src/lanes_tests.rs assert_agreement, whose bound checks were replaced by one eprintln of deficit, top-2 gap and top-minus-median per checked position",
   "checked_positions": 2550,
   "exact_agreement_share": 0.8039,
   "per_token_deficit": {
@@ -27,5 +27,8 @@
     "max_token_deficit": 2.5,
     "max_mean_deficit": 1.0,
     "min_exact_share": "1/3"
-  }
+  },
+  "base_flake_receipt": "base-flake-summary.json",
+  "hardware_results": "hw-verify-metal.txt (two consecutive 43/0 runs of the committed bounds)",
+  "hw_verify_metal_sha256": "251307a32750f825f1848f215626c6363d9ab502fa69e1b86986b6106fa4bcf6"
 }

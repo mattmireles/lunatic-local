@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
 """Run: python3 README/Notes/receipts/plan-001/m2-ultra/test_nd_rows.py"""
 
+import os
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lm_rows
+import nd_cache
 import nd_rows
 
 
@@ -56,9 +63,50 @@ class DecisionRowsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "identical declared interventions"):
             nd_rows.require_intervention(arm, {**arm, "flags": tuple(arm["flags"])})
 
-    def test_same_binary_env_toggle_is_a_valid_ablation(self):
+    def test_single_axis_ablations_accepted(self):
         arm = {"bin_sha": "661d3f00bd936423", "env": {"state_cache": "1"}, "flags": ["--ctx", "32768"]}
         nd_rows.require_intervention(arm, {**arm, "env": {"state_cache": "0"}})
+        nd_rows.require_intervention(arm, {**arm, "bin_sha": "deadbeefdeadbeef"})
+        nd_rows.require_intervention(arm, {**arm, "flags": ["--ctx", "65536"]})
+
+    def test_multi_axis_change_rejected(self):
+        arm = {"bin_sha": "661d3f00bd936423", "env": {"state_cache": "1"}, "flags": ["--ctx", "32768"]}
+        with self.assertRaisesRegex(ValueError, "multiple axes"):
+            nd_rows.require_intervention(arm, {**arm, "bin_sha": "deadbeefdeadbeef", "env": {"state_cache": "0"}})
+        with self.assertRaisesRegex(ValueError, "multiple axes"):
+            nd_rows.require_intervention(arm, {**arm, "env": {"state_cache": "0"}, "flags": ["--ctx", "65536"]})
+
+    def test_conflicting_serve_flags_rejected(self):
+        for flag in ("--port", "--port=9999", "--host", "--host=0.0.0.0", "--ctx", "--ctx=4096"):
+            with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, "conflicting serve flag"):
+                nd_rows.validate_extra_serve_args([flag])
+        nd_rows.validate_extra_serve_args(["--threads", "4"])
+
+    def test_owned_server_handoff_and_reap(self):
+        stub = (
+            "import http.server, os, signal, socket, sys\n"
+            "class H(http.server.BaseHTTPRequestHandler):\n"
+            "    def do_GET(self):\n"
+            "        self.send_response(200); self.end_headers(); self.wfile.write(b'{\"data\":[]}')\n"
+            "    def log_message(self, *a): pass\n"
+            "srv = http.server.HTTPServer(('127.0.0.1', 0), H)\n"
+            "port = srv.server_address[1]\n"
+            "os.write(0, port.to_bytes(2, 'big'))\n"
+            "def stop(*a): raise SystemExit(0)\n"
+            "signal.signal(signal.SIGTERM, stop)\n"
+            "srv.serve_forever()\n"
+        )
+        with tempfile.TemporaryFile("w+") as log:
+            with nd_rows.owned_server([sys.executable, "-c", stub], dict(os.environ), log) as (proc, port):
+                self.assertGreater(port, 0)
+                self.assertIsNone(proc.poll())
+            self.assertIsNotNone(proc.poll())
+
+    def test_sibling_scripts_reuse_owned_server(self):
+        self.assertIsNot(lm_rows.nd_rows.owned_server, None)
+        self.assertIsNot(nd_cache.nd_rows.owned_server, None)
+        self.assertFalse(hasattr(lm_rows, "PORT"))
+        self.assertFalse(hasattr(nd_cache, "PORT"))
 
     def test_even_median(self):
         self.assertEqual(nd_rows.median_seconds([4, 10, 1, 2]), 3)

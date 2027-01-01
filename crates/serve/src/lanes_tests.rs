@@ -17,8 +17,10 @@ const LONG_ALONE: (usize, usize) = (LONE_ROUNDS, LONE_LEFT);
 // README/Notes/receipts/plan-002/lanes-agreement-calibration.json). Rounding differs between paths, so near-ties
 // flip and later text drifts: 80% of tokens matched the target exactly, the per-token logit deficit reached
 // 2.10 (p99 0.95), the mean was 0.061 (worst 10-position window 0.55), and one client matched only 29 of 60
-// tokens. A wrong state reads like an arbitrary token: even the median vocabulary token trails the top logit
-// by at least 2.83, and a reply shifted by one token id matched none.
+// tokens. On untouched base 539eb6b4 (8 full runs, 430 checked client replies), the inherited 50% floor failed
+// 6 of 8 runs in memory_alone_does_not_freeze_while_other_lane_runs at 24/60 (0.4000), while 0 of 430 dipped
+// below 1/3 (base-flake-summary.json). A wrong state reads like an arbitrary token: even the median vocabulary
+// token trails the top logit by at least 2.83, and a reply shifted by one token id matched none.
 const MAX_TOKEN_DEFICIT: f32 = 2.5;
 const MAX_MEAN_DEFICIT: f32 = 1.0;
 
