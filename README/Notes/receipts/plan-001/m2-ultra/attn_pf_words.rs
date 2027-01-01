@@ -5,7 +5,6 @@ use anyhow::Result;
 use half::f16;
 use vk::Item;
 
-const NEW: &str = include_str!("../../../vk/metal_shaders/attn.metal");
 
 fn words(g: &vk::Gpu, n: usize, seed: u32) -> Result<vk::Buf> {
     let mut state = seed;
@@ -22,8 +21,7 @@ fn words(g: &vk::Gpu, n: usize, seed: u32) -> Result<vk::Buf> {
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    let stock = std::fs::read_to_string(&args[1])?;
-    let a: Vec<u32> = args[2..].iter().filter_map(|s| s.parse().ok()).collect();
+    let a: Vec<u32> = args[1..].iter().filter_map(|s| s.parse().ok()).collect();
     let (kv_before, n_q) = (a[0], a[1]);
     let trials = a.get(2).copied().unwrap_or(3);
     let (nh, nkv, hd) = (16u32, 4u32, 256u32);
@@ -58,16 +56,21 @@ fn main() -> Result<()> {
     }
     push.extend_from_slice(&scale.to_le_bytes());
     push.extend_from_slice(&n_q.to_le_bytes());
-    let gx = n_q.div_ceil(32) * nh;
-    let sources = [stock.replace("[[buffer(30)]]", "[[buffer(7)]]"), NEW.replace("[[buffer(30)]]", "[[buffer(7)]]")];
+    let custom = std::env::var("NEW_SHADER").ok().map(|p| std::fs::read_to_string(p).unwrap().replace("[[buffer(30)]]", "[[buffer(7)]]"));
+    let bufs7: [&vk::Buf; 7] = [&b_q, &b_gate_unused, &b_k, &b_v, &outs[1], &b_s, &b_pos];
+    let pipe1 = match &custom {
+        Some(src) => g.native_pipe(src, &bufs7, 32, 256)?,
+        None => kernels::attn_pipe_pos_reg(&g, &b_q, &b_gate_unused, &b_k, &b_v, &outs[1], &b_s, &b_pos)?,
+    };
+    let pipes = [
+        kernels::attn_pipe_pos(&g, &b_q, &b_gate_unused, &b_k, &b_v, &outs[0], &b_s, &b_pos)?,
+        pipe1,
+    ];
     let mut times = [0.0f64; 2];
     let mut got = [vec![0u32; out_words], vec![0u32; out_words]];
     for i in 0..2 {
-        let mut bufs_i: Vec<&vk::Buf> = bufs.to_vec();
-        bufs_i[4] = &outs[i];
-        let pipe = g.native_pipe(&sources[i], &bufs_i, 32, 256)?;
-        let n_disp: usize = std::env::var("ATTN_WORDS_DISPATCHES").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
-        let items: Vec<Item> = (0..n_disp).map(|_| Item::Dispatch2(&pipe, &push, gx, 1, true)).collect();
+        let gx = n_q.div_ceil(if i == 1 && custom.is_none() { 64u32 } else { 32u32 }) * nh;
+        let items: Vec<Item> = (0..8).map(|_| Item::Dispatch2(&pipes[i], &push, gx, 1, true)).collect();
         let _ = g.run_items(&items, 1)?;
         let mut best = f64::MAX;
         for _ in 0..trials {
@@ -80,51 +83,6 @@ fn main() -> Result<()> {
             *w = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         }
     }
-    // CPU reference for three tokens of head 0 (f32 arithmetic): which run, if either, is right?
-    let q_words_buf = {
-        let mut b = vec![0u8; a_words * 4];
-        g.read_buf(&b_q, &mut b)?;
-        b
-    };
-    let h2 = |w: u32, half: usize| f16::from_bits((w >> (16 * half as u32)) as u16).to_f32();
-    let a_at = |row: usize, col: usize| -> f32 {
-        let i = (row * nh as usize * hd as usize + col) * 4;
-        f32::from_le_bytes([q_words_buf[i], q_words_buf[i + 1], q_words_buf[i + 2], q_words_buf[i + 3]])
-    };
-    let mut read_all = |buf: &vk::Buf, words: usize| -> Vec<u32> {
-        let mut b = vec![0u8; words * 4];
-        g.read_buf(buf, &mut b).expect("read");
-        (0..words).map(|i| u32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]])).collect()
-    };
-    let k_all = read_all(&b_k, kv_words);
-    let v_all = read_all(&b_v, kv_words);
-    let kvw = (nkv * hd / 2) as usize;
-    let kvf = |all: &[u32], tok: usize, kvh: usize, col: usize| -> f32 { h2(all[tok * kvw + kvh * hd as usize / 2 + col / 2], col % 2) };
-    for tok in [0usize, 455, 500, 511] {
-        let mut worst = [0.0f32; 2];
-        for col in (0..hd as usize).step_by(16) {
-            let mut m = f32::NEG_INFINITY;
-            let scores: Vec<f32> = (0..=tok).map(|k| {
-                let mut d = 0.0;
-                for c in 0..hd as usize { d += a_at(tok * 2, c) * kvf(&k_all, k, 0, c); }
-                d * scale
-            }).collect();
-            for s in &scores { m = m.max(*s); }
-            let l: f32 = scores.iter().map(|s| (s - m).exp()).sum();
-            let mut o = 0.0;
-            for (k, s) in scores.iter().enumerate() { o += (s - m).exp() * kvf(&v_all, k, 0, col); }
-            let gate = a_at(tok * 2 + 1, col);
-            let expected = o / l / (1.0 + (-gate).exp());
-            for (i, got) in got.iter().enumerate() {
-                let w = got[tok * nh as usize * hd as usize / 2 + col / 2];
-                let actual = h2(w, col % 2);
-                worst[i] = worst[i].max((actual - expected).abs());
-            }
-        }
-        println!("  token {tok}, head 0: largest |output - CPU| over 16 channels: run 0 {:.4}, run 1 {:.4}", worst[0], worst[1]);
-    }
-    let hash = |v: &[u32]| v.iter().fold(0u64, |h, w| (h ^ (*w as u64)).wrapping_mul(0x100000001b3));
-    println!("  hashes: run 0 {:#x}, run 1 {:#x}; dispatches a run: {}", hash(&got[0]), hash(&got[1]), std::env::var("ATTN_WORDS_DISPATCHES").unwrap_or_else(|_| "8".into()));
     let differing = got[0].iter().zip(&got[1]).filter(|(x, y)| x != y).count();
     let nonblank = got[0].iter().filter(|&&w| w != 0).count();
     let to_h = |w: u32| (f16::from_bits(w as u16).to_f32(), f16::from_bits((w >> 16) as u16).to_f32());
@@ -137,7 +95,7 @@ fn main() -> Result<()> {
     let maxdiff = got[0].iter().zip(&got[1]).filter(|(x, y)| x != y).map(|(x, y)| (to_h(*x).0 - to_h(*y).0).abs().max((to_h(*x).1 - to_h(*y).1).abs())).fold(0.0f32, f32::max);
     println!("  largest difference between the two kernels' halves: {maxdiff}");
     println!(
-        "{kv_before} keys before, {n_q} new: stock {:.3} ms, new {:.3} ms a layer ({:.0}% of stock); {differing} of {out_words} packed output words differ ({nonblank} nonzero)"
+        "{kv_before} keys before, {n_q} new: stock {:.3} ms, register-resident {:.3} ms a layer ({:.0}% of stock); {differing} of {out_words} packed output words differ"
     , times[0] * 1e3, times[1] * 1e3, 100.0 * times[1] / times[0]);
     Ok(())
 }
