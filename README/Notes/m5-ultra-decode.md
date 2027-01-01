@@ -283,3 +283,21 @@ full/SWA split are retained; the NAX experiment is not enabled.
 perf_inkling --model /path/Inkling-2-Mini-UD-IQ4_XS.gguf \
   --pp 33280 --profile-pos 32768 --profile
 ```
+
+### Inkling exact 32/64-query tile follow-up (2027-01-01)
+
+A quality-preserving alternative was also measured: 32- and 64-query scalar
+prefill tiles (512/1024 threads, same per-warp math and reduction order as the
+16-query kernel) with 2x/4x K/V reuse. Full and SWA synthetic tests matched the
+16-query kernel's Q8 bytes and scales exactly. On the M5 Ultra at 32K with 512
+generated tokens the text was identical for both, but TTFT did not improve:
+
+| tile | TTFT | decode |
+| --- | ---: | ---: |
+| stock 16-query | 45.84 s | 29.4 tok/s |
+| 32-query | 47.83 s | 29.4 tok/s |
+| 64-query | 45.82 s | 29.3 tok/s |
+
+The larger threadgroups did not beat the 16-query baseline (32-query is slower,
+64-query flat), so this is not a >=1.5x headroom bucket and the exact-tile lane
+was closed without merging.
