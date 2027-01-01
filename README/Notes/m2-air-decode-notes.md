@@ -212,6 +212,10 @@ The decision model loads in about 2 s and holds 5.9 GB, 5.4 GB of it Metal memor
 
 Outputs differ between the two layouts on the same state: on the 304-token state `p(ok)` is 0.0038 in the default layout and 0.0257 in the other; on the two-question set the answers are 0.954 and 0.857 against 0.893 and 0.871. The shared layout is faster and is not the default.
 
+### A Qwen4 exact-width test that fails here
+
+[PR 469](https://github.com/lunaroute/lunatic-local/pull/469) at `e9db6d25`, its own real-model test `qwen4_exact_width_graphs_bit_parity_real` with the first shard of Qwen4-35B-A3B UD-IQ1_M and the weights laid out in memory: the engine loads and the test stops at its first comparison, `real exact-width M=5 vs padded M=8: layer 0 row 0 col 0: 0 vs -0.0056589553`, the exact-width dump holding a zero where the padded dump holds a value. The toy test of the same change passes here. Whether the exact-width graph wrote nothing to the dump on this chip or with this quantization was not established ([seq34.txt](receipts/plan-001/m2-air/seq34.txt)).
+
 ### A state K/V cache measured here
 
 [PR 466](https://github.com/lunaroute/lunatic-local/pull/466) at `b283c3bf` (`LUNATIC_NEMOTRON_DECISION_STATE_CACHE=1`, layout `state_sees_no_questions`), eight questions over one state, each request twice, two runs per length: 4,231 tokens 43.3 and 43.7 s for the first request, 5.85 and 5.77 s for the second; 7,111 tokens 88.7 and 92.3 s, then 7.0 and 8.1 s; answers identical between the two requests every time. Footprint after load 5,565 MB, after the 4,231-token state 6,353 MB, after the 7,111-token state 6,746 MB with a 7,741 MB peak. `cached_tokens` stays 0 on the second request. States of 520 to 880 tokens gain nothing: the second request takes the same 4.5 to 4.7 s as the first, with the cache on or off ([seq32.txt](receipts/plan-001/m2-air/seq32.txt), [seq33.txt](receipts/plan-001/m2-air/seq33.txt)).

@@ -1,0 +1,1138 @@
+   Compiling kernels v0.9.0 (/Users/mattmireles/.borg/worktrees.noindex/lunatic-local/m2-air-dflash-exact/crates/kernels)
+   Compiling vk v0.9.0 (/Users/mattmireles/.borg/worktrees.noindex/lunatic-local/m2-air-dflash-exact/crates/vk)
+   Compiling tokenizer v0.9.0 (/Users/mattmireles/.borg/worktrees.noindex/lunatic-local/m2-air-dflash-exact/crates/tokenizer)
+warning: unused variable: `gpu`
+  --> crates/kernels/src/voice_id.rs:53:21
+   |
+53 | pub fn vi_gemm_tile(gpu: &Gpu) -> (u32, u32, u32) {
+   |                     ^^^ help: if this is intentional, prefix it with an underscore: `_gpu`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling model v0.9.0 (/Users/mattmireles/.borg/worktrees.noindex/lunatic-local/m2-air-dflash-exact/crates/model)
+warning: `kernels` (lib) generated 1 warning (run `cargo fix --lib -p kernels` to apply 1 suggestion)
+warning: unused import: `Context`
+ --> crates/model/src/caramel/tables.rs:3:20
+  |
+3 | use anyhow::{bail, Context, Result};
+  |                    ^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `Context`
+ --> crates/model/src/caramel/vocoder.rs:7:20
+  |
+7 | use anyhow::{bail, Context, Result};
+  |                    ^^^^^^^
+
+warning: unused import: `weights::CaramelWeights`
+ --> crates/model/src/caramel_gpu/mod.rs:5:53
+  |
+5 | use crate::caramel::{config::CaramelConfig, tables, weights::CaramelWeights};
+  |                                                     ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unnecessary parentheses around block return value
+   --> crates/model/src/neutrino/host.rs:341:5
+    |
+341 |     (600usize << 20)
+    |     ^              ^
+    |
+    = note: `#[warn(unused_parens)]` (part of `#[warn(unused)]`) on by default
+help: remove these parentheses
+    |
+341 -     (600usize << 20)
+341 +     600usize << 20
+    |
+
+warning: unused import: `Context`
+ --> crates/model/src/caramel/model.rs:5:22
+  |
+5 | use anyhow::{ensure, Context, Result};
+  |                      ^^^^^^^
+
+warning: unused variable: `z`
+  --> crates/model/src/caramel/dsp.rs:14:10
+   |
+14 |     let (z, p, k) = butter_analog(order);
+   |          ^ help: if this is intentional, prefix it with an underscore: `_z`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `z`
+  --> crates/model/src/caramel/dsp.rs:37:10
+   |
+37 |     let (z, p, k) = butter_analog(order);
+   |          ^ help: if this is intentional, prefix it with an underscore: `_z`
+
+warning: unused variable: `rows`
+   --> crates/model/src/cohere_asr_gpu.rs:328:14
+    |
+328 | fn tiled_q41(rows: usize, k: usize) -> bool {
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_rows`
+
+warning: unused variable: `k`
+   --> crates/model/src/cohere_asr_gpu.rs:328:27
+    |
+328 | fn tiled_q41(rows: usize, k: usize) -> bool {
+    |                           ^ help: if this is intentional, prefix it with an underscore: `_k`
+
+warning: unnecessary `unsafe` block
+    --> crates/model/src/moe_stream.rs:1515:34
+     |
+1515 |                     let ticket = unsafe { self.io.submit_reads(&keep[i_pbuf], ops, false) }?;
+     |                                  ^^^^^^ unnecessary `unsafe` block
+     |
+     = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+    --> crates/model/src/moe_stream.rs:1716:28
+     |
+1716 |             let tk = match unsafe { self.io.submit_reads(dst_buf, &vk_ops, urgent) } {
+     |                            ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+    --> crates/model/src/moe_stream.rs:1750:26
+     |
+1750 |             let result = unsafe { self.io.submit_reads(
+     |                          ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+    --> crates/model/src/moe_stream.rs:1929:9
+     |
+1929 |         unsafe { self.io.submit_reads(dst_buf, &vk_ops, false) }
+     |         ^^^^^^ unnecessary `unsafe` block
+
+warning: variable does not need to be mutable
+   --> crates/model/src/nemotron_decision_gpu.rs:593:17
+    |
+593 |             let mut mk_old = |pipes: &mut Vec<Pipe>, inp: &Buf, q8: &Buf, sa: &Buf| -> Result<usize> {
+    |                 ----^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates/model/src/nemotron_decision_gpu.rs:603:17
+    |
+603 |             let mut mk_b = |pipes: &mut Vec<Pipe>, inp: &Buf, q8: &Buf, sa: &Buf| -> Result<usize> {
+    |                 ----^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: unnecessary `unsafe` block
+    --> crates/model/src/qwen35_gpu.rs:3320:42
+     |
+3320 |         let submit = |cmd: &RecordedCmd| unsafe { gpu.submit_recorded_async(cmd) }
+     |                                          ^^^^^^ unnecessary `unsafe` block
+
+warning: variable does not need to be mutable
+   --> crates/model/src/qwen35_prefill.rs:292:13
+    |
+292 |         let mut add_q8 = |steps: &mut Vec<PfStep>,
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: unnecessary `unsafe` block
+    --> crates/model/src/qwen35_prefill.rs:1094:93
+     |
+1094 | ...   .try_fold(0.0, |acc, chunk| Ok::<f64, anyhow::Error>(acc + gpu.wait_cmd(unsafe { gpu.run_items_async(chunk)? })?))?;
+     |                                                                               ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+    --> crates/model/src/qwen35_prefill.rs:1151:33
+     |
+1151 | ...                   unsafe { g.run_items_async(&items) }
+     |                       ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+    --> crates/model/src/qwen4_gpu.rs:5837:42
+     |
+5837 |         let submit = |cmd: &RecordedCmd| unsafe { gpu.submit_recorded_async(cmd) }
+     |                                          ^^^^^^ unnecessary `unsafe` block
+
+warning[E0133]: call to function `std::arch::aarch64::vminq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1902:13
+     |
+1902 |     let x = vminq_f32(vmaxq_f32(x, vdupq_n_f32(-87.33654)), vdupq_n_f32(88.37626));
+     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+note: an unsafe function restricts its caller, but its body is safe by default
+    --> crates/model/src/tinyasr/kernels.rs:1900:1
+     |
+1900 | unsafe fn neon_fast_exp(x: std::arch::aarch64::float32x4_t) -> std::arch::aarch64::float32x4_t {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+     = note: `#[warn(unsafe_op_in_unsafe_fn)]` (part of `#[warn(rust_2024_compatibility)]`) on by default
+
+warning[E0133]: call to function `std::arch::aarch64::vmaxq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1902:23
+     |
+1902 |     let x = vminq_f32(vmaxq_f32(x, vdupq_n_f32(-87.33654)), vdupq_n_f32(88.37626));
+     |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1902:36
+     |
+1902 |     let x = vminq_f32(vmaxq_f32(x, vdupq_n_f32(-87.33654)), vdupq_n_f32(88.37626));
+     |                                    ^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1902:61
+     |
+1902 |     let x = vminq_f32(vmaxq_f32(x, vdupq_n_f32(-87.33654)), vdupq_n_f32(88.37626));
+     |                                                             ^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vrndnq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1903:14
+     |
+1903 |     let kf = vrndnq_f32(vmulq_f32(x, vdupq_n_f32(1.4426950408889634)));
+     |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vmulq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1903:25
+     |
+1903 |     let kf = vrndnq_f32(vmulq_f32(x, vdupq_n_f32(1.4426950408889634)));
+     |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1903:38
+     |
+1903 |     let kf = vrndnq_f32(vmulq_f32(x, vdupq_n_f32(1.4426950408889634)));
+     |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vfmsq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1904:13
+     |
+1904 |     let r = vfmsq_f32(vfmsq_f32(x, kf, vdupq_n_f32(0.693145751953125)), kf, vdupq_n_f32(1.428606765330187e-6));
+     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vfmsq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1904:23
+     |
+1904 |     let r = vfmsq_f32(vfmsq_f32(x, kf, vdupq_n_f32(0.693145751953125)), kf, vdupq_n_f32(1.428606765330187e-6));
+     |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1904:40
+     |
+1904 |     let r = vfmsq_f32(vfmsq_f32(x, kf, vdupq_n_f32(0.693145751953125)), kf, vdupq_n_f32(1.428606765330187e-6));
+     |                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1904:77
+     |
+1904 |     let r = vfmsq_f32(vfmsq_f32(x, kf, vdupq_n_f32(0.693145751953125)), kf, vdupq_n_f32(1.428606765330187e-6));
+     |                                                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1905:17
+     |
+1905 |     let mut p = vdupq_n_f32(0.0013888889);
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vfmaq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1906:9
+     |
+1906 |     p = vfmaq_f32(vdupq_n_f32(0.008333334), p, r);
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1906:19
+     |
+1906 |     p = vfmaq_f32(vdupq_n_f32(0.008333334), p, r);
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vfmaq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1907:9
+     |
+1907 |     p = vfmaq_f32(vdupq_n_f32(0.041666668), p, r);
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1907:19
+     |
+1907 |     p = vfmaq_f32(vdupq_n_f32(0.041666668), p, r);
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vfmaq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1908:9
+     |
+1908 |     p = vfmaq_f32(vdupq_n_f32(0.16666667), p, r);
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1908:19
+     |
+1908 |     p = vfmaq_f32(vdupq_n_f32(0.16666667), p, r);
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vfmaq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1909:9
+     |
+1909 |     p = vfmaq_f32(vdupq_n_f32(0.5), p, r);
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1909:19
+     |
+1909 |     p = vfmaq_f32(vdupq_n_f32(0.5), p, r);
+     |                   ^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vfmaq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1910:9
+     |
+1910 |     p = vfmaq_f32(vdupq_n_f32(1.0), p, r);
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1910:19
+     |
+1910 |     p = vfmaq_f32(vdupq_n_f32(1.0), p, r);
+     |                   ^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vfmaq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1911:9
+     |
+1911 |     p = vfmaq_f32(vdupq_n_f32(1.0), p, r);
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1911:19
+     |
+1911 |     p = vfmaq_f32(vdupq_n_f32(1.0), p, r);
+     |                   ^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vaddq_s32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1912:14
+     |
+1912 |     let ki = vaddq_s32(vcvtq_s32_f32(kf), vdupq_n_s32(127));
+     |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vcvtq_s32_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1912:24
+     |
+1912 |     let ki = vaddq_s32(vcvtq_s32_f32(kf), vdupq_n_s32(127));
+     |                        ^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_s32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1912:43
+     |
+1912 |     let ki = vaddq_s32(vcvtq_s32_f32(kf), vdupq_n_s32(127));
+     |                                           ^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vreinterpretq_f32_s32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1913:17
+     |
+1913 |     let pow2k = vreinterpretq_f32_s32(vshlq_n_s32::<23>(ki));
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vshlq_n_s32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1913:39
+     |
+1913 |     let pow2k = vreinterpretq_f32_s32(vshlq_n_s32::<23>(ki));
+     |                                       ^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vmulq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1914:5
+     |
+1914 |     vmulq_f32(p, pow2k)
+     |     ^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1921:16
+     |
+1921 |     let zero = vdupq_n_f32(0.0);
+     |                ^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+note: an unsafe function restricts its caller, but its body is safe by default
+    --> crates/model/src/tinyasr/kernels.rs:1919:1
+     |
+1919 | unsafe fn neon_fast_softplus(x: std::arch::aarch64::float32x4_t) -> std::arch::aarch64::float32x4_t {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to unsafe function `tinyasr::kernels::neon_fast_exp` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1922:13
+     |
+1922 |     let u = neon_fast_exp(vnegq_f32(vabsq_f32(x)));
+     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+     |
+     = note: consult the function's documentation for information on how to avoid undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vnegq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1922:27
+     |
+1922 |     let u = neon_fast_exp(vnegq_f32(vabsq_f32(x)));
+     |                           ^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vabsq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1922:37
+     |
+1922 |     let u = neon_fast_exp(vnegq_f32(vabsq_f32(x)));
+     |                                     ^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdivq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1923:13
+     |
+1923 |     let t = vdivq_f32(u, vaddq_f32(u, vdupq_n_f32(2.0)));
+     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vaddq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1923:26
+     |
+1923 |     let t = vdivq_f32(u, vaddq_f32(u, vdupq_n_f32(2.0)));
+     |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1923:39
+     |
+1923 |     let t = vdivq_f32(u, vaddq_f32(u, vdupq_n_f32(2.0)));
+     |                                       ^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vmulq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1924:14
+     |
+1924 |     let t2 = vmulq_f32(t, t);
+     |              ^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1925:20
+     |
+1925 |     let mut poly = vdupq_n_f32(1.0 / 9.0);
+     |                    ^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vfmaq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1926:12
+     |
+1926 |     poly = vfmaq_f32(vdupq_n_f32(1.0 / 7.0), poly, t2);
+     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1926:22
+     |
+1926 |     poly = vfmaq_f32(vdupq_n_f32(1.0 / 7.0), poly, t2);
+     |                      ^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vfmaq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1927:12
+     |
+1927 |     poly = vfmaq_f32(vdupq_n_f32(1.0 / 5.0), poly, t2);
+     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1927:22
+     |
+1927 |     poly = vfmaq_f32(vdupq_n_f32(1.0 / 5.0), poly, t2);
+     |                      ^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vfmaq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1928:12
+     |
+1928 |     poly = vfmaq_f32(vdupq_n_f32(1.0 / 3.0), poly, t2);
+     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1928:22
+     |
+1928 |     poly = vfmaq_f32(vdupq_n_f32(1.0 / 3.0), poly, t2);
+     |                      ^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vfmaq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1929:12
+     |
+1929 |     poly = vfmaq_f32(vdupq_n_f32(1.0), poly, t2);
+     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1929:22
+     |
+1929 |     poly = vfmaq_f32(vdupq_n_f32(1.0), poly, t2);
+     |                      ^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vmulq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1930:17
+     |
+1930 |     let log1p = vmulq_f32(vaddq_f32(t, t), poly);
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vaddq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1930:27
+     |
+1930 |     let log1p = vmulq_f32(vaddq_f32(t, t), poly);
+     |                           ^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vaddq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1931:5
+     |
+1931 |     vaddq_f32(vmaxq_f32(x, zero), log1p)
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vmaxq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1931:15
+     |
+1931 |     vaddq_f32(vmaxq_f32(x, zero), log1p)
+     |               ^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vabsq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1938:17
+     |
+1938 |     let abs_x = vabsq_f32(x);
+     |                 ^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+note: an unsafe function restricts its caller, but its body is safe by default
+    --> crates/model/src/tinyasr/kernels.rs:1936:1
+     |
+1936 | unsafe fn neon_fast_tanh(x: std::arch::aarch64::float32x4_t) -> std::arch::aarch64::float32x4_t {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to unsafe function `tinyasr::kernels::neon_fast_exp` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1939:13
+     |
+1939 |     let e = neon_fast_exp(vmulq_f32(abs_x, vdupq_n_f32(-2.0)));
+     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+     |
+     = note: consult the function's documentation for information on how to avoid undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vmulq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1939:27
+     |
+1939 |     let e = neon_fast_exp(vmulq_f32(abs_x, vdupq_n_f32(-2.0)));
+     |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1939:44
+     |
+1939 |     let e = neon_fast_exp(vmulq_f32(abs_x, vdupq_n_f32(-2.0)));
+     |                                            ^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1940:15
+     |
+1940 |     let one = vdupq_n_f32(1.0);
+     |               ^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdivq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1941:15
+     |
+1941 |     let mag = vdivq_f32(vsubq_f32(one, e), vaddq_f32(one, e));
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vsubq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1941:25
+     |
+1941 |     let mag = vdivq_f32(vsubq_f32(one, e), vaddq_f32(one, e));
+     |                         ^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vaddq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1941:44
+     |
+1941 |     let mag = vdivq_f32(vsubq_f32(one, e), vaddq_f32(one, e));
+     |                                            ^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_u32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1942:21
+     |
+1942 |     let sign_mask = vdupq_n_u32(0x8000_0000);
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vreinterpretq_f32_u32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1943:5
+     |
+1943 | /     vreinterpretq_f32_u32(vorrq_u32(
+1944 | |         vandq_u32(vreinterpretq_u32_f32(x), sign_mask),
+1945 | |         vreinterpretq_u32_f32(mag),
+1946 | |     ))
+     | |______^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vorrq_u32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1943:27
+     |
+1943 |       vreinterpretq_f32_u32(vorrq_u32(
+     |  ___________________________^
+1944 | |         vandq_u32(vreinterpretq_u32_f32(x), sign_mask),
+1945 | |         vreinterpretq_u32_f32(mag),
+1946 | |     ))
+     | |_____^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vandq_u32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1944:9
+     |
+1944 |         vandq_u32(vreinterpretq_u32_f32(x), sign_mask),
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vreinterpretq_u32_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1944:19
+     |
+1944 |         vandq_u32(vreinterpretq_u32_f32(x), sign_mask),
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vreinterpretq_u32_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1945:9
+     |
+1945 |         vreinterpretq_u32_f32(mag),
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1962:17
+     |
+1962 |     let va_in = vdupq_n_f32(a_in);
+     |                 ^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+note: an unsafe function restricts its caller, but its body is safe by default
+    --> crates/model/src/tinyasr/kernels.rs:1951:1
+     |
+1951 | / unsafe fn neon_swoosh_affine_inplace(
+1952 | |     x: &mut [f32],
+1953 | |     a_in: f32,
+1954 | |     b_in: f32,
+...    |
+1957 | |     c_off: f32,
+1958 | | ) {
+     | |_^
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1963:17
+     |
+1963 |     let vb_in = vdupq_n_f32(b_in);
+     |                 ^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1964:17
+     |
+1964 |     let va_sp = vdupq_n_f32(a_sp);
+     |                 ^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1965:18
+     |
+1965 |     let va_lin = vdupq_n_f32(a_lin);
+     |                  ^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vdupq_n_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1966:14
+     |
+1966 |     let vc = vdupq_n_f32(c_off);
+     |              ^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to unsafe function `std::arch::aarch64::vld1q_f32` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1969:18
+     |
+1969 |         let vx = vld1q_f32(p.add(i));
+     |                  ^^^^^^^^^^^^^^^^^^^ call to unsafe function
+     |
+     = note: consult the function's documentation for information on how to avoid undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to unsafe function `std::ptr::mut_ptr::<impl *mut T>::add` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1969:28
+     |
+1969 |         let vx = vld1q_f32(p.add(i));
+     |                            ^^^^^^^^ call to unsafe function
+     |
+     = note: consult the function's documentation for information on how to avoid undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vfmaq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1970:17
+     |
+1970 |         let z = vfmaq_f32(vb_in, va_in, vx);
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to unsafe function `tinyasr::kernels::neon_fast_softplus` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1971:18
+     |
+1971 |         let sp = neon_fast_softplus(z);
+     |                  ^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+     |
+     = note: consult the function's documentation for information on how to avoid undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vfmaq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1972:17
+     |
+1972 |         let y = vfmaq_f32(vfmaq_f32(vc, va_lin, vx), va_sp, sp);
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to function `std::arch::aarch64::vfmaq_f32` with `#[target_feature]` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1972:27
+     |
+1972 |         let y = vfmaq_f32(vfmaq_f32(vc, va_lin, vx), va_sp, sp);
+     |                           ^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to unsafe function `std::arch::aarch64::vst1q_f32` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1973:9
+     |
+1973 |         vst1q_f32(p.add(i), y);
+     |         ^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+     |
+     = note: consult the function's documentation for information on how to avoid undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to unsafe function `std::ptr::mut_ptr::<impl *mut T>::add` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1973:19
+     |
+1973 |         vst1q_f32(p.add(i), y);
+     |                   ^^^^^^^^ call to unsafe function
+     |
+     = note: consult the function's documentation for information on how to avoid undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: dereference of raw pointer is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1977:17
+     |
+1977 |         let t = *p.add(i);
+     |                 ^^^^^^^^^ dereference of raw pointer
+     |
+     = note: raw pointers may be null, dangling or unaligned; they can violate aliasing rules and cause data races: all of these are undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to unsafe function `std::ptr::mut_ptr::<impl *mut T>::add` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1977:18
+     |
+1977 |         let t = *p.add(i);
+     |                  ^^^^^^^^ call to unsafe function
+     |
+     = note: consult the function's documentation for information on how to avoid undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: dereference of raw pointer is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1979:9
+     |
+1979 |         *p.add(i) = a_sp * (z.max(0.0) + (1.0 + (-z.abs()).exp()).ln()) + a_lin * t + c_off;
+     |         ^^^^^^^^^ dereference of raw pointer
+     |
+     = note: raw pointers may be null, dangling or unaligned; they can violate aliasing rules and cause data races: all of these are undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning[E0133]: call to unsafe function `std::ptr::mut_ptr::<impl *mut T>::add` is unsafe and requires unsafe block
+    --> crates/model/src/tinyasr/kernels.rs:1979:10
+     |
+1979 |         *p.add(i) = a_sp * (z.max(0.0) + (1.0 + (-z.abs()).exp()).ln()) + a_lin * t + c_off;
+     |          ^^^^^^^^ call to unsafe function
+     |
+     = note: consult the function's documentation for information on how to avoid undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+
+warning: unused variable: `pp`
+   --> crates/model/src/tinyasr/mod.rs:421:19
+    |
+421 |             (Some(pp), Some("0")) => None,
+    |                   ^^ help: if this is intentional, prefix it with an underscore: `_pp`
+
+warning: unnecessary `unsafe` block
+    --> crates/model/src/qwen4_prefill.rs:2214:39
+     |
+2214 |                 let dt = gpu.wait_cmd(unsafe { gpu.run_items_async(&items)? })?;
+     |                                       ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+    --> crates/model/src/qwen4_prefill.rs:2264:33
+     |
+2264 | ...                   unsafe { g.run_items_async(&items) }
+     |                       ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+    --> crates/model/src/qwen4_prefill.rs:2512:44
+     |
+2512 |                 total_secs += gpu.wait_cmd(unsafe { gpu.run_items_async(&tail_items)? })?;
+     |                                            ^^^^^^ unnecessary `unsafe` block
+
+warning: fields `kv_flow` and `kv_enc` are never read
+  --> crates/model/src/caramel_gpu/engine.rs:77:5
+   |
+66 | struct Layout {
+   |        ------ fields in this struct
+...
+77 |     kv_flow: usize,
+   |     ^^^^^^^
+...
+87 |     kv_enc: usize,
+   |     ^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `lin_bf16` is never used
+   --> crates/model/src/caramel_gpu/engine.rs:200:4
+    |
+200 | fn lin_bf16(k: usize, n: usize, m: usize, x: usize, xs: usize, out: usize, os: usize, bias: Option<usize>, accum: bool) -> (Caramel...
+    |    ^^^^^^^^
+
+warning: fields `kvwrite_local`, `cos_lm`, `sin_lm`, `cos_local`, `sin_local`, and `weight_bufs` are never read
+   --> crates/model/src/caramel_gpu/engine.rs:266:5
+    |
+241 | pub struct CaramelGpu {
+    |            ---------- fields in this struct
+...
+266 |     kvwrite_local: Pipe,
+    |     ^^^^^^^^^^^^^
+...
+293 |     cos_lm: Buf,
+    |     ^^^^^^
+294 |     sin_lm: Buf,
+    |     ^^^^^^
+295 |     cos_local: Buf,
+    |     ^^^^^^^^^
+296 |     sin_local: Buf,
+    |     ^^^^^^^^^
+...
+301 |     weight_bufs: Vec<Buf>,
+    |     ^^^^^^^^^^^
+
+warning: field `raw` is never read
+  --> crates/model/src/dory2_hf.rs:40:9
+   |
+39 | pub(crate) struct HfHeader {
+   |                   -------- field in this struct
+40 |     pub raw: String,
+   |         ^^^
+   |
+   = note: `HfHeader` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: methods `has` and `require` are never used
+  --> crates/model/src/dory2_hf.rs:55:19
+   |
+50 | impl HfHeaders {
+   | -------------- methods in this implementation
+...
+55 |     pub(crate) fn has(&self, name: &str) -> bool {
+   |                   ^^^
+...
+59 |     pub(crate) fn require(&self, name: &str) -> Result<&HfHeader> {
+   |                   ^^^^^^^
+
+warning: method `push_nb` is never used
+   --> crates/model/src/speaker_embedding/vk.rs:229:8
+    |
+220 | impl<'a> Rec<'a> {
+    | ---------------- method in this implementation
+...
+229 |     fn push_nb(&mut self, op: u32, pc: PcVi, gx: u32) {
+    |        ^^^^^^^
+
+For more information about this error, try `rustc --explain E0133`.
+warning: `model` (lib) generated 112 warnings (run `cargo fix --lib -p model` to apply 16 suggestions)
+warning: variable does not need to be mutable
+    --> crates/model/tests/qwen4_q4km.rs:2993:9
+     |
+2993 |     let mut run_hi = |sequential: bool| -> Result<Vec<(usize, Vec<u32>)>> {
+     |         ----^^^^^^
+     |         |
+     |         help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `qwen38_27b` is never used
+ --> crates/model/tests/common/mod.rs:4:8
+  |
+4 | pub fn qwen38_27b() -> &'static Path {
+  |        ^^^^^^^^^^
+  |
+  = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `model` (test "qwen4_q4km") generated 2 warnings (run `cargo fix --test "qwen4_q4km" -p model` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 49.68s
+     Running tests/qwen4_q4km.rs (target/release/build/model/53204397ed3f5ed1/out/qwen4_q4km-53204397ed3f5ed1)
+
+running 1 test
+test qwen4_exact_width_graphs_bit_parity_real ... lunatic-local: laid out 10.67 GiB of weights in memory in 3.2s, no .qsc written (/Users/mattmireles/GitHub/lunatic-local/tmp/models/qwen4-35b/UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-00001-of-00002.gguf)
+qwen4: loaded PLE table /Users/mattmireles/GitHub/lunatic-local/tmp/models/qwen4-35b/UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-00002-of-00002.gguf (IQ4_NL, pread)
+lunatic-local: laid out 10.67 GiB of weights in memory in 3.2s, no .qsc written (/Users/mattmireles/GitHub/lunatic-local/tmp/models/qwen4-35b/UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-00001-of-00002.gguf)
+qwen4: loaded PLE table /Users/mattmireles/GitHub/lunatic-local/tmp/models/qwen4-35b/UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-00002-of-00002.gguf (IQ4_NL, pread)
+
+thread 'qwen4_exact_width_graphs_bit_parity_real' (6849098) panicked at crates/model/tests/qwen4_q4km.rs:6787:17:
+assertion `left == right` failed: real exact-width M=5 vs padded M=8: layer 0 row 0 col 0: 0 vs -0.0056589553
+  left: 0
+ right: 3149491906
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    qwen4_exact_width_graphs_bit_parity_real
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 56 filtered out; finished in 13.22s
+
+error: test failed, to rerun pass `-p model --test qwen4_q4km`
