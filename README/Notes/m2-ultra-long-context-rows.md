@@ -110,7 +110,7 @@ The decode-roofline lane rebuilt the rescale of PR 464 as one matrix multiply by
 
 - **No regression on a short prompt and a third of the kernel on a long one.** The fact was found in all four server runs. Builds: stock `8d331396ab0eca87`, branch `b52a35789bcc9962`.
 - **Why this form and not the one timed here before:** the diagonal multiply measured earlier in this note (101 percent of stock) built its tile in shared memory and loaded it back; this one builds it in registers, which takes the shared-memory round trip and the per-element access out of every step. The earlier reading that the rescale costs nothing in any exact form was wrong: it costs nothing in this form.
-- **Not run here for this head:** the logits and greedy-text checks (the roofline lane's byte-identical logits after prefill and my word-for-word result for the shared-memory form of the same products are the exactness evidence).
+- **Word for word on this chip:** the two shaders compiled from source and run on the same random buffers (`attn_pf_words` with `SHADERS`): zero differing packed output words at six shapes (128 new tokens after no keys, 257 after 1,000 keys, 512 after none, 512 after 16,384 keys, 512 after 35,550 keys, 4,096 after none; 262,144 to 73,854,976 words each). The logits and greedy-text checks were not run here for this head.
 
 ### Where the decision attention kernel's time goes
 
