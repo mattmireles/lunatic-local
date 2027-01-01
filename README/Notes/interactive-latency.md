@@ -287,12 +287,12 @@ NAX GDN prefill gains; not part of this branch's control.
 
 ## Upstream synchronization
 
-Upstream advanced from control `ae4568f` through `04483867`; merged into the branch as
-`a9db7401` (GLM-5.3-Flash serving/tools, InklingCuda KV snapshot, Hy-MT3/Vulkan Q6_K XMX,
-catalog/docs changes). The Qwen35 Metal/`gpu_prefill`/kernel paths used by these
-measurements are unchanged by that merge; `cargo check` passes and a fresh
-upstream+logging control binary was built (558efdca…), with local M5 recheck recorded as the
-final integrated control.
+Upstream advanced from control `ae4568f` through `04483867` (merged `a9db7401`) and then
+`2c1c4e41` (merged `10794a8f`: pplx-decider-v4/Locate, Nemotron Decision HF, CUDA/GLM5
+vision, Vulkan shader updates). The Qwen35 Metal/`gpu_prefill`/kernel paths used by these
+measurements are unchanged by both merges; `cargo check` passes and a fresh
+upstream+logging control binary was built (558efdca…). A final local-M5 recheck against
+the post-merge binary remains the recorded integrated control when the GPU lock is free.
 
 ## Hardware coverage gaps (explicit)
 
