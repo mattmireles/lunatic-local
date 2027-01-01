@@ -13,3 +13,11 @@ python3 decision_gate.py compare ./lunatic-local <Decision-8B.gguf> set.json 819
 ```
 
 `search` runs the stock server (the kernel is opt-in, so the environment carries no `LUNATIC_DEC_ATTN`); `compare` starts one server without the variable and one with `LUNATIC_DEC_ATTN=1`. Every state is deterministic in its case number and the filler is seeded, so both servers see the same bytes.
+
+The result files as run on the M5 Ultra with the PR 452 branch build (cfe53022):
+
+| File | What it holds |
+| --- | --- |
+| `decision_gate_result_a.json` | the frozen set at 8,192 and 16,384 tokens: 27 comparisons each, no choice flip, largest probability delta 0.00055 and 0.00131 |
+| `decision_gate_result_32k.json` | the frozen set at 32,768 tokens: 27 comparisons, no flip, largest delta 0.00052 |
+| `decision_gate_result_100k_070.json` | case 70 at 100,000 tokens: 3 comparisons, 2 choice flips (stock's margins 0.000), largest delta 0.0660 |

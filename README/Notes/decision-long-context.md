@@ -57,7 +57,15 @@ Stock against the kernel on the M5 Ultra, one server per arm, GPU lock held:
 | 16,384 tokens | 27 | 0 | 0.00131 | an owner choice at 0.040, a `score` level at 0.001 | 21.2 to 22.1 s against 36.2 to 37.1 s |
 | 32,768 tokens | 27 | 0 | 0.00052 | a `score` level at 0.141, an owner choice at 0.323 | 124.6 to 129.1 s against 63.6 to 64.7 s (nine cases) |
 
-The 100K-token stage is next.
+At 100,000 tokens (one case, the one whose stock margins were narrowest at 32K: the fact at the end, with a distractor) the gate fails. Stock takes 1,978 s for the request and the kernel 466 s (4.2 times less), but stock's own answers are at the threshold on all three questions (margins of 0.000, the two leading probabilities equal to three decimals), and the kernel differs by more than it does at shorter lengths:
+
+| Question | Stock | Kernel | Largest probability delta |
+| --- | --- | --- | ---: |
+| `is_duplicate` | true | false | 0.0586 |
+| owner | sales | billing | 0.0635 |
+| urgency level | 1 | 1 | 0.0660 |
+
+So at 100K tokens this state gives stock a near-tie on every question, and a 0.06 move in probability flips two of the three. Under the plan's rule a near-threshold flip means the kernel stays opt-in; where the request is long enough for stock itself to sit at the threshold (this state at 100K), the kernel should not replace it without a stock-attention fallback for small margins, or should be limited to the lengths where it held (8K to 32K here).
 
 ## Ruling and the promotion gate
 
