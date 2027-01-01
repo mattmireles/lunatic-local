@@ -1,0 +1,11 @@
+8192 off 1 tokens 9507 Q1 22.119 Q8 23.674 8/8 after load 5566 peak 6877 0b9870ceac500091
+8192 off 2 tokens 9507 Q1 22.116 Q8 23.663 8/8 after load 5566 peak 6877 0b9870ceac500091
+8192 on 1 tokens 9507 Q1 18.865 Q8 20.4 8/8 after load 5566 peak 7101 0b9870ceac500091
+8192 on 2 tokens 9507 Q1 18.88 Q8 20.341 8/8 after load 5566 peak 7101 0b9870ceac500091
+8192 q1 answers equal across the four runs: True
+8192 q8 answers equal across the four runs: True
+32768 off 1 tokens 31528 Q1 None Q8 151.473 8/8 after load 5566 peak 7164 0b9870ceac500091
+32768 off 2 tokens 31528 Q1 None Q8 150.822 8/8 after load 5566 peak 7164 0b9870ceac500091
+32768 on 1 tokens 31528 Q1 None Q8 140.619 8/8 after load 5566 peak 7278 0b9870ceac500091
+32768 on 2 tokens 31528 Q1 None Q8 139.854 8/8 after load 5566 peak 7278 0b9870ceac500091
+32768 q8 answers equal across the four runs: True
