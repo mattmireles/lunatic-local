@@ -1,0 +1,106 @@
+diff --git a/crates/vk/metal_shaders/nemotron_decision_attn.metal b/crates/vk/metal_shaders/nemotron_decision_attn.metal
+index afcf1703..c36a8f13 100644
+--- a/crates/vk/metal_shaders/nemotron_decision_attn.metal
++++ b/crates/vk/metal_shaders/nemotron_decision_attn.metal
+@@ -29,6 +29,9 @@ using namespace metal;
+ #ifndef SPEC_1
+ #define SPEC_1 32u
+ #endif
++#ifndef SPEC_2
++#define SPEC_2 0u
++#endif
+ 
+ constexpr constant uint HD   = SPEC_0;
+ constexpr constant uint BR   = SPEC_1;
+@@ -73,7 +76,11 @@ kernel void main0(
+     threadgroup half2 sh_p[BR * SC];
+     threadgroup float sh_m[BR];
+     threadgroup float sh_l[BR];
++#if SPEC_2
++    threadgroup float sh_diag[BR * 8u];
++#else
+     threadgroup float sh_alpha[BR];
++#endif
+ 
+     threadgroup half* sh_qh  = reinterpret_cast<threadgroup half*>(sh_q);
+     threadgroup half* sh_kvh = reinterpret_cast<threadgroup half*>(sh_kv);
+@@ -109,7 +116,9 @@ kernel void main0(
+     if (tid < BR) {
+         sh_m[tid] = -3.4e38f;
+         sh_l[tid] = 0.0f;
++#if !SPEC_2
+         sh_alpha[tid] = 1.0f;
++#endif
+     }
+     threadgroup_barrier(mem_flags::mem_threadgroup);
+ 
+@@ -316,6 +325,22 @@ kernel void main0(
+             }
+             threadgroup_barrier(mem_flags::mem_threadgroup);
+ 
++#if SPEC_2
++            // QK finished consuming K. V and the softmax scratch are disjoint.
++            for (uint c = sg; c < 32u; c += 8u) {
++                uint dst = c * SD;
++                if (c < k_len) {
++                    uint v_base = ((k_start + c) * pc.n_kv + kvh) * HD2;
++                    for (uint col2 = lane; col2 < HD2; col2 += 32u) {
++                        sh_kv[dst + col2] = as_type<half2>(b2u[v_base + col2]);
++                    }
++                } else {
++                    for (uint col2 = lane; col2 < HD2; col2 += 32u) {
++                        sh_kv[dst + col2] = half2(0.0h);
++                    }
++                }
++            }
++#endif
+             #pragma unroll
+             for (uint rr = 0u; rr < RR_PER_SG; ++rr) {
+                 uint r = sg * RR_PER_SG + rr;
+@@ -324,22 +349,27 @@ kernel void main0(
+                 float s = keep ? sh_s[sb + lane] : -3.4e38f;
+                 float m_blk = simd_max(s);
+                 float m_old = sh_m[r];
++                float alpha = 1.0f;
+                 if (m_blk > -1e30f) {
+                     float m_new = max(m_old, m_blk);
+-                    float alpha = (m_old > -1e30f) ? exp(m_old - m_new) : 0.0f;
++                    alpha = (m_old > -1e30f) ? exp(m_old - m_new) : 0.0f;
+                     float p = (s > -1e30f) ? exp(s - m_new) : 0.0f;
+                     float l_blk = simd_sum(p);
+                     sh_ph[r * SCH + lane] = half(p);
+                     if (lane == 0u) {
+-                        sh_alpha[r] = alpha;
+                         sh_l[r] = sh_l[r] * alpha + l_blk;
+                         sh_m[r] = m_new;
+                     }
+                 } else {
+                     sh_ph[r * SCH + lane] = 0.0h;
+-                    if (lane == 0u) { sh_alpha[r] = 1.0f; }
+                 }
++#if SPEC_2
++                if (lane < 8u) { sh_diag[r * 8u + lane] = (lane == (r & 7u)) ? alpha : 0.0f; }
++#else
++                if (lane == 0u) { sh_alpha[r] = alpha; }
++#endif
+             }
++#if !SPEC_2
+             threadgroup_barrier(mem_flags::mem_threadgroup);
+ 
+             for (uint c = sg; c < 32u; c += 8u) {
+@@ -361,10 +391,15 @@ kernel void main0(
+                 uint dr = sub64 >> 3u, dc = sub64 & 7u;
+                 sh_s[tid] = (dr == dc) ? sh_alpha[blk_m * 8u + dr] : 0.0f;
+             }
++#endif
+             threadgroup_barrier(mem_flags::mem_threadgroup);
+ 
+             simdgroup_float8x8 dmat;
++#if SPEC_2
++            simdgroup_load(dmat, sh_diag + sg_m * 64u, 8u, ulong2(0, 0), false);
++#else
+             simdgroup_load(dmat, sh_s + sg_m * 64u, 8u, ulong2(0, 0), false);
++#endif
+             #pragma unroll
+             for (uint j = 0u; j < D_TILES; ++j) {
+                 simdgroup_multiply(o_reg[j], dmat, o_reg[j]);
