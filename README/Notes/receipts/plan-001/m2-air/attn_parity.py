@@ -34,7 +34,9 @@ def chat(port, messages, max_tokens, temperature, seed, effort):
     if r.status != 200:
         return None, f"HTTP {r.status} {raw[:80]!r}"
     o = json.loads(raw)
-    text = o["choices"][0]["message"].get("content") or ""
+    m = o["choices"][0]["message"]
+    # Thinking replies carry their text in reasoning_content; hash both parts.
+    text = (m.get("reasoning_content") or "") + "\n--\n" + (m.get("content") or "")
     return text, None
 
 
@@ -47,7 +49,7 @@ def main():
         for name, temp, seed, effort in [("greedy", 0.0, None, "none"), ("seeded", 0.6, 1234 + i, "none"),
                                          ("greedy-think", 0.0, None, "low"), ("seeded-think", 0.6, 777 + i, "low")]:
             text, err = chat(a.port, [{"role": "system", "content": "You are a precise coding assistant."},
-                                      {"role": "user", "content": p}], 192, temp, seed, effort)
+                                      {"role": "user", "content": p}], 512 if effort != "none" else 192, temp, seed, effort)
             if err:
                 print(f"{a.tag} {i} {name}: {err}")
                 continue

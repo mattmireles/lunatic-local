@@ -1,0 +1,107 @@
+23:57:44 == plain-nodraft (LUNATIC_ATTN_STAGE=0) --no-draft
+serving on 127.0.0.1:8109 (ctx 8192, metal4 (burst-lookup); /v1/completions, /v1/chat/completions, /v1/responses, /v1/messages, /v1/messages/count_tokens, /v1/decisions, /v1/systemone)
+plain-nodraft 0 greedy: 461 chars c3299d90df06fb1c
+plain-nodraft 0 seeded: 475 chars d629cf93af4defc6
+plain-nodraft 0 greedy-think: 2319 chars aec5a1ac88ccc02a
+plain-nodraft 0 seeded-think: 2309 chars b94123f6226a27e3
+plain-nodraft 1 greedy: 647 chars d0466fc65d6dc93c
+plain-nodraft 1 seeded: 681 chars 4c6a7eec71b2e351
+plain-nodraft 1 greedy-think: 1711 chars a63bd111e25598ae
+plain-nodraft 1 seeded-think: 1556 chars c2a59471655351de
+plain-nodraft 2 greedy: 360 chars d0ee99dbc284a0b1
+plain-nodraft 2 seeded: 372 chars 55e3af502b168b34
+plain-nodraft 2 greedy-think: 1293 chars 8758b5c9b52b7a86
+plain-nodraft 2 seeded-think: 1169 chars 3c1f40aaadd09d9f
+plain-nodraft 3 greedy: 261 chars 6720c4ef5f640877
+plain-nodraft 3 seeded: 256 chars 8aed156821d3ee48
+plain-nodraft 3 greedy-think: 2082 chars 38c4a6ce0ba13b6d
+plain-nodraft 3 seeded-think: 2138 chars 3f149f5378787975
+plain-nodraft 4 greedy: 564 chars db07641c74f9f25f
+plain-nodraft 4 seeded: 554 chars 77d6ba71f98b77cc
+plain-nodraft 4 greedy-think: 1594 chars 3c51aa1ce5ad197d
+plain-nodraft 4 seeded-think: 1426 chars 82d3cd3a58309749
+plain-nodraft 5 greedy: 49 chars 726f4e52fb8140bd
+plain-nodraft 5 seeded: 51 chars 98a105367c2aee61
+plain-nodraft 5 greedy-think: 1836 chars ea676131e117f386
+plain-nodraft 5 seeded-think: 1752 chars 7582217ddb2b7966
+00:04:32 == staged-nodraft (LUNATIC_ATTN_STAGE=4) --no-draft
+serving on 127.0.0.1:8109 (ctx 8192, metal4 (burst-lookup); /v1/completions, /v1/chat/completions, /v1/responses, /v1/messages, /v1/messages/count_tokens, /v1/decisions, /v1/systemone)
+staged-nodraft 0 greedy: 461 chars c3299d90df06fb1c
+staged-nodraft 0 seeded: 475 chars d629cf93af4defc6
+staged-nodraft 0 greedy-think: 2319 chars aec5a1ac88ccc02a
+staged-nodraft 0 seeded-think: 2309 chars b94123f6226a27e3
+staged-nodraft 1 greedy: 647 chars d0466fc65d6dc93c
+staged-nodraft 1 seeded: 681 chars 4c6a7eec71b2e351
+staged-nodraft 1 greedy-think: 1627 chars 3e3fe15a33e66be9
+staged-nodraft 1 seeded-think: 1556 chars c2a59471655351de
+staged-nodraft 2 greedy: 360 chars d0ee99dbc284a0b1
+staged-nodraft 2 seeded: 372 chars 55e3af502b168b34
+staged-nodraft 2 greedy-think: 1293 chars 8758b5c9b52b7a86
+staged-nodraft 2 seeded-think: 1163 chars 9a1046b088da6d07
+staged-nodraft 3 greedy: 261 chars 6720c4ef5f640877
+staged-nodraft 3 seeded: 256 chars 8aed156821d3ee48
+staged-nodraft 3 greedy-think: 2082 chars 38c4a6ce0ba13b6d
+staged-nodraft 3 seeded-think: 2160 chars 26f33fb4f5bc9b67
+staged-nodraft 4 greedy: 564 chars db07641c74f9f25f
+staged-nodraft 4 seeded: 554 chars 77d6ba71f98b77cc
+staged-nodraft 4 greedy-think: 1594 chars 3c51aa1ce5ad197d
+staged-nodraft 4 seeded-think: 1426 chars 82d3cd3a58309749
+staged-nodraft 5 greedy: 49 chars 726f4e52fb8140bd
+staged-nodraft 5 seeded: 51 chars 98a105367c2aee61
+staged-nodraft 5 greedy-think: 1836 chars ea676131e117f386
+staged-nodraft 5 seeded-think: 1752 chars 7582217ddb2b7966
+00:11:24 == plain-draft (LUNATIC_ATTN_STAGE=0) 
+lunatic-local: loaded Metal 4 DFlash+Weaver drafter tmp/models/Qwen3.5-4B-DFlash-Q8_0.gguf (B=16, draft_vocab=57344)
+serving on 127.0.0.1:8109 (ctx 8192, metal4 (dflash+weaver+burst); /v1/completions, /v1/chat/completions, /v1/responses, /v1/messages, /v1/messages/count_tokens, /v1/decisions, /v1/systemone)
+plain-draft 0 greedy: 461 chars c3299d90df06fb1c
+plain-draft 0 seeded: 429 chars e89b89881ee75f12
+plain-draft 0 greedy-think: 2200 chars b0b92a901b882704
+plain-draft 0 seeded-think: 2516 chars 7c51e815d949f411
+plain-draft 1 greedy: 647 chars d0466fc65d6dc93c
+plain-draft 1 seeded: 602 chars 5f4f84d7194fac1e
+plain-draft 1 greedy-think: 1627 chars 3e3fe15a33e66be9
+plain-draft 1 seeded-think: 1647 chars 1d44463403073826
+plain-draft 2 greedy: 360 chars d0ee99dbc284a0b1
+plain-draft 2 seeded: 116 chars e12233146fa10923
+plain-draft 2 greedy-think: 1293 chars 8758b5c9b52b7a86
+plain-draft 2 seeded-think: 1292 chars 07cf6e8aae4a3389
+plain-draft 3 greedy: 330 chars 1aec1539e0eb8ba9
+plain-draft 3 seeded: 300 chars 6715db625813a54e
+plain-draft 3 greedy-think: 2063 chars 2ed77b24e649694b
+plain-draft 3 seeded-think: 2171 chars 005971015c3ae0a1
+plain-draft 4 greedy: 564 chars db07641c74f9f25f
+plain-draft 4 seeded: 533 chars 51cb79f01e65d111
+plain-draft 4 greedy-think: 1612 chars 081c44ff265a772d
+plain-draft 4 seeded-think: 1423 chars a4a3a635b53d1b83
+plain-draft 5 greedy: 49 chars 726f4e52fb8140bd
+plain-draft 5 seeded: 49 chars 30522c0aa8c46c65
+plain-draft 5 greedy-think: 1773 chars d2bb31c46162e195
+plain-draft 5 seeded-think: 1800 chars ad1cbad97edd1bb2
+00:15:47 == staged-draft (LUNATIC_ATTN_STAGE=4) 
+lunatic-local: loaded Metal 4 DFlash+Weaver drafter tmp/models/Qwen3.5-4B-DFlash-Q8_0.gguf (B=16, draft_vocab=57344)
+serving on 127.0.0.1:8109 (ctx 8192, metal4 (dflash+weaver+burst); /v1/completions, /v1/chat/completions, /v1/responses, /v1/messages, /v1/messages/count_tokens, /v1/decisions, /v1/systemone)
+staged-draft 0 greedy: 461 chars c3299d90df06fb1c
+staged-draft 0 seeded: 429 chars e89b89881ee75f12
+staged-draft 0 greedy-think: 2200 chars b0b92a901b882704
+staged-draft 0 seeded-think: 2516 chars 7c51e815d949f411
+staged-draft 1 greedy: 647 chars d0466fc65d6dc93c
+staged-draft 1 seeded: 602 chars 5f4f84d7194fac1e
+staged-draft 1 greedy-think: 1627 chars 3e3fe15a33e66be9
+staged-draft 1 seeded-think: 1647 chars 1d44463403073826
+staged-draft 2 greedy: 360 chars d0ee99dbc284a0b1
+staged-draft 2 seeded: 116 chars e12233146fa10923
+staged-draft 2 greedy-think: 1293 chars 8758b5c9b52b7a86
+staged-draft 2 seeded-think: 1292 chars 07cf6e8aae4a3389
+staged-draft 3 greedy: 330 chars 1aec1539e0eb8ba9
+staged-draft 3 seeded: 300 chars 6715db625813a54e
+staged-draft 3 greedy-think: 2063 chars 2ed77b24e649694b
+staged-draft 3 seeded-think: 2171 chars 005971015c3ae0a1
+staged-draft 4 greedy: 564 chars db07641c74f9f25f
+staged-draft 4 seeded: 533 chars 51cb79f01e65d111
+staged-draft 4 greedy-think: 1612 chars 081c44ff265a772d
+staged-draft 4 seeded-think: 1423 chars a4a3a635b53d1b83
+staged-draft 5 greedy: 49 chars 726f4e52fb8140bd
+staged-draft 5 seeded: 49 chars 30522c0aa8c46c65
+staged-draft 5 greedy-think: 1773 chars d2bb31c46162e195
+staged-draft 5 seeded-think: 1800 chars ad1cbad97edd1bb2
+SEQ13_DONE
