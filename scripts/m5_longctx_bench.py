@@ -12,6 +12,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(ROOT, "target/release/lunatic-local")
 MODELS = "/Volumes/Borg/Fleet.noindex/Models/lunatic-local"
 FAMILIES = {
+    "qwen35-0.8b": [f"{MODELS}/Qwen3.5-0.8B-Q4_K_M.gguf"],
     "qwen35-4b": [f"{MODELS}/Qwen3.5-4B-Q4_K_M.gguf"],
     "qwen35-9b": [f"{MODELS}/Qwen3.5-9B-Q4_K_M.gguf"],
     "qwen35moe-35b": [f"{MODELS}/Qwen3.6-35B-A3B-UD-IQ4_XS.gguf"],
