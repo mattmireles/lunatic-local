@@ -168,4 +168,6 @@ The pull request's test `qwen35_decode_position` (two graphs of the same weights
 - The staged loop keeps the plain loop's dot and its order of updates, and the logits were identical after every one of the 16 steps at every position.
 - At 16,384 the plain step spends 52 ms of 61.8 in the attention over the context; at 32,768, 105 of 114. The staged loop leaves about 6 and 13 ms of it.
 - In tokens a second: 8.8 becomes 43.7 at 32,768; 16.2 becomes 63.9 at 16,384.
+- Through the server (same build `a8d0456c9f624ac2`, a 16,000-token prompt at a 32,768 context, two output tokens): the first token takes 27.74 s either way; the second takes about 137 ms plain and about 34 ms staged.
+- **What is left at 32,768:** the staged step still spends about 13 ms in the attention over the context. Reading the keys and values of the eight attention layers at that length is 1.07 GB, 1.4 ms at 757 GB/s, so the loop is bound by its dependent loads and warp reductions, not by reading. Splitting the context over more warps or threadgroups would need its partial sums merged, which changes the order of the softmax sums and so the bits of the result.
 
