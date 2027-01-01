@@ -1,0 +1,18 @@
+Metal 4
+
+running 1 test
+test decision_attention_output_tile_probe ... tiny-and-empty: 257 rows tile=17, original/replayed blocks=6/14, empty windows=5, exact packed words=526336, guard untouched
+cross-tile: 2185 rows tile=1024, original/replayed blocks=69/71, empty windows=0, exact packed words=4474880, guard untouched
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.62s
+
+Metal 3
+
+running 1 test
+test decision_attention_output_tile_probe ... tiny-and-empty: 257 rows tile=17, original/replayed blocks=6/14, empty windows=5, exact packed words=526336, guard untouched
+cross-tile: 2185 rows tile=1024, original/replayed blocks=69/71, empty windows=0, exact packed words=4474880, guard untouched
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+
