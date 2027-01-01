@@ -251,6 +251,10 @@ Doubling the prompt from 19K to 38K multiplies the time by 2.8 to 3.4; a fit of 
 
 Qwen3.6-35B-A3B UD-IQ2_M (MoE) at context 32768 on the same local build ([seq12.txt](receipts/plan-001/m2-air/seq12.txt)): `info` 11.88 GiB with 0.62 GiB of KV; after load `phys_footprint` 12 GB (the weights are a mapped file; resident total 867 MB after load and 1.4 GB after the calls); a cold prompt of 31,964 tokens in 293.9 s (109 tok/s); the second turn 31,960 cached in 1.89 s; a 63-token reply at position 32,057 at 15.3 tok/s with the GPU warm; swap 993 MB before and after.
 
+### A prefill attention change measured here
+
+[PR 464](https://github.com/lunaroute/lunatic-local/pull/464) at `69147f59` (the per-row rescale of the prefill attention accumulators through a diagonal tile) against main `42d14e94`, two builds from the same main, Qwen3.5-4B Q4_K_M, context 65536, a cold 19.6K-token prompt, time to the first token, alternating: 127.6 s main, 111.0 s with the change, 127.6 s main, 110.9 s with the change, 13.0 percent less ([seq29.txt](receipts/plan-001/m2-air/seq29.txt)).
+
 ### Second turn of a conversation (context 65536)
 
 | Build | Conversation tokens | Cached tokens on the second turn | Second turn, seconds to first token | Third turn |

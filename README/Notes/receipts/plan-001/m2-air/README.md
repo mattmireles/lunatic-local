@@ -40,6 +40,7 @@ Models: `Qwen3.5-0.8B-Q4_K_M.gguf` (SHA-256 `bd258782e35f7f45…`), `Qwen3.5-4B-
 | `seq23.txt`, `run_seq23.sh` | Two plain graphs of one build stepped 600 times each with the logits compared after every step: identical |
 | `seq24.txt`, `run_seq24.sh` | The same request with a presence penalty, which keeps the loop on the plain single-token way: identical on eight fresh servers |
 | `seq25.txt`, `seq26.txt`, `seq27.txt`, `seq28.txt`, `run_seq25.sh` to `run_seq28.sh`, `sampled_rate.py`, `parity26.txt` | The fix through the server: prompt 4 seeded with thinking on eight fresh servers of the fixed build; the parity prompts on the old and the fixed build; seeded and greedy decode rates, old against fixed and every-proposal-admitted against the governor; two runs of the parity prompts on the branch build |
+| `seq29.txt`, `run_seq29.sh` | PR 464 head 69147f59 against main 42d14e94 on the M2 Air: a cold 19.6K-token first token, alternating |
 | `seq10.txt`, `run_seq10.sh` | The staged build through the server: replies of 128 tokens at positions with short replies on either side, once staged and once with `LUNATIC_ATTN_STAGE=0` |
 
 Sources of the microbenchmarks, which compile with `xcrun clang++ -O2 -std=c++17 -framework Metal -framework Foundation <file>.mm`:

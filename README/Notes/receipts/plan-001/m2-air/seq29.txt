@@ -1,0 +1,10 @@
+05:18:33 == PR 464 head 69147f59 against main 42d14e94: cold 19K first token, alternating
+05:18:33 == main
+cold prompt: 127.6 s to first token, ? prompt tokens
+05:20:53 == pr464b
+cold prompt: 111.0 s to first token, ? prompt tokens
+05:22:56 == main
+cold prompt: 127.6 s to first token, ? prompt tokens
+05:25:14 == pr464b
+cold prompt: 110.9 s to first token, ? prompt tokens
+SEQ29_DONE
