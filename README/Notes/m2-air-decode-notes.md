@@ -30,14 +30,14 @@ same minute  memstream 1 256 8192: 88.4 GB/s
 
 ### Method
 
-Stock tool, 4B, one measurement every 10 s for 4 minutes 16 s, then idle gaps. All 31 measurements are in [thermal.txt](receipts/plan-001/m2-air/thermal.txt).
+Stock tool, 4B, one measurement every 10 s for 4 minutes 16 s, then idle gaps. All 30 measurements are in [thermal.txt](receipts/plan-001/m2-air/thermal.txt).
 
 | Time since the first measurement | Recorded ms/token (runs) | `ProcessInfo.thermalState` |
 | --- | --- | --- |
-| 0 to 2 min | 39.2 to 41.4 (13 runs) | nominal |
-| 2 to 3 min | 39.3 to 42.9 (5 runs) | fair |
-| 3 to 3.5 min | 40.4 to 42.7 (3 runs) | fair |
-| 3.5 to 4.3 min | 46.3, 47.3, 53.0, 53.4, 48.1, 55.3 (6 runs) | fair |
+| 0 to 2 min | 39.2 to 41.4 (13 runs) | nominal, fair from the eighth run |
+| 2 to 2.7 min | 40.4 to 42.9 (4 runs) | fair |
+| 2.8 to 3.3 min | 46.3, 47.3, 53.0, 53.4 (4 runs) | fair |
+| 3.6 to 4.4 min | 48.1, 55.3, 48.4, 46.2, 54.0 (5 runs) | fair |
 | 30 s idle | 39.2 | nominal |
 | 60 s idle | 39.4 | nominal |
 | 120 s idle | 40.0 | nominal |
@@ -49,7 +49,7 @@ A server makes the same trade: 5 replies of 700 tokens ran at 18.2 to 18.7 tok/s
 
 ### Root cause
 
-TBD in part. Not the memory: the streaming read does not drop. Not a kernel defect that shows when the chip is cool: the same matvecs read at 74 to 76 GB/s then, and the real shader dispatched from a plain `MTLComputeCommandEncoder` reads 69.5 to 70.7 GB/s at 160 to 2,048 threadgroups. What changes is how fast the GPU executes the matvec's instructions between loads: a plain streaming kernel with one load in flight per lane kept 70 to 78 GB/s in the same state in which the matvec arm fell to about 45 GB/s. Which clock or power limit changes has not been measured directly; `thermalState` reports only fair and returns to nominal at once.
+TBD in part. Not the memory: the streaming read does not drop. Not a kernel defect that shows when the chip is cool: the same matvecs read at 74 to 76 GB/s then, and the real shader dispatched from a plain `MTLComputeCommandEncoder` reads 69.5 to 70.7 GB/s at 160 to 2,048 threadgroups. What changes is how fast the GPU executes the matvec's instructions between loads: in the hot session a plain streaming kernel with one load in flight per lane kept 70 to 78 GB/s while the matvec arm measured 42 to 45 GB/s. Which clock or power limit changes has not been measured directly; `thermalState` reports only fair and returns to nominal at once.
 
 ### Fix
 
@@ -117,7 +117,7 @@ Server rows, stock `serve --ctx 8192`, default path with burst-lookup drafting:
 | 0.8B, hot | 1.11 s | 145 to 170 ms | 931 MB | not sampled | 83 to 246 tok/s per reply |
 | 4B on PR 424 (`bead6bf`), `.qsc` present | 5.16 s | not compared | 3,296 MB | 3,540 MB after 1,400 tokens | not compared |
 
-`info --ctx 8192` estimates 3.32 GiB for the 4B (weights 2.54, KV 0.25, state 0.05, fixed 0.48) and 1.08 GiB for the 0.8B. With a `.qsc` file present both stock and PR 424 load it; PR 424's change is to write that file on the first run instead of laying the weights out in memory each time, which on this machine cuts time to ready from 6.0 s to 2.1 s. Burst-lookup drafting gave the 4B server nothing over plain decode on these first replies (24.2 against 25.2 tok/s cool).
+`info --ctx 8192` estimates 3.32 GiB for the 4B (weights 2.54, KV 0.25, state 0.05, fixed 0.48) and 1.08 GiB for the 0.8B. With a `.qsc` file present both stock and PR 424 load it. Stock without the file lays the weights out in memory on every start. PR 424's change is to write the file on the first run. Its time to ready with the file present was 5.16 s in one run against 2.05 s for stock, which was not investigated. Burst-lookup drafting gave the 4B server nothing over plain decode on these first replies (24.2 against 25.2 tok/s cool).
 
 ---
 
@@ -130,13 +130,13 @@ All comparisons alternate the two builds inside one session. The GPU was hot dur
 | One row per simdgroup, [PR 421](https://github.com/lunaroute/lunatic-local/pull/421) at `179318a5` against the stock tile | 4B 53.14 to 53.83 ms (1.013, one row faster in 4 of 10 runs); 0.8B 10.12 to 9.92 ms (0.981, faster in 7 of 10). No gain. |
 | Load-ahead by two iterations in the Q4_K loop of `gemv_kq.metal` | 4B 48.03 and 49.13 ms against 51.38 and 51.87; 0.8B 9.64 to 10.77 against 10.23 to 10.80. Slower. |
 | Staging 8 or 4 blocks per tile instead of 16 | Single-step matvec arm 43.6 ms against 56.9 and 57.1. Slower. |
-| Reading each lane's activation bytes from device memory instead of staging them through threadgroup memory (standalone copy of the loop) | 22 to 28 percent slower at 64 to 8,192 threadgroups. |
+| Reading each lane's activation bytes from device memory instead of staging them through threadgroup memory (standalone copy of the loop) | 27 to 32 percent slower at 160 to 8,192 threadgroups. |
 | Metal 3 command queue against Metal 4 | No difference. |
 
 Microbenchmarks behind the reading ([receipts](receipts/plan-001/m2-air/README.md)):
 
 - The real shader, compiled from `gemv_kq.metal` and dispatched from a plain `MTLComputeCommandEncoder` with the engine's layout and random data, takes 191 µs for 576 threadgroups of 16 rows at K = 2560 (69.5 GB/s) and 669 µs for 2,048 (70.5 GB/s). Through the engine's own pipeline in the hot session the same shape took 268 µs at 512 threadgroups (43.9 GB/s). The grid-rate curve from the engine pipeline (`gemv_kq_grid_curve` on branch `tmp/m2air-knobs`) is a hot-session measurement.
-- A synthetic kernel with the matvec's access pattern (16 rows per threadgroup, two rows per lane, one 8-byte code load and one 16-byte parameter load per row per iteration) and its block math reads 87 to 103 GB/s at 576 to 8,192 threadgroups, with or without a 9.7 KiB threadgroup buffer. The access pattern, the math between loads and the threadgroup memory size do not hold the real kernel back.
+- A synthetic kernel with the matvec's access pattern (16 rows per threadgroup, two rows per lane, one 8-byte code load and one 16-byte parameter load per row per iteration) and its block math reads 81 to 103 GB/s at 576 to 8,192 threadgroups, with or without a 9.7 KiB threadgroup buffer. The access pattern, the math between loads and the threadgroup memory size do not hold the real kernel back.
 - A dependent-load probe with a 16 KiB threadgroup buffer ran only 10 threadgroups of 256 threads at once on the 10 cores. The static buffer size was the same in every variant of that probe, so it measures one point, not the per-core threadgroup memory of an `Apple8` core.
 
 ---
