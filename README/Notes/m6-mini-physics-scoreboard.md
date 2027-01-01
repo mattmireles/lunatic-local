@@ -209,6 +209,14 @@ Decision and coding rows measured on this Mac on 2027-01-01 (details in the tabl
   cases. No answer changed in any of them; speedup 1.30x at 8K, 1.43x at 16K, 1.52x at 32K. The path
   is not exact (probabilities move by up to about 0.002), every run was one per case at one length,
   and none of it supports a default or a claim about other chips.
+  On the head these rows were measured against (`86ecc8f4`, runtime-source equivalent to
+  `6360ab15`), the accelerator path is used only when the switch is on, the GPU has Neural
+  Accelerators, the head size is 128, and the request is at most 32,768 tokens
+  (`ATTENTION_LONG_CONTEXT_MAX_TOKENS` in `crates/kernels/src/nemotron_decision.rs`); a longer
+  request falls back to the stock tile path with no speedup. Every request in these rows was under
+  that limit, and the three- and eight-question runs show the same speedup as the single-question
+  16K run, which is consistent with their having used the accelerator path. The 32K row sits just
+  under the limit, so no state above 32K has a measured speedup on this head.
 - **Coding at long context.** Qwen3.5-27B IQ4_XS at 30K (221 s to first token, decode at its memory
   floor) and Qwen4-35B-A3B at 60K in a 65,536 context (19.7 s to first token; fits by swapping about
   3 GB).
