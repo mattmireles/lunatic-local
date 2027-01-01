@@ -222,6 +222,16 @@ jobs:
           cargo check --release --locked --features vulkan,cuda --bins
           cargo build --release --locked --features vulkan,cuda --bin lunatic-local --bin perf_inkling
 
+      - name: Gate CUBIN_TABLES cubin resource usage (cuobjdump)
+        run: |
+          set -euo pipefail
+          manifest="$(find target/release/build -path '*/out/cubin-manifest.tsv' -print0 | xargs -0 ls -t 2>/dev/null | head -n 1 || true)"
+          if [[ -z "${manifest}" ]]; then
+            echo "::error::cubin-manifest.tsv not found under target/release/build" >&2
+            exit 1
+          fi
+          python3 scripts/check-cubin-limits.py --manifest "${manifest}"
+
       - name: Prune unused cubin cache entries
         run: |
           if [[ -n "$(find "${LUNATIC_CUBIN_CACHE_DIR}" -maxdepth 1 -name '*.cubin' -newer /tmp/cubin-start-marker -print -quit)" ]]; then
@@ -291,8 +301,8 @@ jobs:
         run: |
           set -euo pipefail
           if ! xcrun -sdk macosx metal --version >/dev/null 2>&1; then
-            echo "::notice::MetalToolchain offline compiler not installed on runner; skipping offline MSL 4.0 NAX check"
-            exit 0
+            echo "::error::MetalToolchain offline compiler not installed on runner; offline MSL 4.0 NAX check cannot run" >&2
+            exit 1
           fi
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT

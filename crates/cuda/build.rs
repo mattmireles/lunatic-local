@@ -381,5 +381,12 @@ fn main() {
     }
     generated.push_str("];\n");
 
+    let mut manifest_tsv = String::from("# arch\tname\tpath (generated from CUBIN_TABLES only)\n");
+    for arch in &archs {
+        for (stem, path) in &compiled[arch] {
+            manifest_tsv.push_str(&format!("{arch}\t{stem}\t{}\n", path.display()));
+        }
+    }
+    std::fs::write(out.join("cubin-manifest.tsv"), manifest_tsv).unwrap();
     std::fs::write(out.join("cubins.rs"), generated).unwrap();
 }
