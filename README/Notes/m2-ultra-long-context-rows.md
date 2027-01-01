@@ -60,6 +60,18 @@ The attention kernel with two heads sharing one key-value head in each threadgro
 [PR 467](https://github.com/lunaroute/lunatic-local/pull/467) makes the paired tile a specialization of the kernel (constant 4: heads a threadgroup covers), opt-in with `LUNATIC_DECISION_PAIRED=1` on a Metal device without the M5 matrix path, with a test that builds both pipes on the real constructors and finds every packed output word equal. Through the server on this chip with one build: 9,507 tokens 21.5 against 19.7 s for one question and 23.0 against 21.1 s for eight; 28,197 tokens with eight questions 124.3 against 98.6 s, the whole response identical; the stock tile's times unchanged. CI is green on both runners at `05c64608`; the M1 lane's Apple7 check found every packed word and every HTTP response of the real model equal there. It waits behind PR 460 and PR 466, which touch the same engine file.
 - **A CPU-only test build of the model crate (`--no-default-features --tests`) fails to resolve imports in eight older test files** (`llama_parity`, `pplx_decider`, `gdn_block`, `caramel2_cpu_steps`, `inkling_cpu`, the sidecar test common module and others); this predates PR 467 and is not changed by it.
 
+### PR 466: the state's keys and values cached between requests
+
+[PR 466](https://github.com/lunaroute/lunatic-local/pull/466) (head `b283c3bf`, which contains PR 460) keeps the exact 16-bit key and value rows of the state from one request for the next one over the same state, opt-in with `LUNATIC_NEMOTRON_DECISION_STATE_CACHE=1` in the shared layout. Decision-8B Q4_K_M, a 31,528-token state, one build (`661d3f00bd936423`):
+
+| Request | Cache on | Cache off |
+| --- | ---: | ---: |
+| Eight questions (first request, builds the cache) | 153.2 s | 151.4 s |
+| Four other questions over the same state | 2.22 s | 149.0 s |
+| The same four again | 2.23 s | 148.8 s |
+
+The four answers the requests share are equal in all three, and the eight facts of the first request are all answered. `phys_footprint` peak 11 GB with the cache against 7.2 GB without: about 3.8 GB more for a 31,500-token state. A rotating set of states gets nothing from the cache and keeps the last state's rows until the next one replaces them.
+
 ### PR 460: the projection and feed-forward scratch bounded by tile
 
 [PR 460](https://github.com/lunaroute/lunatic-local/pull/460) (head `6b2205cb`) runs the Metal projections and feed-forward layers in 1,024-row tiles once the workspace exceeds 2,048 rows. The same 65,790-token request with eight questions on this chip: `phys_footprint` peak 8.6 GB against 33.8 GB on upstream `41130dbe`, the same eight answers, and 574.9 s against 563.9 s (1.9 percent more, the first request 577.5 against 566.2 s). The state's memory is no longer its whole length times a few hundred kilobytes; a 100,000-token state that needed about 48 GB should now need about 13 GB.
