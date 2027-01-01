@@ -16,6 +16,12 @@ fn have_gpu() -> bool {
     Device::count().map(|c| c > 0).unwrap_or(false)
 }
 
+fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
+    assert_eq!(a.len(), b.len(), "logit row lengths differ");
+    assert!(a.iter().chain(b).all(|x| x.is_finite()), "non-finite logits");
+    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+}
+
 fn prompt(n: usize, seed: u32) -> Vec<u32> {
     (0..n).map(|i| (i as u32 * 7 + seed * 13 + 3) % 90).collect()
 }
@@ -96,8 +102,10 @@ fn reset_seq_slot_leaves_other_slots_untouched() -> Result<()> {
     let lg = batch.read_rows_logits(3)?;
     assert_eq!((got[0], got[2]), (want[0], want[2]), "slots 0 and 2 decode identically after resetting slot 1");
     for (bi, ri) in [(0usize, 0usize), (2, 2)] {
-        let dmax = lg[bi].iter().zip(&want_lg[ri]).map(|(x, y)| (x - y).abs()).fold(0f32, f32::max);
-        assert_eq!(dmax, 0.0, "row {bi}: slot {ri} logits bit-identical to the uninterrupted run");
+        let (a, b) = (&lg[bi], &want_lg[ri]);
+        max_abs_diff(a, b);
+        assert!(a.iter().map(|x| x.to_bits()).eq(b.iter().map(|x| x.to_bits())),
+            "row {bi}: slot {ri} logits differ from the uninterrupted run");
     }
     Ok(())
 }
@@ -149,7 +157,7 @@ fn batched_b3_step_matches_three_single_slot_steps() -> Result<()> {
         let lg = batch.read_rows_logits(3)?;
         for bi in 0..3 {
             let (wt, wm, wl) = { let (t, l) = oracles[bi].0.step_logits(toks[bi], poss[bi])?; (t, margin(&l), l) };
-            let d = lg[bi].iter().zip(&wl).map(|(x, y)| (x - y).abs()).fold(0f32, f32::max);
+            let d = max_abs_diff(&lg[bi], &wl);
             assert!(d < 1e-2, "step {step} row {bi}: max |logit diff| {d}");
             if got[bi] != wt {
                 assert!(wm < 1e-2, "step {step} row {bi}: batched {} != single {} (margin {wm})", got[bi], wt);
@@ -224,7 +232,9 @@ fn step_batched_slots_position_at_ctx_cap_errs() -> Result<()> {
     let err = batch.step_batched_slots(&[0, 1], &[3, 4], &[1024, 3], &[None, None]).unwrap_err().to_string();
     assert!(err.contains("ctx"), "{err}");
     let after = batch.read_rows_logits(1)?[0].clone();
-    assert_eq!(before, after, "a rejected step must not launch anything");
+    max_abs_diff(&before, &after);
+    assert!(before.iter().map(|x| x.to_bits()).eq(after.iter().map(|x| x.to_bits())),
+        "a rejected step must not launch anything");
     Ok(())
 }
 
@@ -263,15 +273,14 @@ fn batched_mixed_greedy_sampled_rows_match_single_slot() -> Result<()> {
         for bi in 0..3 {
             let (wt, wm, wl) = { let (t, l) = oracles[bi].0.step_logits(toks[bi], poss[bi])?; (t, margin(&l), l) };
             // Batched logits use the `M = B` head projection; they match single-slot logits closely ...
-            let d = lg[bi].iter().zip(&wl).map(|(x, y)| (x - y).abs()).fold(0f32, f32::max);
+            let d = max_abs_diff(&lg[bi], &wl);
             assert!(d < 1e-2, "row {bi}: max |logit diff| {d}");
             // ... and the sampled row is the per-row seeded sampler applied to those logits (greedy rows: argmax).
-            let want = match samples[bi] {
-                None => wt,
-                Some((c, seed)) => oracles[bi].0.sample_rows_f32_doc_hidden(&lg[bi], &c, seed)?,
-            };
-            if got[bi] != want {
-                assert!(wm < 1e-2, "row {bi}: batched {} != single {} (margin {wm})", got[bi], want);
+            if let Some((c, seed)) = samples[bi] {
+                let want = oracles[bi].0.sample_rows_f32_doc_hidden(&lg[bi], &c, seed)?;
+                assert_eq!(got[bi], want, "row {bi}: seeded sample mismatch");
+            } else if got[bi] != wt {
+                assert!(wm < 1e-2, "row {bi}: batched {} != single {wt} (margin {wm})", got[bi]);
             }
         }
         toks = got;
@@ -321,13 +330,11 @@ fn sampled_prefill_slot_matches_single_slot_sampled_prefill() -> Result<()> {
     let sc = sidecar::Sidecar::open(&sc_path)?;
     let a = prompt(24, 1);
     let mut single = open(&g, &sc, &shard2, 1024, 1)?;
-    let greedy_first = single.prefill(&a, false)?;
-    let (_, wl) = single.step_logits(0, 0).map(|(t, l)| (t, l)).unwrap_or((0, Vec::new()));
-    let _ = (greedy_first, wl);
+    let want = single.prefill_sampled(&a, &cfg(0.6), 11)?;
     let mut batch = open(&g, &sc, &shard2, 1024, 2)?;
     let got = batch.prefill_slot_sampled(0, &a, &cfg(0.6), 11)?;
-    let greedy = batch.prefill_slot(1, &a)?;
-    let _ = greedy;
+    assert_eq!(got, want, "sampled slot prefill must match single-slot sampled prefill");
+    batch.prefill_slot(1, &a)?;
     // Seeded sampling is reproducible: the same seed into the reset slot gives the same token.
     batch.reset_seq_slot(1)?;
     let again = batch.prefill_slot_sampled(1, &a, &cfg(0.6), 11)?;
@@ -493,7 +500,7 @@ fn batched_prefix_snapshot_reuses_prompt_and_matches_cold_prefill() -> Result<()
         let pos = turn2.len() + i;
         let got = batch.step_batched_slots(&[0, 1], &[wt, ct], &[pos, pos], &[None, None])?;
         let lg = batch.read_rows_logits(2)?;
-        let dmax = lg[0].iter().zip(&lg[1]).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+        let dmax = max_abs_diff(&lg[0], &lg[1]);
         assert!(dmax < 1e-2, "step {i}: warm vs cold max |logit diff| {dmax}");
         assert_eq!(got[0], got[1], "step {i}: warm vs cold decode token mismatch");
         wt = got[0];
@@ -765,35 +772,38 @@ fn qwen4_eval_logits_batch_parity() -> Result<()> {
     assert_eq!(cached_warm, suffixes.len() * prefix.len());
 
     let mut max_seq_diff = 0.0f32;
-    let mut max_rev_diff = 0.0f32;
     let mut min_cos = 1.0f64;
+    assert_eq!(bat_fwd.len(), suffixes.len());
+    assert_eq!(bat_rev.len(), suffixes.len());
     for (i, (ref_l, fwd_l)) in seq_ref.iter().zip(&bat_fwd).enumerate() {
         let rev_l = &bat_rev[suffixes.len() - 1 - i];
-        let d_seq = ref_l.iter().zip(fwd_l).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
-        let d_rev = fwd_l.iter().zip(rev_l).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        let d_seq = max_abs_diff(ref_l, fwd_l);
+        assert_eq!(fwd_l.len(), rev_l.len(), "segment {i}: reversed row length");
+        assert!(fwd_l.iter().map(|x| x.to_bits()).eq(rev_l.iter().map(|x| x.to_bits())),
+            "segment {i}: reversed logits differ");
         let dot: f64 = ref_l.iter().zip(fwd_l).map(|(&a, &b)| a as f64 * b as f64).sum();
         let na = ref_l.iter().map(|&a| (a as f64) * (a as f64)).sum::<f64>().sqrt();
         let nb = fwd_l.iter().map(|&b| (b as f64) * (b as f64)).sum::<f64>().sqrt();
-        min_cos = min_cos.min(dot / (na * nb));
+        let cos = dot / (na * nb);
+        assert!(cos.is_finite(), "segment {i}: non-finite cosine similarity");
+        min_cos = min_cos.min(cos);
         max_seq_diff = max_seq_diff.max(d_seq);
-        max_rev_diff = max_rev_diff.max(d_rev);
         let a_ref = ref_l.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
         let a_fwd = fwd_l.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
         assert_eq!(a_ref, a_fwd, "seg {i} argmax mismatch ({a_ref} vs {a_fwd})");
     }
     eprintln!(
-        "Qwen4Cuda eval_logits_batch (toy GDN+QSA+PLE+MoE): min_cos={min_cos:.6}, max_seq_diff={max_seq_diff:.6}, order_rev_diff={max_rev_diff:.6}"
+        "Qwen4Cuda eval_logits_batch (toy GDN+QSA+PLE+MoE): min_cos={min_cos:.6}, max_seq_diff={max_seq_diff:.6}"
     );
     assert!(min_cos > 0.998, "min_cos={min_cos:.6}");
     assert!(max_seq_diff < 5e-2, "max_seq_diff={max_seq_diff:.6}");
-    assert_eq!(max_rev_diff, 0.0, "order_rev_diff={max_rev_diff:.6}");
 
     // 3. Edge cases & post-batch prefix immutability
     assert!(eng.eval_logits_batch(&prefix, &[])?.0.is_empty());
     assert!(eng.eval_logits_batch(&prefix, &[&[][..]]).is_err());
     assert!(eng.eval_logits_batch(&prefix, &[&vec![1u32; 300][..]]).is_err());
     let (q1, _) = eng.eval_logits_batch(&prefix, &[&s0[..]])?;
-    let d_q1 = q1[0].iter().zip(&seq_ref[0]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    let d_q1 = max_abs_diff(&q1[0], &seq_ref[0]);
     assert!(d_q1 < 5e-2, "Q=1 mismatch: {d_q1}");
     let (ep, _) = eng.eval_logits_batch(&[], &[&s0[..], &s1[..]])?;
     assert_eq!(ep.len(), 2);
@@ -804,7 +814,7 @@ fn qwen4_eval_logits_batch_parity() -> Result<()> {
     let mut full0 = prefix.clone();
     full0.extend_from_slice(&s0);
     let (after_l, _after_hit) = eng.eval_local_logits(&full0)?;
-    let d_after = after_l.iter().zip(&seq_ref[0]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    let d_after = max_abs_diff(&after_l, &seq_ref[0]);
     assert!(d_after < 5e-2, "post-batch eval_local_logits diff={d_after:.6}");
 
     // Sparse-QSA fallback (`pos0 >= dense_qsa_lim`) must seamlessly produce exact sequential results
@@ -932,28 +942,32 @@ fn qwen4_eval_logits_batch_real_bench() -> Result<()> {
     let (bat_rev, _) = eng.eval_logits_batch(&prefix, &rev_suffixes)?;
 
     let mut max_seq = 0.0f32;
-    let mut max_rev = 0.0f32;
     let mut min_cos = 1.0f64;
     let mut arg_ok = 0usize;
+    assert_eq!(bat_fwd.len(), suffixes.len());
+    assert_eq!(bat_rev.len(), suffixes.len());
     for i in 0..suffixes.len() {
-        let d_s = seq_ref[i].iter().zip(&bat_fwd[i]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
-        let d_r = bat_fwd[i].iter().zip(&bat_rev[suffixes.len() - 1 - i]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        let d_s = max_abs_diff(&seq_ref[i], &bat_fwd[i]);
+        let (fwd_l, rev_l) = (&bat_fwd[i], &bat_rev[suffixes.len() - 1 - i]);
+        assert_eq!(fwd_l.len(), rev_l.len(), "segment {i}: reversed row length");
+        assert!(fwd_l.iter().map(|x| x.to_bits()).eq(rev_l.iter().map(|x| x.to_bits())),
+            "segment {i}: reversed logits differ");
         let dot: f64 = seq_ref[i].iter().zip(&bat_fwd[i]).map(|(&a, &b)| a as f64 * b as f64).sum();
         let na = seq_ref[i].iter().map(|&a| (a as f64) * (a as f64)).sum::<f64>().sqrt();
         let nb = bat_fwd[i].iter().map(|&b| (b as f64) * (b as f64)).sum::<f64>().sqrt();
-        min_cos = min_cos.min(dot / (na * nb));
+        let cos = dot / (na * nb);
+        assert!(cos.is_finite(), "segment {i}: non-finite cosine similarity");
+        min_cos = min_cos.min(cos);
         max_seq = max_seq.max(d_s);
-        max_rev = max_rev.max(d_r);
         let a1 = seq_ref[i].iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
         let a2 = bat_fwd[i].iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
         if a1 == a2 { arg_ok += 1; }
     }
     eprintln!(
-        "REAL Qwen4-35B-A3B UD-IQ4_XS TP=1 (P=512, Q=8x32): seq={seq_ms:.2} ms, bat={bat_ms:.2} ms, speedup={:.2}x, cached={cached}, argmax={arg_ok}/{}, min_cos={min_cos:.6}, max_seq_diff={max_seq:.6}, order_rev_diff={max_rev:.6}",
+        "REAL Qwen4-35B-A3B UD-IQ4_XS TP=1 (P=512, Q=8x32): seq={seq_ms:.2} ms, bat={bat_ms:.2} ms, speedup={:.2}x, cached={cached}, argmax={arg_ok}/{}, min_cos={min_cos:.6}, max_seq_diff={max_seq:.6}",
         seq_ms / bat_ms,
         suffixes.len()
     );
-    assert_eq!(max_rev, 0.0, "order invariance broken: {max_rev}");
     assert!(min_cos > 0.99, "min_cos={min_cos:.6}");
     assert!(arg_ok >= suffixes.len() - 1, "argmax parity broken: {arg_ok}/{}", suffixes.len());
     Ok(())

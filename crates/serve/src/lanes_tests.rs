@@ -13,6 +13,12 @@ mod toy;
 
 const LONG_ALONE: (usize, usize) = (LONE_ROUNDS, LONE_LEFT);
 
+fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
+    assert_eq!(a.len(), b.len(), "logit row lengths differ");
+    assert!(a.iter().chain(b).all(|x| x.is_finite()), "non-finite logits");
+    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+}
+
 #[test]
 fn one_request_alone_stays_on_the_single_path() {
     assert_eq!(next_move(0, 3, Kind::Nobody, Kind::Nobody, (0, 0)), Move::Leave);
@@ -245,26 +251,37 @@ impl Server {
             let written = if c.scored { c.prompt.len() } else { text.len() - 1 };
             assert!(known >= written, "client {i}: only {known} of its {} tokens are what the engine wrote", text.len());
         }
-        for (i, c) in clients.iter().enumerate() {
-            let (hits, of) = self.agreement(&c.prompt, &c.got);
-            assert!(hits * 2 >= of, "client {i}: {hits} of {of} tokens are the target's");
+        for c in clients.iter() {
+            self.assert_agreement(c);
         }
     }
 
-    /// How many of up to 60 tokens, spread over the reply, are the target's choice after the text before them. Not all
-    /// are, as every path rounds differently and the toy has many near-ties: about three quarters, with lanes or
-    /// without. In a wrong state hardly any would be.
-    fn agreement(&self, prompt: &[u32], reply: &[u32]) -> (usize, usize) {
-        self.aside(|q4, gpu| {
+    /// Check up to 60 tokens against the target after the text before each token.
+    #[track_caller]
+    fn assert_agreement(&self, client: &Client) {
+        let reply = &client.got;
+        assert!(!reply.is_empty(), "agreement needs at least one reply token");
+        let (hits, checked) = self.aside(|q4, gpu| {
             q4.reset_state(gpu).unwrap();
-            let at: Vec<usize> = (0..reply.len()).step_by(reply.len().div_ceil(60)).collect();
-            let hits = at.iter().filter(|&&i| {
-                let text = [prompt, &reply[..i]].concat();
+            let mut hits = 0;
+            let mut checked = 0;
+            for i in (0..reply.len()).step_by(reply.len().div_ceil(60)) {
+                let text = [&client.prompt[..], &reply[..i]].concat();
                 let (logits, _) = q4.eval_logits(gpu, &text).unwrap();
-                (0..VOCAB).max_by(|&a, &b| logits[a].total_cmp(&logits[b])) == Some(reply[i] as usize)
-            });
-            (hits.count(), at.len())
-        })
+                assert_eq!(logits.len(), VOCAB, "reply position {i}: logit row length");
+                assert!(logits.iter().all(|x| x.is_finite()), "reply position {i}: non-finite logits");
+                let best = (0..VOCAB).max_by(|&a, &b| logits[a].total_cmp(&logits[b])).unwrap();
+                let given = reply[i] as usize;
+                assert!(given < VOCAB, "reply position {i}: invalid token {given}");
+                let deficit = logits[best] - logits[given];
+                // Different rounding paths can flip the toy's near-ties, so allow a small logit gap.
+                assert!(deficit < 1e-2, "reply position {i}: token {given} trails {best} by {deficit}");
+                hits += usize::from(best == given);
+                checked += 1;
+            }
+            (hits, checked)
+        });
+        assert!(hits * 2 >= checked, "{hits} of {checked} tokens are the target's");
     }
 
     /// Let the worker finish. No lane may be left.
@@ -373,8 +390,10 @@ fn decisions_get_their_turn_between_rounds() {
     b.read(5);
     for _ in 0..5 {
         let got = ask(&s);
+        assert_eq!(got.len(), tails.len());
+        assert_eq!(want.len(), tails.len());
         for (got, want) in got.iter().zip(&want) {
-            let off = got.iter().zip(want).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            let off = max_abs_diff(got, want);
             assert!(off < 1e-3, "a decision differs by {off}");
         }
     }
@@ -565,8 +584,7 @@ fn lanes_whose_memory_runs_out_go_on_alone() {
     }
     s.stop();
     for c in [&a, &b, &c] {
-        let (hits, of) = s.agreement(&c.prompt, &c.got);
-        assert!(hits * 2 >= of, "{hits} of {of} tokens are the target's");
+        s.assert_agreement(c);
     }
 }
 
@@ -623,8 +641,7 @@ fn memory_alone_does_not_freeze_while_other_lane_runs() {
     }
     s.stop();
     for cl in [&a, &b, &c, &d] {
-        let (hits, of) = s.agreement(&cl.prompt, &cl.got);
-        assert!(hits * 2 >= of, "{hits} of {of} tokens are the target's");
+        s.assert_agreement(cl);
     }
 }
 
@@ -650,7 +667,9 @@ fn decision_does_not_starve_during_long_lane_admit() {
     // Decision must run while `long` is still prefilling (`long.poll() == 0`) and return exact logits.
     let got = s.aside(|q4, gpu| q4.eval_logits_batch(gpu, &prefix, &[&tail]).unwrap().0);
     assert_eq!(long.poll(), 0, "decision starved until long finished prefilling");
-    let off = got[0].iter().zip(&want[0]).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+    assert_eq!(got.len(), 1);
+    assert_eq!(want.len(), 1);
+    let off = max_abs_diff(&got[0], &want[0]);
     assert!(off < 1e-3, "decision logits differed by {off}");
 
     s.check(&mut [&mut a, &mut b, &mut long]);
