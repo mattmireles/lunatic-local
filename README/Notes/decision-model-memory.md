@@ -7,6 +7,16 @@
 
 SystemOne decision models are memory-dominated and were not previously a dedicated footprint track. The concrete host-memory leads are in `NemotronDecisionGpu`; the first fixes are assigned to 01a2ce00 (M4) while M1, M2 Air, M5 and M6 collect stock and candidate rows.
 
+### Long-context priority (owner request, 2026-12-31)
+
+Nemotron-3.5-Decision-8B supports up to 131,072 input tokens; target 32K, 64K and 100K in addition to short states.
+
+- **Serve default:** GGUF `serve` currently defaults `--ctx` to 2048 and rejects longer decision inputs unless `--ctx` is raised. Decision-only models have no KV cache; default their accepted input to the model maximum (or otherwise eliminate the 2048 rejection footgun) while retaining explicit caps.
+- **Layout:** `StateSeesOwnQuestion` (checkpoint default) duplicates the full state per question; Q=8 at 32K packs 256K tokens. `StateSeesNoQuestions` shares the state once and is already ~3.3x faster at short context, but changes the attention mask and outputs. Measure accuracy and latency of both at 32K/64K/100K before changing any default.
+- **Workspace scaling:** `NdWorkspace::build` allocates many `cap_n`-sized F32/U32 buffers and grows to the next power of two (100K → `cap_n=131072`), so long inputs become tens of GiB of scratch. Chunk FFN/QKV/attention work or right-size buffers without changing precision.
+- **Attention cost:** bidirectional attention is quadratic and currently runs through `nemotron_decision_attn` with BQ=64/BK=32; profile its share at 32K/64K/100K and extend the Metal attention work to this kernel (NAX/Metal 4 tiles) without approximate attention.
+- **Owners:** M4/M5 run 32K/64K/100K Q=1/Q=8 rows (default vs `StateSeesNoQuestions`, workspace vs attention, TTFT/total, phys/RSS/wired); M6/M2 Air/M1 run 32K capacity rows after fixes; roofline lane extends attention kernel work after the current prefill kernel. Preserve precision and record decision outputs.
+
 ### Current code leads
 
 - `crates/model/src/nemotron_decision_gpu.rs:571` copies all of `token_embd.weight` into a host `Vec<u8>` (roughly 300–500 MiB for an 8B-class vocabulary); the GGUF tensor is already file-backed.
