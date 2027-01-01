@@ -119,6 +119,7 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | Nemotron-3.5-Decision-8B Q4_K_M, upstream/main `dfe334b9` (right-sized workspace), Q=1 | 8,035 tokens | 32,768 | 17.41 s | 1,555 MB | 5,721 MB |
 | Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to `58e12a46`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 8,035 tokens | 32,768 | 20.3 s stock -> 15.6 s kernel (medians of nine frozen cases; every case 1.27-1.32x faster) | — | ~5.9 GB resident, zero new swap-outs |
 | Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to `58e12a46`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 16,035 tokens | 32,768 | 56.9 s stock -> 39.8 s kernel (medians of nine frozen cases; every case faster, 1.42-1.46x) | — | ~5.9 GB resident, zero new swap-outs |
+| Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to `58e12a46`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 32,000 tokens | 32,768 | 184.2 s stock -> 121.6 s kernel (medians of nine frozen cases; every case 1.45-1.52x faster) | — | ~6.2 GB resident, zero new swap-outs |
 | Qwen4-35B-A3B UD-IQ4_XS | 60,000+ tokens | 62,048+ | not attempted: 30K already holds 22.7 GB of 32 GB | — | — |
 
 - The PR 452 gate script with the default StateSeesOwnQuestions layout could not run at 8K on
@@ -133,14 +134,17 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 - `phys_footprint` understates what the decision engine holds: about 9.3 GB stayed wired system-wide
   during the chunked 8K and 16K runs, and a 16K Q=8 run stalled with 13 GB wired while another session
   kept 7.9 GB in swap. Q=8 beyond 8K is not measurable on this Mac in that state.
-- Decision-8B with a 32,000-token state (Q=1) did not finish its first call within 12 minutes on this
-  32 GB Mac: the process wired about 11.5 GB while 5.9 GB sat in swap, so it thrashes instead of
-  running. Q=1 at 32K does not fit with the stock workspace sizing; it needs the chunked workspace.
+- Decision-8B with a 32,000-token state (Q=1) fits this 32 GB Mac. Correction (2027-01-01): an earlier
+  revision said it did not finish within 12 minutes, wired about 11.5 GB while 5.9 GB sat in swap, and
+  "does not fit with the stock workspace sizing". That run was competing with a leftover Decision-8B
+  server from this lane's own footprint measurement that held 7.5 GB of GPU memory; the stall was
+  memory contention from that process, not the workspace. With it stopped the full gate above ran at
+  about 6.2 GB resident with zero new swap-outs, and a stock 32K request takes about 184 s.
 - Both engines slow down by about 3x per doubling of the prompt length below 16K: attention
   dominates and runs far below the chip's multiply rate. The decision workspace adds about
   2 GB per 8K state tokens on top of the 5.8 GB mapping; the shared-state layout changes nothing
-  at Q=1. An earlier 32K-state call that did not finish in 5.5 minutes ran while another
-  process held the GPU and is not a result.
+  at Q=1. An earlier 32K-state call that did not finish in 5.5 minutes ran while a leftover
+  server from this lane's own measurement held the GPU and is not a result.
 
 ### Pull request state
 
@@ -191,8 +195,11 @@ post-scaling added to `qwen4_mm`. Inkling prefill spends 58% in the grouped expe
   of a probability can change its pick. The 8K row in the table above is the rerun on the same
   binary: median 20.3 s stock against 15.6 s kernel, no pick change, largest probability change
   0.0017. The kernel's advantage grows with the state length on this Mac (1.30x at 8K, 1.43x at
-  16K). The PR 452 paragraph further up records the older head `42ff7762` and is kept as history,
-  not as a current row. The 32K gate and eight-question runs above 8K are still unrun.
+  16K, 1.52x at 32K). At 32K the kernel keeps every pick; the two cases nearest the threshold (case
+  70 at 0.519 on stock, case 16 at 0.438) each move by under 0.001. The gate took about 84 minutes
+  end to end (nine stock requests, about 184 s each, then nine kernel requests, about 122 s each).
+  The PR 452 paragraph further up records the older head `42ff7762` and is kept as history, not as a
+  current row. Eight-question runs above 8K are still unrun.
 - Coding tier: Qwen4-35B-A3B beyond 30K does not fit this Mac; Qwen3.5-27B at long context is
   downloaded but its run stalled at about 19 GB wired.
 - The 16-row verify kernels: tile-shape changes move the 35 ms verify step by at most 5 percent and
