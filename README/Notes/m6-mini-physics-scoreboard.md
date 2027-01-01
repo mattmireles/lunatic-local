@@ -97,9 +97,7 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 - The PR 424 loader does not move this engine: it holds its own copy of `token_embd` and a
   full `n_tok x n_embd` host buffer. A 32K-token state did not finish its first call within
   4.5 minutes on this Mac while another session held the GPU outside the lock (about 128 MB
-  free, 2.3 GB swapped), so long-state rows still need a quiet machine. Caveat (2027-01-01):
-  an unfinished first call is also the signature of the first-request hang recorded below,
-  which reproduces with memory to spare, so memory pressure may not be the whole explanation.
+  free, 2.3 GB swapped), so long-state rows still need a quiet machine.
 - Answers are identical at both context sizes and with both loaders (`is_duplicate` 0.9991,
   `owner` billing, `urgency` 1.970, `refund_due` 0.9973, `prod_impact` 0.9976, `channel` phone,
   `priority` 1.958, `needs_eng` 0.842).
@@ -184,45 +182,47 @@ post-scaling added to `qwen4_mm`. Inkling prefill spends 58% in the grouped expe
 ### Next step
 
 - Decision tier on this Mac: the PR 452 gate is covered at an 8K state only (single-question
-  default layout and shared layout). The 16K and 32K gates, and eight-question runs above 8K, are
-  held by the Decision-8B first-request hang below, not only by memory; do not rerun them on any
-  Mac until it is fixed.
+  default layout and shared layout). The 16K and 32K gates, and eight-question runs above 8K, still
+  need a run on this Mac with the machine quiet: one 16K request completes here in 100.5 s.
 - Coding tier: Qwen4-35B-A3B beyond 30K does not fit this Mac; Qwen3.5-27B at long context is
   downloaded but its run stalled at about 19 GB wired.
 - The 16-row verify kernels: tile-shape changes move the 35 ms verify step by at most 5 percent and
   the per-thread dequantisation is the remaining cost, so a real gain needs a new small-M kernel.
 - Inkling's dense Q8 path needs a post-scaling variant of `qwen4_mm` before it can be exact.
 
-### Decision-8B requests hang on a fresh server (2027-01-01, `ff17b206` binary, M6)
+### Decision-8B first-request "hang" was a measurement fault (2027-01-01, correction)
 
-A fresh `serve` of Nemotron-3.5-Decision-8B Q4_K_M can stop answering decision requests. This is
-not the memory stall recorded above: it reproduces with about 3.3 GB free and no new swap-outs.
+An earlier revision of this note reported that a fresh Decision-8B server hangs its first request in
+a GPU wait. That report was wrong and is withdrawn. What was actually observed:
 
-- **What is seen.** `/v1/systemone` is logged as received, then never completes; `/status` keeps
-  `requests.submitted = 0`; the process sits at 0.2-1.7 percent CPU. A `sample` of the process
-  shows every worker blocked on the engine mutex inside `decisions::evaluate_decisions`, and the
-  lock holder parked in `NemotronDecisionGpu::eval_readout_hidden` ->
-  `NdWorkspace::submit` -> `Gpu::submit_recorded` -> `wait_shared_event`. Later requests queue
-  behind it forever. `SIGTERM` is ignored; the process needs `SIGKILL`.
-- **Reproduces without the gate.** One plain `serve --ctx 32768`, one request sent as soon as
-  `/v1/models` answers: a 16,035-token state (87,530-byte body) and a 40-token state that fits the
-  initial 256-token workspace both hang. Workspace growth is therefore not the trigger.
-- **The same request can succeed.** The byte-identical 16K body sent to a server that had been idle
-  for about five minutes returned in 100.5 s (`is_duplicate` 0.003429), with zero new swap-outs.
-- **Metal 4 is how it becomes permanent, not why it starts.** On the Metal 4 path
-  (`crates/vk/objc/metal_rt.mm`, `submit_recorded_impl_locked`) the submit commits one command
-  buffer, asks the queue to signal the shared event, and `wait_shared_event` blocks with
-  `DISPATCH_TIME_FOREVER`; nothing checks the command buffer status. `LUNATIC_METAL4=0` takes the
-  Metal 3 path, which does check the status after `waitUntilCompleted`, but the same request still
-  did not complete in 30 minutes, so the engine's GPU work for the request is not finishing on
-  either path.
-- **Not the cause, as far as tested:** the gate script, a settle delay after readiness, request
-  content, workspace growth, and free memory at launch. A second Decision-8B server from another
-  session (started about six hours earlier, holding 7.2 GB of GPU memory) also closed a 40-token
-  request without a response.
-- **Open:** the trigger. The one success was served by a server that had idled for minutes and
-  ran while that second server was still resident; every hang was a request soon after startup.
-  Evidence and the reproduction script: `tmp/m6/gate/out/hang/` on the M6 (untracked).
+- **Reproduction with separate log files.** A fresh `serve --ctx 32768` (binary rebuilt from
+  `6ee65cf5`) answers a 40-token `/v1/systemone` request sent as soon as `/v1/models` answers in
+  0.27 s (`is_duplicate` 0.999027), with Metal 4 on. The same request sent through the real
+  `serve::http::serve_with_opts` in-process returns HTTP 200 in 0.28 s.
+- **Why it looked like a hang.** The reproduction script pointed the server's stdout and the probe's
+  result at the same file. The server holds the file open without append mode, so its later writes
+  overwrote the probe's line. The script then also treated `/status` as proof: this server does not
+  count decision requests (`requests.submitted` stays 0 after a successful `/v1/systemone`), so a
+  zero counter was never evidence of a hang. In the three runs that were read as hangs (Metal 4 on,
+  `LUNATIC_METAL4=0`, `LUNATIC_METAL4=0 LUNATIC_MSL3=1`) the script finished 5-6 s after the request
+  arrived, which a 300 s hang could not have done.
+- **What is still true.** The 16K single-question gate did not complete on this Mac in the first
+  attempt of the day: its client sat for over six minutes while one probe request, sent to the same
+  server from another process, returned in 100.5 s. A `sample` of that server showed one worker
+  inside `NemotronDecisionGpu::eval_readout_hidden` -> `NdWorkspace::submit` ->
+  `Gpu::submit_recorded` -> `wait_shared_event`. That sample was taken while my probe was in flight,
+  so it is consistent with a 16K readout in progress rather than a stuck one. Whether the 16K gate
+  client's own request ever ran was not determined before the server was stopped.
+- **The Metal 4 wait has no timeout.** `wait_shared_event` (`crates/vk/objc/metal_rt.mm`) blocks
+  with `DISPATCH_TIME_FOREVER` and the Metal 4 submit does not check the command buffer status. That
+  is a real robustness gap (a lost signal would hang the server until `SIGKILL`), but no run on this
+  Mac has been shown to hit it.
+- **Established on the way, and kept:** `crates/serve/tests/nemotron_decision_replay.rs` replays a
+  `/v1/systemone` body through the server's parser, prompt builder and eval on the real model
+  (94 state tokens + one 75-token suffix, 169 packed; 0.29 s direct, 0.32 s on a Tokio blocking
+  worker, 0.35 s after a 120 s idle, 0.28 s through `serve_with_opts`). The engine suite
+  `crates/model/tests/nemotron_decision.rs` passes (6 tests), and its `real_8b` test passes on the
+  Q4_K_M model against the CPU reference (cosine 1.000000, max diff 0.0055).
 
 ### Related Guides
 
