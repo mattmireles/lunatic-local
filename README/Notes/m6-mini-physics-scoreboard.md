@@ -109,6 +109,7 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | Nemotron-3.5-Decision-8B Q4_K_M, Q=1 | 8,035 tokens | 32,768 | 17.75 s (`StateSeesNoQuestions` 18.13 s) | 2,293 MB | 6,083 MB |
 | Nemotron-3.5-Decision-8B Q4_K_M, Q=1 | 16,035 tokens | 32,768 | 50.07 s (`StateSeesNoQuestions` 50.89 s) | 4,187 MB | 6,583 MB |
 | Qwen3.5-4B Q4_K_M | 30,000 tokens | 32,048 | 55.5 s (about 540 tok/s) | 3,403 MB | 3,956 MB |
+| Qwen3.5-4B Q4_K_M, upstream `9b5f3a26` + PR 424 GDN NAX | 30,000 tokens | 32,048 | 53.0 s | 2,611 MB | 3,893 MB |
 | Qwen3.5-4B Q4_K_M | 60,000 tokens | 62,048 | 191.6 s | 5,527 MB | 4,986 MB |
 | Qwen4-35B-A3B UD-IQ4_XS | 30,000 tokens | 32,048 | 10.9 s (about 2,750 tok/s) | 22,680 MB | 16,829 MB |
 | Qwen3.5-9B Q4_K_M | 30,000 tokens | 32,048 | 66.6 s (`LUNATIC_ATTN_NAX` 38.0 s) | 3,400 MB | 6,745 MB |
