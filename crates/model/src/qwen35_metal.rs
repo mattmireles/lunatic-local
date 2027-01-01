@@ -240,10 +240,75 @@ struct LoadedDFlash {
     runner: DFlashGpu,
 }
 
+/// Decision rows of verified blocks that the exact-greedy rescore touched, since the engine
+/// opened or the last `reset_exact_rescore_stats`.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct ExactRescoreStats {
+    /// Rows whose two best logits were compared against the margin.
+    pub rows: u64,
+    /// Rows recomputed with the single-token step.
+    pub rescored: u64,
+    /// Rescored rows whose best token differs from the batched row's best token.
+    pub flips: u64,
+    /// Largest difference between a batched FP16 logit and the single-token step's FP32
+    /// logit at the single-token step's two best tokens, over every rescored row.
+    pub max_delta: f32,
+}
+
+/// The two largest values of an FP32 logit row and the tokens that carry them.
+fn top_two_f32(row: &[f32]) -> (usize, f32, usize, f32) {
+    let mut b = (0usize, f32::NEG_INFINITY);
+    let mut s = (0usize, f32::NEG_INFINITY);
+    for (i, &v) in row.iter().enumerate() {
+        if v > b.1 {
+            s = b;
+            b = (i, v);
+        } else if v > s.1 {
+            s = (i, v);
+        }
+    }
+    (b.0, b.1, s.0, s.1)
+}
+
+/// Two logits of a batched verify row closer than this are decided by the single-token step
+/// instead of the batched row (`Qwen35MetalEngine::exact_main_decisions`). The batched pass
+/// writes FP16 logits and sums each projection over a different order from the single-token
+/// step, so a near tie can rank the other way and the greedy text then leaves plain decode.
+/// `LUNATIC_EXACT_GREEDY_MARGIN` overrides it; `0` keeps every batched decision.
+pub const EXACT_GREEDY_MARGIN: f32 = 0.25;
+
+/// Value of the largest and of the second-largest logit of an FP16 row. The scan orders by a
+/// flipped-sign key that is monotonic for IEEE values and converts only the two winners, so a
+/// row of 250,000 logits costs about a fifth of a millisecond.
+fn top_two_f16(row: &[u16]) -> (f32, f32) {
+    let key = |b: u16| if b & 0x8000 == 0 { (b | 0x8000) as u32 } else { !(b as u32) & 0x7FFF };
+    let mut best = 0u32;
+    let mut second = 0u32;
+    let mut best_bits = 0u16;
+    for &b in row {
+        let k = key(b);
+        if k > best {
+            second = best;
+            best = k;
+            best_bits = b;
+        } else if k > second {
+            second = k;
+        }
+    }
+    let val = |b: u16| half::f16::from_bits(b).to_f32();
+    (val(best_bits), val((!second) as u16))
+}
+
 pub struct Qwen35MetalEngine {
     pub cfg: Config,
     pub dec: GpuDecode,
     pub pf: GpuPrefill,
+    exact_margin: f32,
+    exact_stats: ExactRescoreStats,
+    /// Recurrent state at the start of the block being rescored.
+    rescore_bak: Option<Buf>,
+    /// Whether `rescore_bak` holds the current block's start state.
+    rescore_saved: bool,
     dflash: Option<LoadedDFlash>,
     cache: GpuHistoryCache,
     active_bank: Option<usize>,
@@ -455,6 +520,14 @@ impl Qwen35MetalEngine {
             governor: SpecGovernor::new(),
             think_tok_id,
             p_min: 0.26,
+            exact_margin: std::env::var("LUNATIC_EXACT_GREEDY_MARGIN")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(EXACT_GREEDY_MARGIN),
+            exact_stats: ExactRescoreStats::default(),
+            rescore_bak: None,
+            rescore_saved: false,
         };
 
         // Warm Metal 4 PSOs and `.qsc` pages once at startup so the first HTTP request pays zero JIT/fault latency.
@@ -1626,6 +1699,176 @@ impl Qwen35MetalEngine {
     /// scoring 16-row slices lazily so early rejections skip remaining vocabulary projections, and committing
     /// 100%-accepted bursts in `0.00 ms` with zero rollback!
     #[allow(clippy::too_many_arguments)]
+    /// The single-token step rescore for one verified block, public for tests and logs.
+    pub fn exact_rescore_stats(&self) -> ExactRescoreStats {
+        self.exact_stats
+    }
+
+    /// see `exact_rescore_stats`
+    pub fn reset_exact_rescore_stats(&mut self) {
+        self.exact_stats = ExactRescoreStats::default();
+    }
+
+    /// Overrides the near-tie margin (`0` keeps every batched decision).
+    pub fn set_exact_margin(&mut self, margin: f32) {
+        self.exact_margin = margin;
+    }
+
+    /// On macOS with `d_state == 128` the verify trunk leaves the recurrent state alone and
+    /// `restore_accepted_tree` adds the replayed rows to it. A rescore starts from an
+    /// intermediate cut, so the block's start state is saved once and put back afterwards.
+    fn rescore_uses_delta(&self) -> bool {
+        cfg!(target_os = "macos") && self.dec.cfg.d_state == 128
+    }
+
+    fn rescore_start(&mut self, gpu: &Gpu) -> Result<()> {
+        if !self.rescore_uses_delta() {
+            return Ok(());
+        }
+        if self.rescore_bak.is_none() {
+            self.rescore_bak = Some(gpu.alloc(self.pf.ssm_bytes.max(16))?);
+        }
+        let bak = self.rescore_bak.as_ref().expect("rescore buffer");
+        let ssm = &self.dec.keep[self.dec.i_ssm];
+        if self.rescore_saved {
+            gpu.run_items(&[Item::Copy(bak, 0, ssm, 0, self.pf.ssm_bytes)], 1)?;
+        } else {
+            gpu.run_items(&[Item::Copy(ssm, 0, bak, 0, self.pf.ssm_bytes)], 1)?;
+            self.rescore_saved = true;
+        }
+        Ok(())
+    }
+
+    /// Puts the block's start state back; the caller's `restore_accepted_tree` follows.
+    fn rescore_finish(&mut self, gpu: &Gpu) -> Result<()> {
+        if self.rescore_uses_delta() && self.rescore_saved {
+            let bak = self.rescore_bak.as_ref().expect("rescore buffer");
+            let ssm = &self.dec.keep[self.dec.i_ssm];
+            gpu.run_items(&[Item::Copy(bak, 0, ssm, 0, self.pf.ssm_bytes)], 1)?;
+        }
+        self.rescore_saved = false;
+        Ok(())
+    }
+
+    /// Single-token steps for `tokens` at `first_pos ..`, starting from the state after the
+    /// first `start` rows of the block of `ver_len` rows at `pos`. Returns the greedy token
+    /// after the last step: the decision plain decode makes.
+    fn rescore_steps(
+        &mut self,
+        gpu: &Gpu,
+        g: &Gguf,
+        pos: u32,
+        ver_len: usize,
+        start: usize,
+        tokens: &[u32],
+        first_pos: u32,
+    ) -> Result<u32> {
+        self.rescore_start(gpu)?;
+        self.pf.restore_accepted_tree(&self.dec, gpu, start, ver_len, pos, None)?;
+        let mut am = 0u32;
+        for (i, &t) in tokens.iter().enumerate() {
+            let (a, _) = self.dec.step(gpu, g, t, first_pos + i as u32)?;
+            am = a;
+        }
+        Ok(am)
+    }
+
+    /// `row` is the batched FP16 row the decision was taken from.
+    fn note_rescore(&mut self, row: &[u16], batched: u32, rescored: u32) {
+        self.exact_stats.rescored += 1;
+        if rescored != batched {
+            self.exact_stats.flips += 1;
+        }
+        let (t1, _, t2, _) = top_two_f32(self.read_m1_logits_slice());
+        let f16_at = |t: usize| half::f16::from_bits(row[t]).to_f32();
+        let d = (f16_at(t1) - self.read_m1_logits_slice()[t1])
+            .abs()
+            .max((f16_at(t2) - self.read_m1_logits_slice()[t2]).abs());
+        if d > self.exact_stats.max_delta {
+            self.exact_stats.max_delta = d;
+        }
+    }
+
+    /// The target's greedy token at rows `0..=d` of the main chain of a block verified at `pos`
+    /// (`req[0]` is the token already emitted, `preds` the batched argmax per row). Rows are
+    /// decided up to and including the first draft they reject; a row whose two best logits
+    /// are closer than `exact_margin` is rescored with the single-token step. The recurrent
+    /// state is left as the block's start state for the caller's restore.
+    fn exact_main_decisions(
+        &mut self,
+        gpu: &Gpu,
+        g: &Gguf,
+        req: &[u32],
+        preds: &[u32],
+        d: usize,
+        pos: u32,
+        ver_len: usize,
+    ) -> Result<Vec<u32>> {
+        let mut out = preds[..d + 1].to_vec();
+        let vocab = self.dec.vocab as usize;
+        for j in 0..=d {
+            // The verify logits buffer is a stable allocation that the single-token step does not
+            // write, so its rows are re-read through the pointer after that step.
+            let row_ptr = self.pf.logits_spec_f16_row(j, vocab).as_ptr();
+            let (hi, lo) = top_two_f16(unsafe { std::slice::from_raw_parts(row_ptr, vocab) });
+            self.exact_stats.rows += 1;
+            if hi - lo < self.exact_margin {
+                let am = self.rescore_steps(gpu, g, pos, ver_len, j, &req[j..=j], pos + j as u32)?;
+                self.note_rescore(unsafe { std::slice::from_raw_parts(row_ptr, vocab) }, preds[j], am);
+                out[j] = am;
+            }
+            if j == d || out[j] != req[1 + j] {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// The target's greedy token at alternate row `a` of a two-branch block: rows `req[lm ..= lm + a]`
+    /// fed after the first `pb + 1` main rows, from the state a single-token pass leaves.
+    fn exact_alt_decision(
+        &mut self,
+        gpu: &Gpu,
+        g: &Gguf,
+        req: &[u32],
+        preds: &[u32],
+        lm: usize,
+        pb: usize,
+        a: usize,
+        pos: u32,
+        ver_len: usize,
+    ) -> Result<u32> {
+        let row_ptr = self.pf.logits_spec_f16_row(lm + a, self.dec.vocab as usize).as_ptr();
+        let (hi, lo) = top_two_f16(unsafe { std::slice::from_raw_parts(row_ptr, self.dec.vocab as usize) });
+        self.exact_stats.rows += 1;
+        if hi - lo >= self.exact_margin {
+            return Ok(preds[lm + a]);
+        }
+        let am = self.rescore_steps(gpu, g, pos, ver_len, pb + 1, &req[lm..=lm + a], pos + pb as u32 + 1)?;
+        self.note_rescore(unsafe { std::slice::from_raw_parts(row_ptr, self.dec.vocab as usize) }, preds[lm + a], am);
+        Ok(am)
+    }
+
+    /// The target's greedy token after the single row of a one-token verify.
+    fn exact_single_decision(
+        &mut self,
+        gpu: &Gpu,
+        g: &Gguf,
+        token: u32,
+        batched: u32,
+        pos: u32,
+    ) -> Result<u32> {
+        let row_ptr = self.pf.logits_spec_f16_row(0, self.dec.vocab as usize).as_ptr();
+        let (hi, lo) = top_two_f16(unsafe { std::slice::from_raw_parts(row_ptr, self.dec.vocab as usize) });
+        self.exact_stats.rows += 1;
+        if hi - lo >= self.exact_margin {
+            return Ok(batched);
+        }
+        let am = self.rescore_steps(gpu, g, pos, 1, 0, &[token], pos)?;
+        self.note_rescore(unsafe { std::slice::from_raw_parts(row_ptr, self.dec.vocab as usize) }, batched, am);
+        Ok(am)
+    }
+
     fn verify_wide_burst_step(
         &mut self,
         gpu: &Gpu,
@@ -1851,7 +2094,13 @@ impl Qwen35MetalEngine {
                         .pf
                         .verify_batch_tree_opts(&self.dec, gpu, g, &[pending], pos, None, greedy)?;
                     let nxt = if greedy {
-                        preds[0]
+                        if self.exact_margin > 0.0 {
+                            let am = self.exact_single_decision(gpu, g, pending, preds[0], pos)?;
+                            self.rescore_finish(gpu)?;
+                            am
+                        } else {
+                            preds[0]
+                        }
                     } else {
                         sample::sample_f16(self.pf.logits_spec_f16_row(0, vocab), &scfg, &mut rng)
                     };
@@ -1997,24 +2246,40 @@ impl Qwen35MetalEngine {
                 let step_acc: usize;
 
                 if greedy {
+                    let main = if self.exact_margin > 0.0 {
+                        Some(self.exact_main_decisions(gpu, g, &req, &preds, d_main, pos, ver_len)?)
+                    } else {
+                        None
+                    };
+                    let at = |main: &Option<Vec<u32>>, j: usize| main.as_ref().map_or(preds[j], |m| m[j]);
                     let mut k_acc = 0usize;
                     for j in 0..d_main {
-                        if req[1 + j] == preds[j] {
+                        if req[1 + j] == at(&main, j) {
                             k_acc += 1;
                         } else {
                             break;
                         }
                     }
                     if let Some((lm, pb)) = branch {
-                        if k_acc == pb && preds[pb] == req[lm] {
+                        if k_acc == pb && at(&main, pb) == req[lm] {
                             let l_alt = ver_len - lm;
+                            let mut alt_dec: Vec<u32> = Vec::with_capacity(l_alt);
                             let mut k_alt = 1usize;
                             for aj in 0..l_alt.saturating_sub(1) {
-                                if req[lm + 1 + aj] == preds[lm + aj] {
+                                let target = if self.exact_margin > 0.0 {
+                                    self.exact_alt_decision(gpu, g, &req, &preds, lm, pb, aj, pos, ver_len)?
+                                } else {
+                                    preds[lm + aj]
+                                };
+                                alt_dec.push(target);
+                                if req[lm + 1 + aj] == target {
                                     k_alt += 1;
                                 } else {
                                     break;
                                 }
+                            }
+                            if self.exact_margin > 0.0 {
+                                self.rescore_finish(gpu)?;
                             }
                             let mut emitted_pb = 0usize;
                             for &dt in &req[1..1 + pb] {
@@ -2041,10 +2306,18 @@ impl Qwen35MetalEngine {
                             if emitted_alt > 0 {
                                 alt_commit = Some((lm, pb, emitted_alt));
                                 step_acc = pb + emitted_alt;
-                                next_pending = preds[lm + emitted_alt - 1];
+                                // A one-token alternate has no draft row to compare, so its own
+                                // decision row was not visited by the loop above.
+                                next_pending = if alt_dec.len() >= emitted_alt {
+                                    alt_dec[emitted_alt - 1]
+                                } else if self.exact_margin > 0.0 {
+                                    self.exact_alt_decision(gpu, g, &req, &preds, lm, pb, emitted_alt - 1, pos, ver_len)?
+                                } else {
+                                    preds[lm + emitted_alt - 1]
+                                };
                             } else {
                                 step_acc = emitted_pb;
-                                next_pending = preds[emitted_pb];
+                                next_pending = at(&main, emitted_pb.min(d_main));
                             }
                         } else {
                             let mut kept = 0usize;
@@ -2058,7 +2331,10 @@ impl Qwen35MetalEngine {
                                 }
                             }
                             step_acc = kept;
-                            next_pending = preds[kept];
+                            next_pending = at(&main, kept);
+                        }
+                        if self.exact_margin > 0.0 {
+                            self.rescore_finish(gpu)?;
                         }
                     } else {
                         let mut kept = 0usize;
@@ -2072,7 +2348,10 @@ impl Qwen35MetalEngine {
                             }
                         }
                         step_acc = kept;
-                        next_pending = preds[kept];
+                        next_pending = at(&main, kept);
+                        if self.exact_margin > 0.0 {
+                            self.rescore_finish(gpu)?;
+                        }
                     }
                 } else {
                     let mut kept = 0usize;
@@ -2291,9 +2570,17 @@ impl Qwen35MetalEngine {
                     let mut stopped = false;
 
                     let (step_acc, next_pending) = if greedy {
+                        let main = if self.exact_margin > 0.0 {
+                            let m = self.exact_main_decisions(gpu, g, &req, &preds, d_main, pos, ver_len)?;
+                            self.rescore_finish(gpu)?;
+                            Some(m)
+                        } else {
+                            None
+                        };
+                        let at = |j: usize| main.as_ref().map_or(preds[j], |m| m[j]);
                         let mut kept = 0usize;
                         for j in 0..d_main {
-                            if req[1 + j] == preds[j] {
+                            if req[1 + j] == at(j) {
                                 let dt = req[1 + j];
                                 step_tokens.push(dt);
                                 kept += 1;
@@ -2306,7 +2593,7 @@ impl Qwen35MetalEngine {
                                 break;
                             }
                         }
-                        (kept, preds[kept])
+                        (kept, at(kept))
                     } else {
                         let mut kept = 0usize;
                         let mut bonus_or_rep: Option<u32> = None;
