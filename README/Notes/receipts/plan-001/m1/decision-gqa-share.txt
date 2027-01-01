@@ -1,0 +1,14 @@
+
+running 1 test
+test decision_gqa_share_probe ... n=257 variant=0 groups=320 sample_ms=1.6945,1.3174 best_ms=1.3174 differing_words=0/526336
+n=257 variant=1 groups=192 sample_ms=1.0026,1.0007 best_ms=1.0007 differing_words=0/526336
+n=512 variant=0 groups=512 sample_ms=6.1817,6.1509 best_ms=6.1509 differing_words=0/1048576
+n=512 variant=1 groups=352 sample_ms=5.0832,5.0435 best_ms=5.0435 differing_words=0/1048576
+n=2048 variant=0 groups=2048 sample_ms=96.8382,101.0703 best_ms=96.8382 differing_words=0/4194304
+n=2048 variant=1 groups=1376 sample_ms=78.5185,78.3679 best_ms=78.3679 differing_words=0/4194304
+n=4096 variant=0 groups=4096 sample_ms=407.1768,403.9633 best_ms=403.9633 differing_words=0/8388608
+n=4096 variant=1 groups=2736 sample_ms=317.1379,318.7067 best_ms=317.1379 differing_words=0/8388608
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.06s
+

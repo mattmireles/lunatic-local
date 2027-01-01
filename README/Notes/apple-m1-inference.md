@@ -136,6 +136,17 @@ At 4,096 tokens the stock kernel delivers about one-third of the 2.1–2.2 TFLOP
 
 To reproduce, use a scratch checkout of `41130dbe`, save the original `nemotron_decision_attn.metal` to a separate path, apply the [experiment patch](receipts/plan-001/m1/decision-staging.patch), and copy the [probe](receipts/plan-001/m1/decision_staging_probe.rs) into `crates/model/tests/`. Run `ND_STOCK_MSL=/absolute/path/to/stock.metal cargo test --locked --release --features metal -p model --test decision_staging_probe -- --nocapture`. [Raw samples](receipts/plan-001/m1/decision-staging.txt).
 
+**Share K/V staging across two GQA heads.** The stock kernel stages each K and V block for 32 query rows of one head. Two heads in the same GQA group can use the same staged keys and values: the scratch kernel processes 24 query rows per head, 48 per group, with 384 threads instead of 256. It keeps 8×8 matrix fragments, 32-key softmax blocks, both key spans and the per-row accumulation order. Metal reports 31,680 static threadgroup bytes versus 23,936 for stock, both under the 32,768 B limit on base M1. The 4,096-token case needs 2,736 rather than 4,096 groups; each stages the same number of key/value blocks, so it removes 33.2% of those staging operations, not a measured fraction of DRAM traffic.
+
+| Synthetic input | Stock | Shared K/V | Packed output diffs |
+| --- | ---: | ---: | ---: |
+| 257 tokens, nonaligned/two-span/empty-key segments | 1.317 ms | 1.001 ms | 0 / 526,336 |
+| 512 tokens, full attention | 6.151 ms | 5.044 ms | 0 / 1,048,576 |
+| 2,048 tokens, full attention | 96.838 ms | 78.368 ms | 0 / 4,194,304 |
+| 4,096 tokens, full attention | 403.963 ms | 317.138 ms | 0 / 8,388,608 |
+
+Base M1 Metal 4, stock `41130dbe`, one layer, better of two warmed eight-dispatch means per arm in ABBA order. The 18–22% reduction on full attention is kernel-only. No model, other-chip, occupancy or production claim. Use the same scratch instructions as above with the [GQA patch](receipts/plan-001/m1/decision-gqa-share.patch) and `--test decision_gqa_share_probe` after copying the [probe](receipts/plan-001/m1/decision_gqa_share_probe.rs). [Raw samples](receipts/plan-001/m1/decision-gqa-share.txt).
+
 **Final-layer query pruning, direct proof.** The layers before the last attention need the full bidirectional state. After the last attention, projection, residuals, RMSNorm and MLP are row-local; only readout rows feed the output head. Keep full K/V and both key spans, but dispatch only the original query tiles containing readouts. Keep their original starts and partial ends. On base M1 Metal 4, stock `41130dbe`, every retained packed word matched and pruned rows kept their sentinels. An additional case covered nonaligned ranges, out-of-order positions, and multiple or duplicate readouts in a tile.
 
 | Layout | Packed tokens | Query tiles | Full → pruned attention |
