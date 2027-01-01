@@ -147,3 +147,11 @@ One process on `666df42c`, model `00fe7986…`, explicit context 104,000, file s
 | 100,000 / 65,532 | 1,813.114 / 1,825.965 s | 7,103.12 / 5,969.59 MiB | 12,008.03 MiB (+722.66 within rung) | 4,928 / 0 | `acee4867…` (16 tokens) |
 
 All three rungs completed without a prior-prefix miss or system swap-out growth. The 100K row processed 34,468 new prompt tokens on top of the reused conversation; it is an active-context capacity result, not a 100K cold prefill, an HTTP latency result, or proof that a second long conversation fits.
+
+### Exact prefill: distinguish wide chunks from warm suffixes
+
+[PR #458](https://github.com/lunaroute/lunatic-local/pull/458) overlaps V staging with softmax in the existing Metal prefill loop and deletes one threadgroup barrier per 16 keys. Seven direct M1 cases matched all 265,216 output half values bit-for-bit, and three real Qwen3.5 replay/DFlash tests passed. Kernel-only A/B/B/A timings: 16K keys 23.29–23.31 → 22.99–23.07 ms; 64K keys 92.56–93.58 → 91.81–91.96 ms. No end-to-end speed claim.
+
+Holding all query matrix fragments in registers across key tiles was exact but slower on the same M1 microbenchmark: 16K keys 22.81–22.82 → 24.60–24.90 ms and 64K keys 90.33–90.66 → 97.74–97.76 ms versus #458. The prototype was discarded.
+
+The [#445 copied-weight r2 arm](https://github.com/lunaroute/lunatic-local/pull/445) independently measured 23% and 19% higher M1 cold prefill throughput at 512 and 4,096 tokens. At the exact `4e6355ca` ref on M1, copies off/on produced identical answers, cache usage and finish reasons in all three real short requests (`2b67014c…`). With `--ctx 104000`, cold TTFT fell 10.102 → 8.585 s, but the 48- and 40-uncached-token append turns rose from 0.867/0.867 to 1.101/1.091 s. Sampled system wired high-water rose by about 106 MiB, with no swap-outs in either arm. These are one-pair latency and memory readings. Do not enable it by default on M1 before the short-chunk quantized fallback is qualified; do not infer 8 GiB fit from this 16 GiB run.
