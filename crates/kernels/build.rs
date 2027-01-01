@@ -318,6 +318,7 @@ fn main() {
         "qwen4_prefill_int8_nax",
         "attn_split",
         "attn_nax",
+        "ink_attn_prefill32",
         "qwen4_qsa_fa_nax",
         "qwen4_pf_ops_nax",
         "cohere_asr_ops",

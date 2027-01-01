@@ -2729,7 +2729,16 @@ impl InklingGpu {
             .map(|v| v.clamp(1, max_safe_cap))
             .unwrap_or(default_cap.min(max_safe_cap));
         let moe_tile_m: u32 = if gpu.coop_mat_i8_rdna3 { 128 } else { 32 };
-        let attn_br: u32 = if gpu.coop_mat_f16 && gpu.coop_mat_i8_rdna3 { 64 } else { 16 };
+        let use_br32 = cfg!(target_os = "macos")
+            && !(gpu.coop_mat_f16 && gpu.coop_mat_i8_rdna3)
+            && std::env::var("LUNATIC_INK_ATTN_BR32").ok().as_deref() == Some("1");
+        let attn_br: u32 = if use_br32 {
+            32
+        } else if gpu.coop_mat_f16 && gpu.coop_mat_i8_rdna3 {
+            64
+        } else {
+            16
+        };
         let cfg = &self.cfg;
         let e = cfg.n_embd;
         let nh = cfg.n_head;
@@ -3159,14 +3168,25 @@ impl InklingGpu {
             ops.push(PrefillOp::PerTok { pi: p_clip_q, push: ink_op_push(OP_L2_CLIP, hd as u32, 1, use_tau, 0, 0, cfg.qk_clip, 1.0), gx: nh as u32, mul8: false, bar: false });
             ops.push(PrefillOp::PerTok { pi: p_clip_r, push: ink_op_push(OP_L2_CLIP, n_rel as u32, 1, use_tau, 0, 0, cfg.relative_clip, 1.0), gx: nh as u32, mul8: false, bar: false });
 
-            let p_att = push_pipe(
-                &mut pipes,
-                pipe_ink_attn_prefill(
-                    gpu, &bufs[i_q], &bufs[i_r], &self.keep[i_kc], &self.keep[i_vc],
-                    &self.keep[pl.i_rel_bias], &bufs[i_sinks], &bufs[i_attn_out], &bufs[i_frame],
-                    &bufs[i_gate], &bufs[i_q8_attn], &bufs[i_sa_attn],
-                )?,
-            );
+            let p_att = if use_br32 {
+                push_pipe(
+                    &mut pipes,
+                    pipe_ink_attn_prefill32(
+                        gpu, &bufs[i_q], &bufs[i_r], &self.keep[i_kc], &self.keep[i_vc],
+                        &self.keep[pl.i_rel_bias], &bufs[i_sinks], &bufs[i_attn_out], &bufs[i_frame],
+                        &bufs[i_gate], &bufs[i_q8_attn], &bufs[i_sa_attn],
+                    )?,
+                )
+            } else {
+                push_pipe(
+                    &mut pipes,
+                    pipe_ink_attn_prefill(
+                        gpu, &bufs[i_q], &bufs[i_r], &self.keep[i_kc], &self.keep[i_vc],
+                        &self.keep[pl.i_rel_bias], &bufs[i_sinks], &bufs[i_attn_out], &bufs[i_frame],
+                        &bufs[i_gate], &bufs[i_q8_attn], &bufs[i_sa_attn],
+                    )?,
+                )
+            };
             let p_att_ragged = push_pipe(
                 &mut pipes,
                 pipe_ink_attn_spec(

@@ -31,6 +31,10 @@ pub const GEMM_MISC_MOE_WMMA_SPV: &[u8] = include_bytes!(concat!(env!("OUT_DIR")
 pub const INK_OPS_SPV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ink_ops.spv"));
 pub const INK_ATTN_SPV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ink_attn.spv"));
 pub const INK_ATTN_PREFILL_SPV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ink_attn_prefill.spv"));
+#[cfg(target_os = "macos")]
+pub const INK_ATTN_PREFILL32_SPV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ink_attn_prefill32.spv"));
+#[cfg(not(target_os = "macos"))]
+pub const INK_ATTN_PREFILL32_SPV: &[u8] = &[];
 pub const INK_ATTN_PREFILL_WMMA_SPV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ink_attn_prefill_wmma.spv"));
 pub const INK_KV_PREP_SPV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ink_kv_prep.spv"));
 pub const DSPARK_OPS_SPV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dspark_ops.spv"));
@@ -1095,6 +1099,47 @@ pub fn pipe_ink_attn_spec(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// 32-query/WG variant of `pipe_ink_attn_prefill` with the same math and
+/// exact per-warp reduction order; doubles K/V reuse per threadgroup.
+#[cfg(target_os = "macos")]
+#[allow(clippy::too_many_arguments)]
+pub fn pipe_ink_attn_prefill32(
+    gpu: &Gpu,
+    b0: &Buf,
+    b1: &Buf,
+    k_cache: &Buf,
+    v_cache: &Buf,
+    rel_bias: &Buf,
+    sinks: &Buf,
+    out: &Buf,
+    frame: &Buf,
+    gate: &Buf,
+    q8_out: &Buf,
+    sa_out: &Buf,
+) -> Result<Pipe> {
+    let bufs = [b0, b1, k_cache, v_cache, rel_bias, sinks, out, frame, gate, q8_out, sa_out];
+    gpu.new_pipe(INK_ATTN_PREFILL32_SPV, &bufs, 40, 512, &[])
+}
+
+#[cfg(not(target_os = "macos"))]
+#[allow(clippy::too_many_arguments)]
+pub fn pipe_ink_attn_prefill32(
+    gpu: &Gpu,
+    b0: &Buf,
+    b1: &Buf,
+    k_cache: &Buf,
+    v_cache: &Buf,
+    rel_bias: &Buf,
+    sinks: &Buf,
+    out: &Buf,
+    frame: &Buf,
+    gate: &Buf,
+    q8_out: &Buf,
+    sa_out: &Buf,
+) -> Result<Pipe> {
+    pipe_ink_attn_prefill(gpu, b0, b1, k_cache, v_cache, rel_bias, sinks, out, frame, gate, q8_out, sa_out)
+}
+
 pub fn pipe_ink_attn_prefill(
     gpu: &Gpu,
     b0: &Buf,

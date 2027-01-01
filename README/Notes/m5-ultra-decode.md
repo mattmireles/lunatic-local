@@ -283,3 +283,13 @@ full/SWA split are retained; the NAX experiment is not enabled.
 perf_inkling --model /path/Inkling-2-Mini-UD-IQ4_XS.gguf \
   --pp 33280 --profile-pos 32768 --profile
 ```
+
+### Inkling exact 32-query prefill tile (2027-01-01)
+
+The M5 scalar/SIMD-group Inkling prefill kernel has an opt-in 32-query variant
+(`ink_attn_prefill32.metal`, `LUNATIC_INK_ATTN_BR32=1`) that keeps the same
+per-warp math and reduction order as the 16-query kernel but doubles K/V reuse
+per threadgroup (512 threads, 24 KiB threadgroup memory). It is not an NAX or
+precision change: full and SWA synthetic tests compare the production Q8 bytes
+and scales exactly (`ink_attn_br32_parity`). Timing on the quiet M5 Ultra is
+pending the current GPU reservation; until then it stays opt-in.
