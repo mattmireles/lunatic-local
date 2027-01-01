@@ -111,6 +111,7 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | Qwen3.5-4B Q4_K_M | 30,000 tokens | 32,048 | 55.5 s (about 540 tok/s) | 3,403 MB | 3,956 MB |
 | Qwen3.5-4B Q4_K_M, upstream `9b5f3a26` + PR 424 GDN NAX | 30,000 tokens | 32,048 | 53.0 s | 2,611 MB | 3,893 MB |
 | Qwen3.5-4B Q4_K_M, fork `e11e98cd`, same-binary pair, `LUNATIC_ATTN_NAX` off against on (off, on, on, off; fresh server each run; context 32,048) | 8,000 / 30,000 characters | 32,048 | 8K: 6,824 / 6,884 ms off, 4,680 / 4,707 ms on. 30K: 52,729 / 52,840 ms off, 24,012 / 24,681 ms on | — | each arm repeats within 1%; reply identical across all eight runs on this prompt |
+| Qwen3.5-4B Q4_K_M, fork `e11e98cd`, attention kernel on in every run, gated-delta fast path (`LUNATIC_GDN_FAST=1`) against the reference path (`LUNATIC_GDN_FAST=0`); fast, reference, reference, fast; fresh server each run | 30,000 characters | 32,048 | fast 22,676 / 24,593 ms, reference 23,066 / 24,285 ms (ratio 0.998, ranges overlap) | — | the gated-delta scan is not a measurable share of the remaining 24 s; reply identical in all four runs |
 | Qwen3.5-4B Q4_K_M | 60,000 tokens | 62,048 | 191.6 s | 5,527 MB | 4,986 MB |
 | Qwen4-35B-A3B UD-IQ4_XS | 30,000 tokens | 32,048 | 10.9 s (about 2,750 tok/s) | 22,680 MB | 16,829 MB |
 | Qwen3.5-9B Q4_K_M | 30,000 tokens | 32,048 | 66.6 s (`LUNATIC_ATTN_NAX` 38.0 s) | 3,400 MB | 6,745 MB |
