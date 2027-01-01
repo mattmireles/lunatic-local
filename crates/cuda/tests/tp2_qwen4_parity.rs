@@ -18,6 +18,7 @@ fn tp1_and_tp2_qwen4_hostpread_vramsharded_mtp_and_prefix_cache_match() -> Resul
     if !has_cuda_gpu() {
         return Ok(());
     }
+    let count = Device::count()?;
 
     let tmp = tempfile::tempdir()?;
     let (shard1, shard2) = build_toy_qwen4(tmp.path())?;
@@ -186,6 +187,7 @@ fn tp1_and_tp4_qwen4_vramsharded_mtp_prefix_cache_and_sampling_match() -> Result
     if !has_cuda_gpu() {
         return Ok(());
     }
+    let count = Device::count()?;
 
     let tmp = tempfile::tempdir()?;
     let (shard1, shard2) = build_toy_qwen4_parameterized(tmp.path(), true)?;
@@ -495,8 +497,6 @@ fn qwen4_dflash_m8_preserves_idx_raw_across_sparse_boundary() -> Result<()> {
     if !has_cuda_gpu() {
         return Ok(());
     }
-    let count = Device::count().unwrap_or(0);
-    let _ = count;
 
     let tmp = tempfile::tempdir()?;
     let (shard1, shard2) = build_toy_qwen4(tmp.path())?;
@@ -592,7 +592,10 @@ fn qwen4_dflash_m8_preserves_idx_raw_across_sparse_boundary() -> Result<()> {
 
 #[test]
 fn tp2_qwen4_sampled_dflash_reproducible_and_early_stop() -> Result<()> {
-    if !has_cuda_gpu() || Device::count().unwrap_or(0) < 2 {
+    if !cuda::runtime::has_cuda_gpu() {
+        return Ok(());
+    }
+    if Device::count().unwrap_or(0) < 2 {
         return Ok(());
     }
     let tmp = tempfile::tempdir()?;

@@ -10,7 +10,11 @@ fn test_device() -> Option<Device> {
         return None;
     }
     let ord = std::env::var("LUNATIC_CUDA_DEVICE").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
-    Device::get(ord).ok()
+    match Device::get(ord) {
+        Ok(dev) => Some(dev),
+        Err(e) if cuda::runtime::require_gpu_requested() => panic!("CUDA device {ord} required: {e}"),
+        Err(_) => None,
+    }
 }
 
 fn det_f32(seed: u64, n: usize, scale: f32) -> Vec<f32> {

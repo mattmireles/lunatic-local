@@ -5251,7 +5251,7 @@ fn q8_dense_prefill_gemm_bench() -> Result<()> {
 
 #[test]
 fn qsc_apply_presence_penalty_f32_matches_cpu_across_tp_shards() -> Result<()> {
-    if cuda::runtime::init().is_err() || Device::count().unwrap_or(0) == 0 {
+    if !cuda::runtime::has_cuda_gpu() {
         return Ok(());
     }
     let dev = Device::get(0)?;

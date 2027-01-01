@@ -18,6 +18,11 @@ class DecisionRowsTest(unittest.TestCase):
         self.requested = {"seen": {"type": "noul"}}
         self.answer = {"type": "noul", "noul": 0.75}
 
+    def test_error_with_answers(self):
+        response = {"error": None, "answers": {"seen": self.answer}}
+        with self.assertRaisesRegex(ValueError, "response contains an error"):
+            nd_rows.checked_answers(response, self.requested)
+
     def test_missing_answers(self):
         with self.assertRaisesRegex(ValueError, "missing an answers object"):
             nd_rows.checked_answers({}, self.requested)

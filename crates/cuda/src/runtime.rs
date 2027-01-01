@@ -1557,7 +1557,7 @@ pub fn has_cuda_gpu() -> bool {
 
 pub fn has_cuda_devices(min_devices: usize) -> bool {
     let force_no_gpu = std::env::var_os("LUNATIC_FORCE_NO_GPU").is_some();
-    let require_gpu = std::env::var("LUNATIC_REQUIRE_GPU").ok().as_deref() == Some("1");
+    let require_gpu = require_gpu_env();
     if skip_cuda_probe(force_no_gpu, require_gpu) {
         return false;
     }
@@ -1572,6 +1572,18 @@ pub fn has_cuda_devices(min_devices: usize) -> bool {
         "LUNATIC_REQUIRE_GPU=1 but fewer than {min_devices} CUDA device(s) available (found {count})"
     );
     ok
+}
+
+fn require_gpu_env() -> bool {
+    matches!(
+        std::env::var("LUNATIC_REQUIRE_GPU").ok().as_deref(),
+        Some("1" | "true" | "TRUE")
+    )
+}
+
+/// Whether CUDA tests should fail when their GPU requirements cannot be met.
+pub fn require_gpu_requested() -> bool {
+    require_gpu_env()
 }
 
 fn skip_cuda_probe(force_no_gpu: bool, require_gpu: bool) -> bool {

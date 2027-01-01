@@ -98,6 +98,8 @@ def is_probability(value):
 
 
 def checked_answers(response, requested):
+    if "error" in response:
+        raise ValueError(f"response contains an error: {response['error']!r}")
     answers = response.get("answers")
     if not isinstance(answers, dict):
         raise ValueError("response is missing an answers object")

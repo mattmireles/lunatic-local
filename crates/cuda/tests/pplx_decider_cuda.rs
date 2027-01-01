@@ -842,13 +842,10 @@ fn pplx_q4_1_imma32_and_fused_mxfp8_match_reference() -> Result<()> {
 fn pplx_ampere_w8a8_and_bf16_kernels_match_reference_and_are_bit_invariant() -> Result<()> {
     use cuda::params::{AsrOpArgs, QscSplitKReduceArgs};
     use cuda::runtime::{Context, Device, DeviceBuffer, Kernels, LaunchConfig, Sm, Stream};
-    let dev = match Device::get(0) {
-        Ok(d) => d,
-        Err(_) => {
-            eprintln!("skipping pplx_ampere_w8a8_and_bf16_kernels_match_reference_and_are_bit_invariant: no CUDA GPU");
-            return Ok(());
-        }
-    };
+    if !cuda::runtime::has_cuda_gpu() {
+        return Ok(());
+    }
+    let dev = Device::get(0)?;
     let sm = Sm::from_cc(dev.compute_capability()?);
     if !sm.has_imma_s8() {
         eprintln!("skipping Ampere decision kernel test on {}", sm.arch_name());

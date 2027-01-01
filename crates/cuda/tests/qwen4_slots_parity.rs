@@ -407,7 +407,10 @@ fn qwen4_tp1_engine_exposes_slots() -> Result<()> {
 #[test]
 fn qwen4_tp2_batched_slots_parity() -> Result<()> {
     // If `has_cuda_gpu()` returns false, respect LUNATIC_FORCE_NO_GPU / LUNATIC_REQUIRE_GPU=1 first.
-    if !has_cuda_gpu() || cuda::runtime::Device::count().unwrap_or(0) < 2 {
+    if !cuda::runtime::has_cuda_gpu() {
+        return Ok(());
+    }
+    if cuda::runtime::Device::count().unwrap_or(0) < 2 {
         eprintln!("skipping qwen4 TP=2 slots test: fewer than 2 CUDA GPUs");
         return Ok(());
     }

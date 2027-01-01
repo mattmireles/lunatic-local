@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 mod common;
-use cuda::runtime::{has_cuda_gpu, init, Device};
+use cuda::runtime::{has_cuda_gpu, Device};
 use cuda::CudaEngine;
 use quant::Canonical;
 use std::path::Path;
@@ -282,20 +282,10 @@ fn cosine(a: &[f32], b: &[f32]) -> (f64, f32) {
 
 #[test]
 fn gguf_nvfp4_and_f8e4m3_scales_match_cpu_oracle() -> Result<()> {
-    let req = std::env::var("LUNATIC_REQUIRE_GPU").ok().as_deref() == Some("1");
-    if let Err(e) = init() {
-        if req {
-            panic!("CUDA required: {e}");
-        }
+    if !cuda::runtime::has_cuda_gpu() {
         return Ok(());
     }
     let count = Device::count().unwrap_or(0);
-    if count == 0 {
-        if req {
-            panic!("CUDA device required");
-        }
-        return Ok(());
-    }
 
     let tmp = tempfile::tempdir()?;
     let gg_path = tmp.path().join("toy-qwen35-nvfp4.gguf");
@@ -1928,18 +1918,7 @@ fn check_dir_b_cache(g: &gguf::Gguf, sc: &sidecar::Sidecar, bf16_mtp: bool, st: 
 #[test]
 fn hf_nvfp4_modelopt_and_compressed_tensors_match_hf_f32_oracle() -> Result<()> {
     let _guard = HF_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let req = std::env::var("LUNATIC_REQUIRE_GPU").ok().as_deref() == Some("1");
-    if let Err(e) = init() {
-        if req {
-            panic!("CUDA required: {e}");
-        }
-        return Ok(());
-    }
-    let count = Device::count().unwrap_or(0);
-    if count == 0 {
-        if req {
-            panic!("CUDA device required");
-        }
+    if !cuda::runtime::has_cuda_gpu() {
         return Ok(());
     }
     let _ = EnvGuard::unset("LUNATIC_QSC_CACHE_DIR");
