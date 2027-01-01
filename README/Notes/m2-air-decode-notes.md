@@ -360,10 +360,10 @@ Batch 8 against 4 in the same test: 65.5 ms at 16K against 60.6 ms for 4, so 4 s
 
 ---
 
-## Issue: Replies are not reproducible from run to run when they think — Active (fix in draft PR 468)
+## Issue: Replies are not reproducible from run to run when they think — Fixed (PR 468 merged)
 
 **First spotted:** 2027-01-01
-**Status:** Fix in [draft PR 468](https://github.com/lunaroute/lunatic-local/pull/468), not merged. Found while gating [PR 462](https://github.com/lunaroute/lunatic-local/pull/462); present with that change off.
+**Status:** Fixed. [PR 468](https://github.com/lunaroute/lunatic-local/pull/468) merged on 2027-01-01. Found while gating [PR 462](https://github.com/lunaroute/lunatic-local/pull/462); present before that change.
 
 ### Summary
 
