@@ -13,40 +13,28 @@ fn variant(name: &str) -> String {
         assert!(s.matches(old).count() >= count, "{name}: pattern not found: {old:?}");
         *s = s.replacen(old, new, count);
     }
+    if name == "stock" {
+        return s;
+    }
+    s.insert_str(0, "#define SPEC_4 1\n");
     match name {
-        "stock" => {}
-        "noqk" => replace(&mut s, name, "simdgroup_multiply_accumulate(s_tile, mq, mk, s_tile);", "(void)mq; (void)mk;", 1),
-        "nosoftmax" => replace(&mut s, name, "if (warp == 0u) {\n                uint qr = lane;", "if (false) {\n                uint qr = lane;", 1),
+        "reg" => {}
+        "noqk" => replace(&mut s, name, "simdgroup_multiply_accumulate(s_tile[0], q_reg[ks], mk0, s_tile[0]);", "(void)mk0;", 1),
         "nopv" => {
-            replace(&mut s, name, "simdgroup_multiply_accumulate(o_acc[d8], mp0, mv0, o_acc[d8]);", "(void)mp0; (void)mv0;", 1);
-            replace(&mut s, name, "simdgroup_multiply_accumulate(o_acc[d8], mp1, mv1, o_acc[d8]);", "(void)mp1; (void)mv1;", 1);
+            replace(&mut s, name, "simdgroup_multiply_accumulate(o_reg[d], mp0, mv0, o_reg[d]);", "(void)mp0; (void)mv0;", 1);
+            replace(&mut s, name, "simdgroup_multiply_accumulate(o_reg[d], mp1, mv1, o_reg[d]);", "(void)mp1; (void)mv1;", 1);
         }
-        "norescale" => {
-            replace(&mut s, name, "o_acc[d8].thread_elements()[0] *= a_r0;", "(void)a_r0;", 1);
-            replace(&mut s, name, "o_acc[d8].thread_elements()[1] *= a_r1;", "(void)a_r1;", 1);
+        "norescale" => replace(&mut s, name, "simdgroup_multiply(o_reg[d], amat, o_reg[d]);", "(void)amat;", 1),
+        "nosoftmax" => replace(&mut s, name, "if (lane < 8u) {\n                    uint qr = q0r + lane;", "if (false) {\n                    uint qr = q0r + lane;", 1),
+        "noqfill" => {
+            replace(&mut s, name, "q_reg[d].thread_elements()[0] = half(v0);", "(void)v0;", 1);
+            replace(&mut s, name, "q_reg[d].thread_elements()[1] = half(v1);", "(void)v1;", 1);
         }
-        "nokvload" => {
-            replace(&mut s, name, "*reinterpret_cast<device const half4*>(K_h + (kp_phys * kvw + kvh * FA_HD + kc))", "half4(1.0h)", 1);
-            replace(&mut s, name, "*reinterpret_cast<device const half4*>(V_h + (vp_phys * kvw + kvh * FA_HD + vc))", "half4(1.0h)", 1);
-        }
-        "nobar" => {
-            // the loop's four barriers: leave out the second and the fourth (timing only)
-            let head = "for (uint k0 = 0u; k0 < max_kv; k0 += 16u) {";
-            let i = s.find(head).expect("loop head");
-            let tail_at = s[i..].find("        // 5. Normalize").expect("loop end");
-            let (pre, rest) = (s[..i].to_string(), s[i..i + tail_at].to_string());
-            let post = s[i + tail_at..].to_string();
-            let bar = "threadgroup_barrier(mem_flags::mem_threadgroup);";
-            let parts: Vec<&str> = rest.split(bar).collect();
-            assert_eq!(parts.len(), 5, "{name}: {} barriers in the loop", parts.len() - 1);
-            let mut out = String::new();
-            for (n, part) in parts.iter().enumerate() {
-                out.push_str(part);
-                if n < 4 && n != 1 && n != 3 {
-                    out.push_str(bar);
-                }
-            }
-            s = pre + &out + &post;
+        "noqk_nopv" => {
+            replace(&mut s, name, "simdgroup_multiply_accumulate(s_tile[0], q_reg[ks], mk0, s_tile[0]);", "(void)mk0;", 1);
+            replace(&mut s, name, "simdgroup_multiply_accumulate(s_tile[1], q_reg[ks], mk1, s_tile[1]);", "(void)mk1;", 1);
+            replace(&mut s, name, "simdgroup_multiply_accumulate(o_reg[d], mp0, mv0, o_reg[d]);", "(void)mp0; (void)mv0;", 1);
+            replace(&mut s, name, "simdgroup_multiply_accumulate(o_reg[d], mp1, mv1, o_reg[d]);", "(void)mp1; (void)mv1;", 1);
         }
         _ => panic!("unknown variant {name}"),
     }
@@ -80,20 +68,20 @@ fn main() -> Result<()> {
     }
     push.extend_from_slice(&scale.to_le_bytes());
     push.extend_from_slice(&n_q.to_le_bytes());
-    let gx = n_q.div_ceil(32) * nh;
-    let names = ["stock", "noqk", "nosoftmax", "nopv", "norescale", "nokvload", "nobar"];
+    let gx_for = |name: &str| n_q.div_ceil(if name == "stock" { 32 } else { 64 }) * nh;
+    let names: Vec<String> = std::env::var("VARIANTS").unwrap_or_else(|_| "reg".into()).split(',').map(str::to_string).collect();
     let mut stock = 0.0f64;
     for (round, name) in names.iter().enumerate() {
         let src = variant(name);
         let pipe = gpu.native_pipe(&src, &bufs, 32, 256)?;
-        let items: Vec<Item> = (0..8).map(|_| Item::Dispatch2(&pipe, &push, gx, 1, true)).collect();
+        let items: Vec<Item> = (0..8).map(|_| Item::Dispatch2(&pipe, &push, gx_for(name), 1, true)).collect();
         let _ = gpu.run_items(&items, 1)?;
         let mut best = f64::MAX;
         for _ in 0..trials {
             best = best.min(gpu.run_items(&items, 1)?);
         }
         let t = best / 8.0;
-        if round == 0 {
+        if *name == names[0].as_str() {
             stock = t;
         }
         println!(
