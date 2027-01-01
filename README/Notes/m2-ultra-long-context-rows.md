@@ -60,10 +60,10 @@ First measured 2026-12-31 on stock LunaRoute `7ad0bdc2` for [Plan 001](../Plans/
 
 ---
 
-## Issue: The dense trunk multiplies convert each weight tile for every 64 tokens — Fixed on M1 and M2 by [PR 459](https://github.com/lunaroute/lunatic-local/pull/459), identical logits
+## Issue: The dense trunk multiplies convert each weight tile for every 64 tokens — Opt-in fix in [PR 459](https://github.com/lunaroute/lunatic-local/pull/459), identical logits; not the default
 
 **First spotted:** 2026-12-31
-**Status:** Fixed for chunks of 128 tokens or more on Apple GPUs of family 8 and lower by PR 459 (open). Newer chips keep the 64-token tile.
+**Status:** PR 459 (open) adds the 128-token tile as an opt-in, `LUNATIC_PF_TRUNK_BN=128`, with a test that compares the logits of the two tiles. The default stays at 64: the whole-prefill gain is 4 to 9 percent on this chip, under the plan's 10 percent gate for a prefill default.
 
 ### Summary
 
@@ -98,18 +98,21 @@ Through `lunatic-local serve`, the first token of a cold 37,657-token prompt on 
 
 **Files:** `crates/model/src/gpu_prefill.rs` (PR 459).
 
-Each trunk multiply, including the fused gate and up projection, gets a second pipe with the 128-token tile beside the stock one. A dispatch uses it when the chunk has at least 128 tokens and divides its `n` grid by the tile it used. `LUNATIC_PF_TRUNK_BN=64` keeps the stock tile everywhere.
+Each trunk multiply, including the fused gate and up projection, gets a second pipe with the 128-token tile beside the stock one. A dispatch uses it when the chunk has at least 128 tokens and divides its `n` grid by the tile it used. `LUNATIC_PF_TRUNK_BN=128` selects it; without that variable the stock tile is used everywhere.
 
 ### Verification
 
 ```bash
-cargo test --release --locked --features metal -p model --test all_models_23_quants
-LUNATIC_PF_TRUNK_BN=64 perf_graph --model Qwen3.5-4B-Q4_K_M.gguf --pp 512   # against the same command without the variable
+LUNATIC_PF_TRUNK_BN=128 cargo test --release --locked --features metal -p model --test all_models_23_quants
+cargo test --release --locked --features metal -p model --test all_engines_batch_parity qwen35_dense_wide_token_tile_matches_the_64_token_tile
+LUNATIC_PF_TRUNK_BN=128 perf_graph --model Qwen3.5-4B-Q4_K_M.gguf --pp 512   # against the same command without the variable
 ```
+
+The second command is the committed check for the fault below: it builds the same model with each tile and requires equal logits for a 2,000-token prefill and for a segmented call. With the fault reintroduced it fails with 128 of 128 logits differing.
 
 ### Executable memory
 
-- **A faster prefill with the same greedy text can still be wrong.** The first version of this change made every trunk pipe wide and cut every trunk grid in half, including the fused gate and up projection, which kept its 64-token pipe: half of its tokens were never computed. `perf_graph --pp` printed the same greedy text, because its greedy check prefills a separate five-token prompt. The pass looked 14 to 31 percent faster; the correct change gains 4 to 9 percent. Compare the logits after the long prefill itself.
+- **A faster prefill with the same greedy text can still be wrong.** The first version of this change made every trunk pipe wide and cut every trunk grid in half, including the fused gate and up projection, which kept its 64-token pipe: half of its tokens were never computed. `perf_graph --pp` printed the same greedy text, because its greedy check prefills a separate five-token prompt. The pass looked 14 to 31 percent faster; the correct change gains 4 to 9 percent. Compare the logits after the long prefill itself; the committed test now does.
 - **A wider tile costs more on a short chunk.** Drained, a 16-token chunk took 1.4 to 2.3 times longer and a 64-token chunk 1.3 to 1.7 times with the 128-token tile, which is why the dispatch picks by chunk length.
 - **The spec tiers share the trunk builder.** Its NVFP4 adjustment widens a 4-token tier to 8; a change there broke the 16-bit-prefill test with a zero-length shader array until the tier kept that adjustment.
 

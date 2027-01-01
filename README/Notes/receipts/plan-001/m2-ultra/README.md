@@ -25,7 +25,7 @@ Long-context rows (2026-12-31, stock `7ad0bdc2`):
 | `bnsweep.sh` | the same multiplies by token-tile width (64, 128, 256) |
 | `pfab.sh` | prefill A/B of the token tile with one `perf_graph` build, `LUNATIC_PF_TRUNK_BN=64` against the default |
 
-| `pfab.sh` | whole-prefill rows of the token tile by `perf_graph --pp`; raw rows in `prefill-tile/pfab-rows.txt`, the greedy line of each run in `prefill-tile/greedy-lines.txt` |
+| `pfab.sh` | whole-prefill rows of the token tile by `perf_graph --pp`; raw rows in `prefill-tile/pfab-rows.txt`, the greedy line of each run in `prefill-tile/greedy-lines.txt`. Written when the tile was the default: its `bn=64` arm sets `LUNATIC_PF_TRUNK_BN=64` and its other arm sets `=128`, which is now the way to select the wide tile |
 | `logits_ab.sh` | logits after a long prefill with each tile, exact comparison (`pf_logits_dump.rs` is its scratch binary: copy into `crates/cli/src/bin`) |
 | `lm35ab.sh` | first token of a cold 37,657-token prompt through `lunatic-local serve` with each tile |
 
