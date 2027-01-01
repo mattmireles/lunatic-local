@@ -259,10 +259,12 @@ impl NdWorkspace {
         let i_q32 = alloc_f32(&mut bufs, gpu, cap_n * qd)?;
         let i_k32 = alloc_f32(&mut bufs, gpu, cap_n * kvd)?;
         let i_v32 = alloc_f32(&mut bufs, gpu, cap_n * kvd)?;
-        let i_q16 = alloc_u32(&mut bufs, gpu, cap_n * (qd / 2))?;
+        // 128 rows of slack: the long-context attention path reads query tiles of 32 rows and may
+        // read past the last token row (those rows are masked out).
+        let i_q16 = alloc_u32(&mut bufs, gpu, (cap_n + 128) * (qd / 2))?;
         let i_k16 = alloc_u32(&mut bufs, gpu, cap_n * (kvd / 2))?;
         let i_v16 = alloc_u32(&mut bufs, gpu, cap_n * (kvd / 2))?;
-        let i_attn16 = alloc_u32(&mut bufs, gpu, cap_n * (qd / 2))?;
+        let i_attn16 = alloc_u32(&mut bufs, gpu, (cap_n + 128) * (qd / 2))?;
         let i_ff0 = alloc_f32(&mut bufs, gpu, cap_n * ff)?;
         let i_ff1 = alloc_f32(&mut bufs, gpu, cap_n * ff)?;
         let i_ff16 = alloc_u32(&mut bufs, gpu, cap_n * (ff / 2))?;
@@ -586,7 +588,7 @@ impl NdWorkspace {
                             n_head: cfg.n_head,
                             n_kv: cfg.n_kv,
                             n_segs,
-                            pad: 0,
+                            pad: n_tok,
                             scale: attn_scale,
                         };
                         pushes.push(bytemuck::bytes_of(&pc).to_vec());

@@ -16,6 +16,7 @@ Standalone Metal programs behind the claims in [decode roofline](../../decode-ro
 | `gemmprobe_host.sh` | Botnet job: the trunk matrix multiplies drained, quantized weights against plain 16-bit weights, at two token tiles |
 | `attn_nax_prototype.mm attn_nax_prototype.metal 512 0 512 20` (clang++ with Metal and Foundation, macOS 26 SDK) | the `matmul2d` attention prototype on synthetic data: maximum error against a float CPU reference, then the drained time of one head's worth of attention for 16 heads as TFLOPS |
 | `attn_engine.mm attn.metal 32 0 32 5` | the engine's own attention shader driven at op 8 on the engine's buffer layout: error against the CPU reference and the drained time |
+| `dec_engine.mm nemotron_decision_attn.metal 8192 32 2 0 1` (clang++ with Metal and Foundation, macOS 26 SDK; last argument 1 selects the Neural-Accelerator path) | the decision model's attention shader on synthetic packed rows: error against a float CPU reference with `check` 1, then the drained time of one layer's attention over the heads given |
 | `matmul matmul.metal 4096 5` | a plain simdgroup_matrix FP16 matmul: 6.4 TFLOPS on the M5 Ultra, a lower bound on what the chip can do, not a roof |
 | `m4foot` (in the roofline worktree's `tmp/membench`, not kept here) | the physical footprint after creating each Metal 4 object: 4 MiB in total, so the Metal runtime memory of a Lunatic process appears when pipelines are built and run, not when the device is opened |
 

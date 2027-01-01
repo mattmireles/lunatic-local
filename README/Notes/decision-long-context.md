@@ -1,0 +1,54 @@
+# Decision-8B long context: the attention kernel
+
+Nemotron-3.5-Decision-8B (`ggml-org/NVIDIA-Nemotron-3.5-Decision-8B-GGUF`, Q4_K_M, 5.77 GB) is a bidirectional encoder: every query attends every key, so a state of n tokens costs 4,096 n² FLOP per layer in attention (32 heads of 128, 4 key-value heads), and the decision request multiplies that by its layout (the default `StateSeesOwnQuestion` packs the state once per question). This note is about the attention kernel of that engine on Apple Silicon with the Neural Accelerators (`nemotron_decision_attn.metal`); memory and workspace are in `decision-model-memory.md`, and the request layout is the main lane's decision.
+
+## Stock on the M5 Ultra
+
+Through the server (`serve <gguf> --ctx 65536`, in-memory sidecar, `/v1/systemone` with a `noul`, a `choice` and a `score` question over a padded state, GPU lock held, one run each):
+
+| State | Q = 1 | Q = 8 |
+| --- | ---: | ---: |
+| 6,000 words | 10.3 s | 27.4 s |
+| 12,000 words | 32.0 s | 87.8 s |
+| 24,000 words | 99.9 s | 304.7 s |
+
+The time grows 3.1 times per doubling of the state, so attention dominates. The stock kernel is the `simdgroup_float8x8` tile path: 32 queries per threadgroup, 32 keys per step, every key and value tile loaded into threadgroup memory twice. Drained alone with synthetic data (one layer's attention over 32 heads; `dec_engine.mm` in the receipts) it runs at 16.0 to 17.1 TFLOPS from 8K to 32K keys on this GPU. The shader's existing `matmul2d` block is never compiled: its guard is `#if USE_M5_NAX && ((BR == 32u && HD == 128u) || ...)`, and `BR` and `HD` are constants, not macros, so the preprocessor reads both as 0.
+
+## The kernel
+
+`nemotron_decision_attn.metal` gains a Neural-Accelerator path (specialization constant 2) for head size 128, selected by `pipe_nd_attn` on a Metal device with the accelerators: one threadgroup of four simdgroups (128 threads) per (head, 32-query tile); `matmul2d` forms the scores of 64 keys per step with Q, K and V read straight from device memory; the online softmax runs in FP32 through 8 KiB of threadgroup memory carved from the tile path's buffers; P returns to a second `matmul2d` as 16-bit, one 32-channel output per simdgroup. The scaled queries are parked as 16-bit in the threadgroup's own output rows until the output overwrites them, which is why the query and output buffers now carry 128 rows of slack and the push carries the token count: rows after the last token are zeroed and rows of another segment are never touched. Same storage and accumulation precision as the tile path (16-bit products, FP32 sums, FP32 softmax, 16-bit probabilities), a different order of sums. The stock path stays for other head sizes, devices without the accelerators, and `LUNATIC_DEC_ATTN=0`; `LUNATIC_DEC_ATTN=1` forces the kernel on any Metal device that has the accelerators.
+
+Two designs were tried first and are recorded so nobody repeats them. A kernel that gave one threadgroup four query tiles and read K and V once per 128 queries instead of once per 32 ran at 5.6 TFLOPS: four small score matmuls, a softmax done by one simdgroup per tile while the other seven waited, and a P V matmul per simdgroup over 64 rows cost more than the re-reads it saved. A second one with 64 rows per threadgroup spent 235 of 257 ms in its P V matmul. The design above is the structure of the Qwen3.5 attention kernel (`decode-roofline.md`) at head size 128.
+
+Drained alone (`dec_engine.mm`), one layer's attention over 32 heads:
+
+| Keys | Stock path | Kernel |
+| --- | ---: | ---: |
+| 8,192 | 64.5 ms, 17.1 TFLOPS | 27.4 ms, 40.2 TFLOPS |
+| 16,384 | 267.8 ms, 16.4 TFLOPS | 113.3 ms, 38.8 TFLOPS |
+| 32,768 | 1,098.2 ms, 16.0 TFLOPS | 468.4 ms, 37.6 TFLOPS |
+
+Against a float CPU reference the kernel is within 1.5e-5 to 6.8e-5 on its 16-bit outputs at 37 to 1,000 keys, with a two-span key range and a partial last tile.
+
+## Through the server, paired
+
+M5 Ultra, GPU lock held, alternating arms of one build, Decision-8B Q4_K_M, `Q = 1`:
+
+| State | Stock | Kernel | Less |
+| --- | ---: | ---: | ---: |
+| 6,000 words | 9.71 and 9.64 s | 6.92 and 6.95 s | 28.5 percent |
+| 24,000 words | 99.80 s | 53.84 s | 46 percent |
+
+Each arm repeats its own numbers exactly. At `Q = 8` (one run each): 27.4 s against 18.8 s at 6,000 words, 304.7 s against 148.7 s at 24,000.
+
+## Outputs
+
+Every field of every answer is the same choice in both arms: `is_duplicate` 0.998167 at 6,000 words and 0.998206 at 24,000 in both, the owner `billing` in both with the same probabilities to six decimals (0.999022 against 0.999023 and 0.000978 against 0.000977 at 6,000 words; 0.999134 and 0.000866 in both at 24,000). The urgency `score` and its level probabilities move by at most 0.0011: 0.473238 against 0.474382 with probabilities 0.62935 / 0.268063 / 0.102587 against 0.628546 / 0.268527 / 0.102927 at 6,000 words; 1.070358 against 1.07044 with 0.329746 / 0.270151 / 0.400104 against 0.329743 / 0.270074 / 0.400183 at 24,000. So the kernel keeps the decisions on these states and changes probabilities in the fourth decimal; it is a reordered-sum kernel, not a bit-identical one.
+
+## Open
+
+- Whether unchanged choices with probabilities within 0.0011 pass the plan's decision gate is the main lane's ruling (asked in the plan room with the numbers above).
+- Not measured: 64K and 100K states, `StateSeesNoQuestions`, other devices with the accelerators (the M6), the pplx decider (head size 256, which keeps the stock path).
+- The request layout multiplies the attention work by the number of questions; the kernel does not change that.
+
+Receipts: `README/Notes/receipts/plan-001/decode-roofline/dec_engine.mm` drives the shader on synthetic rows and checks it against a float reference.

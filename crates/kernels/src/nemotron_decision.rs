@@ -78,6 +78,22 @@ pub fn pipe_nd_op(
     }
 }
 
+/// Whether the decision attention runs its Neural-Accelerator path: a head size of 128 on a Metal
+/// device with the accelerators. On by default for the devices where it was measured; `LUNATIC_DEC_ATTN=1`
+/// forces it on another such device and `=0` keeps the tile path.
+pub fn attn_long_context(gpu: &Gpu, head_dim: u32) -> bool {
+    if !cfg!(target_os = "macos") || head_dim != 128 || !gpu.has_nax() {
+        return false;
+    }
+    match std::env::var("LUNATIC_DEC_ATTN").as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => gpu.device_name() == "Apple M5 Ultra",
+    }
+}
+
+
+
 pub fn pipe_nd_attn(
     gpu: &Gpu,
     head_dim: u32,
@@ -88,13 +104,22 @@ pub fn pipe_nd_attn(
     seg_table: &Buf,
 ) -> Result<Pipe> {
     let br = attn_br_for_hd(head_dim);
+    // The long-context Neural-Accelerator path (SPEC_2 = 1) covers four query tiles per threadgroup.
+    let long_ctx = attn_long_context(gpu, head_dim);
+    let specs_3 = [(0, head_dim), (1, br), (2, 1u32)];
     let specs_mac = [(0, head_dim), (1, br)];
     let specs_vk = [(0, head_dim)];
-    let specs: &[(u32, u32)] = if cfg!(target_os = "macos") { &specs_mac } else { &specs_vk };
-    if gpu.subgroup.1 <= 32 && gpu.subgroup.2 >= 32 {
-        gpu.new_pipe_sg(ND_ATTN_SPV, &[q_f16, k_f16, v_f16, out_f16, seg_table], 20, 256, specs, 32)
+    let specs: &[(u32, u32)] = if cfg!(target_os = "macos") {
+        if long_ctx { &specs_3 } else { &specs_mac }
     } else {
-        gpu.new_pipe(ND_ATTN_SPV, &[q_f16, k_f16, v_f16, out_f16, seg_table], 20, 256, specs)
+        &specs_vk
+    };
+    // The long-context path runs four simdgroups per threadgroup; the tile paths run eight.
+    let threads = if long_ctx { 128 } else { 256 };
+    if gpu.subgroup.1 <= 32 && gpu.subgroup.2 >= 32 {
+        gpu.new_pipe_sg(ND_ATTN_SPV, &[q_f16, k_f16, v_f16, out_f16, seg_table], 20, threads, specs, 32)
+    } else {
+        gpu.new_pipe(ND_ATTN_SPV, &[q_f16, k_f16, v_f16, out_f16, seg_table], 20, threads, specs)
     }
 }
 
