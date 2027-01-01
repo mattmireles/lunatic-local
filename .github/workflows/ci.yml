@@ -68,9 +68,12 @@ jobs:
               scripts/*|README/Notes/receipts/*.py|.github/workflows/ci.yml) run_python=true ;;
             esac
             case "$f" in
+              scripts/check-cubin-limits.py)
+                run_linux=true
+                ;;
               *.md|docs/*|recipes/*|tools/*|scripts/*.py|.gitignore)
                 ;;
-              crates/cuda/cu/*|crates/cuda/src/*|crates/cuda/tests/*|crates/cuda/build.rs|scripts/check-cubin-limits.py|scripts/package-linux-release.sh)
+              crates/cuda/cu/*|crates/cuda/src/*|crates/cuda/tests/*|crates/cuda/build.rs|scripts/package-linux-release.sh)
                 run_linux=true
                 ;;
               crates/vk/metal_shaders/*|scripts/package-macos-release.sh)
@@ -207,6 +210,7 @@ jobs:
           cache_dir="${GITHUB_WORKSPACE}/.cubin-cache"
           mkdir -p "${cache_dir}"
           echo "LUNATIC_CUBIN_CACHE_DIR=${cache_dir}" >> "${GITHUB_ENV}"
+          echo "LUNATIC_CUBIN_MANIFEST=${GITHUB_WORKSPACE}/target/cubin-manifest.tsv" >> "${GITHUB_ENV}"
           touch /tmp/cubin-start-marker
           sleep 1
 
@@ -228,17 +232,7 @@ jobs:
       - name: Gate CUBIN_TABLES cubin resource usage (cuobjdump)
         run: |
           set -euo pipefail
-          # Select the manifest produced by this run (do not delete after cargo test: Cargo caches build scripts).
-          mapfile -t manifests < <(find target/release/build -path '*/out/cubin-manifest.tsv' -newer /tmp/cubin-start-marker -print)
-          if [[ "${#manifests[@]}" -eq 0 ]]; then
-            # On a warm cache, Cargo skips rerunning build.rs; match the single manifest referencing this target dir.
-            mapfile -t manifests < <(find target/release/build -path '*/out/cubin-manifest.tsv' -print)
-          fi
-          if [[ "${#manifests[@]}" -ne 1 ]]; then
-            echo "::error::expected exactly 1 cubin-manifest.tsv, found ${#manifests[@]}: ${manifests[*]:-none}" >&2
-            exit 1
-          fi
-          python3 scripts/check-cubin-limits.py --manifest "${manifests[0]}"
+          python3 scripts/check-cubin-limits.py --manifest "${LUNATIC_CUBIN_MANIFEST}"
 
       - name: Prune unused cubin cache entries
         run: |

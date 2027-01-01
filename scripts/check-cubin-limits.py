@@ -21,14 +21,6 @@ from pathlib import Path
 # `reg <= 255` is the hardware register-per-thread ceiling (`ptxas` spills above 255),
 # `smem <= 49_152` is the 48 KiB default static shared-memory ceiling per CTA, and
 # `stack <= 16_384` is the runaway-spill guard pending calibration from Linux CI.
-ARCH_LIMITS: dict[str, dict[str, int]] = {
-    "sm_86": {"reg": 255, "smem": 49_152, "stack": 16_384},
-    "sm_89": {"reg": 255, "smem": 49_152, "stack": 16_384},
-    "sm_120": {"reg": 255, "smem": 49_152, "stack": 16_384},
-    "sm_120a": {"reg": 255, "smem": 49_152, "stack": 16_384},
-    "sm_121": {"reg": 255, "smem": 49_152, "stack": 16_384},
-    "sm_121a": {"reg": 255, "smem": 49_152, "stack": 16_384},
-}
 DEFAULT_LIMITS = {"reg": 255, "smem": 49_152, "stack": 16_384}
 
 FUNC_RE = re.compile(r"Function\s+([^\s:]+)\s*:")
@@ -118,10 +110,9 @@ def check_entries(
     violations: list[str] = []
     kernel_count = 0
     for arch, name, cubin_path in entries:
-        limits = ARCH_LIMITS.get(arch, DEFAULT_LIMITS)
-        reg_lim = limits["reg"] if max_reg is None else max_reg
-        smem_lim = limits["smem"] if max_smem is None else max_smem
-        stack_lim = limits["stack"] if max_stack is None else max_stack
+        reg_lim = DEFAULT_LIMITS["reg"] if max_reg is None else max_reg
+        smem_lim = DEFAULT_LIMITS["smem"] if max_smem is None else max_smem
+        stack_lim = DEFAULT_LIMITS["stack"] if max_stack is None else max_stack
 
         if not cubin_path.is_file():
             violations.append(f"{arch}/{name}: missing cubin file {cubin_path}")
