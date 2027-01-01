@@ -155,6 +155,7 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | PR 445 16-bit weight copies | pp512 377 to 488 ms (-20%), pp4096 4,263 to 4,924 ms (-15%) | — | slower on M6; stays off |
 | PR 458 overlap V staging with prefill softmax (default) | pp4096 about 1,060-1,140 tok/s against about 960 before it | — | helps on M6 |
 | `LUNATIC_PF_TRUNK_BN=128` wide token tile | pp512 315 -> 375 ms (-16%), pp4096 3,601 / 3,857 -> 4,063 / 4,101 ms (-8 to -11%) | — | slower on M6; keep off |
+| PR 464 skip the unity rescale (fork `8a7f231d`) | 4B pp512 315 -> 354 ms (-11%), pp4096 within noise; 9B pp512 625 -> 650 ms (-4%); greedy text identical | — | no gain on M6; keep off |
 | NAX attention kernel (fork `164601e3`, `LUNATIC_ATTN_NAX=1`) | Qwen3.5-4B first token: 8K prompt 6.82 -> 4.88 s (1.4x), 16K 19.2 -> 11.7 s (1.64x), 30K 53.3 / 53.5 -> 25.9 / 25.3 s (2.1x, two alternating pairs), 60K 182.5 -> 68.9 s (2.6x), 100K 497.6 -> 142.3 s (3.5x); 9B at 30K 66.6 -> 38.0 s (1.75x) | — | 4B greedy text: 9 of 12 frozen short prompts and 1 of 4 long prompts identical, each arm repeating itself; 9B: 10 of 12 short and 3 of 4 long prompts identical. Opt-in only. |
 | GDN NAX fast path (`LUNATIC_GDN_FAST=1`, on by default) against the split FP32 path, upstream/main `8f4dbdca` | 4B greedy text: 12 of 12 short and 4 of 4 long prompts identical | — | the default GDN path keeps greedy text on this set; the attention kernel does not |
 
