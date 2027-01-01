@@ -19,7 +19,8 @@ use kernels::tables_u32;
 use kernels::vision::{pipe_vit_op, VIT_OP_QUANT_Q8};
 use quant::{dequant_row, Canonical};
 use sidecar::Sidecar;
-use vk::{Buf, Gpu, Item, Pipe, RecordedCmd};
+use std::ops::Range;
+use vk::{Buf, Gpu, Item, Pipe, RecordedChain, RecordedCmd};
 
 fn alloc_bytes(bufs: &mut Vec<Buf>, gpu: &Gpu, bytes: u64) -> Result<usize> {
     let b = gpu.alloc(bytes.max(4))?;
@@ -334,20 +335,148 @@ enum GyMode {
     Readouts,
 }
 
+#[derive(Clone, Copy)]
+struct NdRows {
+    full: usize,
+    tile: usize,
+    stride: u64,
+}
+
+impl NdRows {
+    fn alloc(bufs: &mut Vec<Buf>, gpu: &Gpu, cap_n: usize, tile_n: usize, stride: u64) -> Result<Self> {
+        let full = alloc_bytes(bufs, gpu, cap_n as u64 * stride)?;
+        let tile = if tile_n == cap_n { full } else { alloc_bytes(bufs, gpu, tile_n as u64 * stride)? };
+        Ok(Self { full, tile, stride })
+    }
+
+    fn pull(self, items: &mut Vec<NdItem<'_>>, row: usize, count: usize) {
+        items.push(NdItem::Copy {
+            src: self.full, src_off: row as u64 * self.stride,
+            dst: self.tile, dst_off: 0, len: count as u64 * self.stride,
+        });
+    }
+
+    fn push(self, items: &mut Vec<NdItem<'_>>, row: usize, count: usize) {
+        items.push(NdItem::Copy {
+            src: self.tile, src_off: 0,
+            dst: self.full, dst_off: row as u64 * self.stride, len: count as u64 * self.stride,
+        });
+    }
+}
+
+struct NdLayerSchedule {
+    projections: Range<usize>,
+    attention: usize,
+    output: Range<usize>,
+}
+
+enum NdPush<'a> {
+    Fixed(&'a [u8]),
+    Quant(Vec<u8>),
+    Mm(PcQ4Mm),
+    Int8(PcGemm),
+    Attention(PcNdAttn),
+}
+
+enum NdItem<'a> {
+    Dispatch {
+        pipe: usize,
+        push: NdPush<'a>,
+        x: u32,
+        y: u32,
+        z: u32,
+        barrier: bool,
+    },
+    Copy { src: usize, src_off: u64, dst: usize, dst_off: u64, len: u64 },
+}
+
+impl<'a> NdItem<'a> {
+    fn bind<'b>(&'b self, bufs: &'b [Buf], pipes: &'b [Pipe]) -> Item<'b> {
+        match self {
+            Self::Dispatch { pipe, push, x, y, z, barrier } => {
+                let push = match push {
+                    NdPush::Fixed(bytes) => *bytes,
+                    NdPush::Quant(bytes) => bytes.as_slice(),
+                    NdPush::Mm(pc) => bytemuck::bytes_of(pc),
+                    NdPush::Int8(pc) => bytemuck::bytes_of(pc),
+                    NdPush::Attention(pc) => bytemuck::bytes_of(pc),
+                };
+                Item::Dispatch3(&pipes[*pipe], push, *x, *y, *z, *barrier)
+            }
+            Self::Copy { src, src_off, dst, dst_off, len } => {
+                Item::Copy(&bufs[*src], *src_off, &bufs[*dst], *dst_off, *len)
+            }
+        }
+    }
+}
+
+impl OpTemplate {
+    fn bind_shape(
+        &self, n_tok: u32, max_q_tiles: u32, n_ro: u32, attention: PcNdAttn, ordered: bool,
+    ) -> NdItem<'_> {
+        match self {
+            Self::Mm { pi, bm, bn, m, k, bar, swap, i8 } => {
+                let (x, y) = if *swap {
+                    (n_tok.div_ceil(*bn), m.div_ceil(*bm))
+                } else {
+                    (m.div_ceil(*bm), n_tok.div_ceil(*bn))
+                };
+                let push = if *i8 {
+                    NdPush::Int8(PcGemm { n_rows: *m, n_blocks: *k / 256, n_tok, pad: u32::from(*swap) })
+                } else {
+                    NdPush::Mm(PcQ4Mm { m: *m, n: n_tok, k: *k, split_k: 1, hc: 1 })
+                };
+                NdItem::Dispatch {
+                    pipe: *pi, push, x, y, z: 1, barrier: *bar || ordered,
+                }
+            }
+            Self::Quant { pi, k, bar } => NdItem::Dispatch {
+                pipe: *pi, push: NdPush::Quant(q4_op_push(VIT_OP_QUANT_Q8, *k, 0, 0, 0, 0, 0.0, 0.0)),
+                x: 1, y: n_tok, z: 1, barrier: *bar || ordered,
+            },
+            Self::Op { pi, push, gx, gy_mode, bar } => {
+                let y = match gy_mode {
+                    GyMode::Tokens => n_tok,
+                    GyMode::Readouts => n_ro,
+                };
+                NdItem::Dispatch {
+                    pipe: *pi, push: NdPush::Fixed(push), x: *gx, y, z: 1, barrier: *bar || ordered,
+                }
+            }
+            Self::Attn { pi, bar } => NdItem::Dispatch {
+                pipe: *pi, push: NdPush::Attention(attention), x: max_q_tiles.max(1),
+                y: attention.n_head, z: attention.n_segs, barrier: *bar || ordered,
+            },
+        }
+    }
+}
+
+enum NdRecorded {
+    Single(RecordedCmd),
+    Chain(RecordedChain),
+}
+
 struct NdWorkspace {
     cap_n: usize,
     cap_segs: usize,
     cap_b: usize,
+    tile_n: usize,
     bufs: Vec<Buf>,
-    i_h: usize,
-    i_pos: usize,
+    h: NdRows,
+    xn: NdRows,
+    pos: NdRows,
+    q: NdRows,
+    k: NdRows,
+    v: NdRows,
+    attn: NdRows,
     i_segs: usize,
     i_ro_pos: usize,
     i_ro_f32: usize,
     pipes: Vec<Pipe>,
     steps: Vec<OpTemplate>,
+    schedule: Vec<NdLayerSchedule>,
     cached_key: Option<(u32, u32, u32, u32)>,
-    cached_cmd: Option<RecordedCmd>,
+    cached_cmd: Option<NdRecorded>,
 }
 
 impl NdWorkspace {
@@ -389,35 +518,39 @@ impl NdWorkspace {
         let kvd = cfg.kv_dim() as usize;
         let ff = cfg.n_ff as usize;
 
-        let mut bufs = Vec::with_capacity(20);
-        let i_h = alloc_f32(&mut bufs, gpu, cap_n * e)?;
-        let i_sub = alloc_f32(&mut bufs, gpu, cap_n * e)?;
-        let i_xn = alloc_u32(&mut bufs, gpu, cap_n * (e / 2))?;
-        let i_q32 = alloc_f32(&mut bufs, gpu, cap_n * qd)?;
-        let i_k32 = alloc_f32(&mut bufs, gpu, cap_n * kvd)?;
-        let i_v32 = alloc_f32(&mut bufs, gpu, cap_n * kvd)?;
-        let i_q16 = alloc_u32(&mut bufs, gpu, cap_n * (qd / 2))?;
-        let i_k16 = alloc_u32(&mut bufs, gpu, cap_n * (kvd / 2))?;
-        let i_v16 = alloc_u32(&mut bufs, gpu, cap_n * (kvd / 2))?;
-        let i_attn16 = alloc_u32(&mut bufs, gpu, cap_n * (qd / 2))?;
-        let i_ff0 = alloc_f32(&mut bufs, gpu, cap_n * ff)?;
-        let i_ff1 = alloc_f32(&mut bufs, gpu, cap_n * ff)?;
-        let i_ff16 = alloc_u32(&mut bufs, gpu, cap_n * (ff / 2))?;
-        let i_pos = alloc_u32(&mut bufs, gpu, cap_n)?;
+        // Keep stock bindings for short requests. On long Metal requests the
+        // GEMM reduction is unchanged; tile boundaries align with its 64 token rows.
+        let tile_n = if cfg!(target_os = "macos") && cap_n > 2048 { 1024 } else { cap_n };
+        let mut bufs = Vec::with_capacity(if tile_n < cap_n { 31 } else { 24 });
+        let h = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, e as u64 * 4)?;
+        let xn = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, e as u64 * 2)?;
+        let q = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, qd as u64 * 2)?;
+        let k = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, kvd as u64 * 2)?;
+        let v = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, kvd as u64 * 2)?;
+        let attn = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, qd as u64 * 2)?;
+        let pos = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, 4)?;
+        let i_sub = alloc_f32(&mut bufs, gpu, tile_n * e)?;
+        let i_q32 = alloc_f32(&mut bufs, gpu, tile_n * qd)?;
+        let i_k32 = alloc_f32(&mut bufs, gpu, tile_n * kvd)?;
+        let i_v32 = alloc_f32(&mut bufs, gpu, tile_n * kvd)?;
+        let i_ff0 = alloc_f32(&mut bufs, gpu, tile_n * ff)?;
+        let i_ff1 = alloc_f32(&mut bufs, gpu, tile_n * ff)?;
+        let i_ff16 = alloc_u32(&mut bufs, gpu, tile_n * (ff / 2))?;
         let i_segs = alloc_bytes(&mut bufs, gpu, (cap_segs * std::mem::size_of::<DecisionSegment>()) as u64)?;
         let i_ro_pos = alloc_u32(&mut bufs, gpu, cap_b)?;
         let i_ro_f16 = alloc_u32(&mut bufs, gpu, cap_b * (e / 2))?;
         let i_ro_f32 = alloc_f32(&mut bufs, gpu, cap_b * e)?;
         let use_i8 = decider_int8(gpu);
-        let i_q8_xn = alloc_bytes(&mut bufs, gpu, if use_i8 { (cap_n * e) as u64 } else { 4 })?;
-        let i_sa_xn = alloc_f32(&mut bufs, gpu, if use_i8 { cap_n * (e / 32).max(1) } else { 1 })?;
-        let i_q8_at = alloc_bytes(&mut bufs, gpu, if use_i8 { (cap_n * qd) as u64 } else { 4 })?;
-        let i_sa_at = alloc_f32(&mut bufs, gpu, if use_i8 { cap_n * (qd / 32).max(1) } else { 1 })?;
-        let i_q8_ff = alloc_bytes(&mut bufs, gpu, if use_i8 { (cap_n * ff) as u64 } else { 4 })?;
-        let i_sa_ff = alloc_f32(&mut bufs, gpu, if use_i8 { cap_n * (ff / 32).max(1) } else { 1 })?;
+        let i_q8_xn = alloc_bytes(&mut bufs, gpu, if use_i8 { (tile_n * e) as u64 } else { 4 })?;
+        let i_sa_xn = alloc_f32(&mut bufs, gpu, if use_i8 { tile_n * (e / 32).max(1) } else { 1 })?;
+        let i_q8_at = alloc_bytes(&mut bufs, gpu, if use_i8 { (tile_n * qd) as u64 } else { 4 })?;
+        let i_sa_at = alloc_f32(&mut bufs, gpu, if use_i8 { tile_n * (qd / 32).max(1) } else { 1 })?;
+        let i_q8_ff = alloc_bytes(&mut bufs, gpu, if use_i8 { (tile_n * ff) as u64 } else { 4 })?;
+        let i_sa_ff = alloc_f32(&mut bufs, gpu, if use_i8 { tile_n * (ff / 32).max(1) } else { 1 })?;
 
         let mut pipes = Vec::with_capacity(layers.len() * 20 + 8);
         let mut steps = Vec::with_capacity(layers.len() * 14 + 4);
+        let mut schedule = Vec::with_capacity(layers.len());
         let d = &keep[i_dummy];
         let nh = cfg.n_head;
         let nkv = cfg.n_kv;
@@ -429,9 +562,9 @@ impl NdWorkspace {
             let p = pipe_nd_op(
                 gpu,
                 ND_OP_RMSNORM_F16,
-                &bufs[i_h],
+                &bufs[h.tile],
                 &keep[layers[0].i_attn_norm],
-                &bufs[i_xn],
+                &bufs[xn.tile],
                 d,
                 d,
                 d,
@@ -453,18 +586,19 @@ impl NdWorkspace {
         let q_ff = use_i8.then(|| (&bufs[i_q8_ff], &bufs[i_sa_ff]));
         let (mut p_q_xn, mut p_q_at, mut p_q_ff) = (0usize, 0usize, 0usize);
         if use_i8 {
-            pipes.push(pipe_vit_op(gpu, VIT_OP_QUANT_Q8, &bufs[i_xn], &bufs[i_q8_xn], &bufs[i_sa_xn], d, d, d, d, d)?);
+            pipes.push(pipe_vit_op(gpu, VIT_OP_QUANT_Q8, &bufs[xn.tile], &bufs[i_q8_xn], &bufs[i_sa_xn], d, d, d, d, d)?);
             p_q_xn = pipes.len() - 1;
-            pipes.push(pipe_vit_op(gpu, VIT_OP_QUANT_Q8, &bufs[i_attn16], &bufs[i_q8_at], &bufs[i_sa_at], d, d, d, d, d)?);
+            pipes.push(pipe_vit_op(gpu, VIT_OP_QUANT_Q8, &bufs[attn.tile], &bufs[i_q8_at], &bufs[i_sa_at], d, d, d, d, d)?);
             p_q_at = pipes.len() - 1;
             pipes.push(pipe_vit_op(gpu, VIT_OP_QUANT_Q8, &bufs[i_ff16], &bufs[i_q8_ff], &bufs[i_sa_ff], d, d, d, d, d)?);
             p_q_ff = pipes.len() - 1;
         }
 
         for (il, lyr) in layers.iter().enumerate() {
-            let pq = lyr.w_q.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[i_xn], &bufs[i_q32], q_xn)?;
-            let pk = lyr.w_k.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[i_xn], &bufs[i_k32], q_xn)?;
-            let pv = lyr.w_v.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[i_xn], &bufs[i_v32], q_xn)?;
+            let projection_start = steps.len();
+            let pq = lyr.w_q.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[xn.tile], &bufs[i_q32], q_xn)?;
+            let pk = lyr.w_k.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[xn.tile], &bufs[i_k32], q_xn)?;
+            let pv = lyr.w_v.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[xn.tile], &bufs[i_v32], q_xn)?;
             if pq.i8 || pk.i8 || pv.i8 {
                 steps.push(OpTemplate::Quant { pi: p_q_xn, k: cfg.n_embd, bar: true });
             }
@@ -479,10 +613,10 @@ impl NdWorkspace {
                     &bufs[i_q32],
                     &bufs[i_k32],
                     &bufs[i_v32],
-                    &bufs[i_q16],
-                    &bufs[i_k16],
-                    &bufs[i_v16],
-                    &bufs[i_pos],
+                    &bufs[q.tile],
+                    &bufs[k.tile],
+                    &bufs[v.tile],
+                    &bufs[pos.tile],
                     &keep[i_inv_freq],
                 )?;
                 pipes.push(p);
@@ -504,14 +638,15 @@ impl NdWorkspace {
                 });
             }
 
+            let attention_step = steps.len();
             {
                 let p = pipe_nd_attn(
                     gpu,
                     hd,
-                    &bufs[i_q16],
-                    &bufs[i_k16],
-                    &bufs[i_v16],
-                    &bufs[i_attn16],
+                    &bufs[q.full],
+                    &bufs[k.full],
+                    &bufs[v.full],
+                    &bufs[attn.full],
                     &bufs[i_segs],
                 )?;
                 pipes.push(p);
@@ -522,7 +657,7 @@ impl NdWorkspace {
             }
 
             {
-                let r = lyr.w_o.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[i_attn16], &bufs[i_sub], q_at)?;
+                let r = lyr.w_o.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[attn.tile], &bufs[i_sub], q_at)?;
                 if r.i8 {
                     steps.push(OpTemplate::Quant { pi: p_q_at, k: cfg.q_dim(), bar: true });
                 }
@@ -533,10 +668,10 @@ impl NdWorkspace {
                 let p = pipe_nd_op(
                     gpu,
                     ND_OP_RES_ADD_RMSNORM_F16,
-                    &bufs[i_h],
+                    &bufs[h.tile],
                     &bufs[i_sub],
                     &keep[lyr.i_ffn_norm],
-                    &bufs[i_xn],
+                    &bufs[xn.tile],
                     d,
                     d,
                     d,
@@ -553,8 +688,8 @@ impl NdWorkspace {
             }
 
             {
-                let pg = lyr.w_gate.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[i_xn], &bufs[i_ff0], q_xn)?;
-                let pu = lyr.w_up.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[i_xn], &bufs[i_ff1], q_xn)?;
+                let pg = lyr.w_gate.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[xn.tile], &bufs[i_ff0], q_xn)?;
+                let pu = lyr.w_up.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[xn.tile], &bufs[i_ff1], q_xn)?;
                 if pg.i8 || pu.i8 {
                     steps.push(OpTemplate::Quant { pi: p_q_xn, k: cfg.n_embd, bar: true });
                 }
@@ -601,10 +736,10 @@ impl NdWorkspace {
             let p = pipe_nd_op(
                 gpu,
                 ND_OP_RES_ADD_RMSNORM_F16,
-                &bufs[i_h],
+                &bufs[h.tile],
                 &bufs[i_sub],
                 next_norm,
-                &bufs[i_xn],
+                &bufs[xn.tile],
                 d,
                 d,
                 d,
@@ -618,6 +753,11 @@ impl NdWorkspace {
                 gy_mode: GyMode::Tokens,
                 bar: true,
             });
+            schedule.push(NdLayerSchedule {
+                projections: projection_start..attention_step,
+                attention: attention_step,
+                output: attention_step + 1..steps.len(),
+            });
         }
 
         // Gather & RMSNorm final hidden states at readout positions into `[B, n_embd] f32`.
@@ -625,7 +765,7 @@ impl NdWorkspace {
             let p = pipe_nd_op(
                 gpu,
                 ND_OP_GATHER_NORM_F16,
-                &bufs[i_h],
+                &bufs[h.full],
                 &keep[i_out_norm],
                 &bufs[i_ro_pos],
                 &bufs[i_ro_f16],
@@ -648,14 +788,21 @@ impl NdWorkspace {
             cap_n,
             cap_segs,
             cap_b,
+            tile_n,
             bufs,
-            i_h,
-            i_pos,
+            h,
+            xn,
+            pos,
+            q,
+            k,
+            v,
+            attn,
             i_segs,
             i_ro_pos,
             i_ro_f32,
             pipes,
             steps,
+            schedule,
             cached_key: None,
             cached_cmd: None,
         };
@@ -674,77 +821,71 @@ impl NdWorkspace {
     ) -> Result<()> {
         let key = (n_tok, max_q_tiles, n_segs, n_ro);
         if self.cached_key != Some(key) {
-            let mut pushes = Vec::with_capacity(self.steps.len());
-            let mut meta = Vec::with_capacity(self.steps.len());
-            let attn_scale = 1.0 / (cfg.head_dim as f32).sqrt();
-
-            for st in &self.steps {
-                match st {
-                    OpTemplate::Mm { pi, bm, bn, m, k, bar, swap, i8 } => {
-                        if *i8 {
-                            let pc = PcGemm {
-                                n_rows: *m,
-                                n_blocks: *k / 256,
-                                n_tok,
-                                pad: u32::from(*swap),
-                            };
-                            pushes.push(bytemuck::bytes_of(&pc).to_vec());
-                        } else {
-                            let pc = PcQ4Mm {
-                                m: *m,
-                                n: n_tok,
-                                k: *k,
-                                split_k: 1,
-                                hc: 1,
-                            };
-                            pushes.push(bytemuck::bytes_of(&pc).to_vec());
-                        }
-                        let (gx, gy) = if *swap { (n_tok.div_ceil(*bn), m.div_ceil(*bm)) } else { (m.div_ceil(*bm), n_tok.div_ceil(*bn)) };
-                        meta.push((*pi, gx, gy, 1u32, *bar));
-                    }
-                    OpTemplate::Quant { pi, k, bar } => {
-                        pushes.push(q4_op_push(VIT_OP_QUANT_Q8, *k, 0, 0, 0, 0, 0.0, 0.0));
-                        meta.push((*pi, 1u32, n_tok, 1u32, *bar));
-                    }
-                    OpTemplate::Op {
-                        pi,
-                        push,
-                        gx,
-                        gy_mode,
-                        bar,
-                    } => {
-                        pushes.push(push.clone());
-                        let gy = match gy_mode {
-                            GyMode::Tokens => n_tok,
-                            GyMode::Readouts => n_ro,
-                        };
-                        meta.push((*pi, *gx, gy, 1u32, *bar));
-                    }
-                    OpTemplate::Attn { pi, bar } => {
-                        let pc = PcNdAttn {
-                            n_head: cfg.n_head,
-                            n_kv: cfg.n_kv,
-                            n_segs,
-                            pad: 0,
-                            scale: attn_scale,
-                        };
-                        pushes.push(bytemuck::bytes_of(&pc).to_vec());
-                        meta.push((*pi, max_q_tiles.max(1), cfg.n_head, n_segs, *bar));
-                    }
-                }
-            }
-
-            let items: Vec<Item> = meta
-                .iter()
-                .zip(pushes.iter())
-                .map(|(&(pi, gx, gy, gz, bar), p)| Item::Dispatch3(&self.pipes[pi], p, gx, gy, gz, bar))
-                .collect();
-            self.cached_cmd = Some(gpu.record_items(&items)?);
+            let attention = PcNdAttn {
+                n_head: cfg.n_head, n_kv: cfg.n_kv, n_segs, pad: 0,
+                scale: 1.0 / (cfg.head_dim as f32).sqrt(),
+            };
+            let tiled = self.tile_n < self.cap_n;
+            let ops = if tiled {
+                self.tile_items(n_tok as usize, max_q_tiles, n_ro, attention)
+            } else {
+                self.steps.iter().map(|op| op.bind_shape(n_tok, max_q_tiles, n_ro, attention, false)).collect()
+            };
+            let items: Vec<_> = ops.iter().map(|op| op.bind(&self.bufs, &self.pipes)).collect();
+            self.cached_cmd = Some(if tiled {
+                NdRecorded::Chain(gpu.record_chain(&items, 256)?)
+            } else {
+                NdRecorded::Single(gpu.record_items(&items)?)
+            });
             self.cached_key = Some(key);
         }
 
-        let _ = gpu.submit_recorded(self.cached_cmd.as_ref().unwrap())?;
+        match self.cached_cmd.as_ref().unwrap() {
+            NdRecorded::Single(cmd) => gpu.submit_recorded(cmd)?,
+            NdRecorded::Chain(cmd) => gpu.submit_chain(cmd)?,
+        };
         Ok(())
+    }
+
+    fn tile_items<'a>(
+        &'a self, n_tok: usize, max_q_tiles: u32, n_ro: u32, attention: PcNdAttn,
+    ) -> Vec<NdItem<'a>> {
+        let n_tiles = n_tok.div_ceil(self.tile_n);
+        let tiles = || (0..n_tok).step_by(self.tile_n).map(|off| (off, self.tile_n.min(n_tok - off)));
+        let mut items = Vec::with_capacity(n_tiles * (self.steps.len() + self.schedule.len() * 9));
+        let emit = |items: &mut Vec<NdItem<'a>>, ops: &'a [OpTemplate], count: usize| {
+            items.extend(ops.iter().enumerate().map(|(i, op)| {
+                op.bind_shape(count as u32, max_q_tiles, n_ro, attention, i == 0)
+            }));
+        };
+
+        for (off, count) in tiles() {
+            self.h.pull(&mut items, off, count);
+            emit(&mut items, &self.steps[..1], count);
+            self.xn.push(&mut items, off, count);
+        }
+        for layer in &self.schedule {
+            // Bidirectional attention can read K/V from any row in its segment.
+            // Finish the entire packed Q/K/V for this layer before launching it.
+            for (off, count) in tiles() {
+                self.xn.pull(&mut items, off, count);
+                self.pos.pull(&mut items, off, count);
+                emit(&mut items, &self.steps[layer.projections.clone()], count);
+                for stream in [self.q, self.k, self.v] {
+                    stream.push(&mut items, off, count);
+                }
+            }
+            emit(&mut items, &self.steps[layer.attention..=layer.attention], n_tok);
+            for (off, count) in tiles() {
+                self.h.pull(&mut items, off, count);
+                self.attn.pull(&mut items, off, count);
+                emit(&mut items, &self.steps[layer.output.clone()], count);
+                self.h.push(&mut items, off, count);
+                self.xn.push(&mut items, off, count);
+            }
+        }
+        emit(&mut items, &self.steps[self.steps.len() - 1..], n_tok);
+        items
     }
 }
 
@@ -966,10 +1107,10 @@ impl NemotronDecisionGpu {
                 }
             }
             let byte_off = (chunk_idx * EMBED_UPLOAD_CHUNK * n_embd * std::mem::size_of::<f32>()) as u64;
-            gpu.write_buf_at(&self.ws.bufs[self.ws.i_h], byte_off, bytemuck::cast_slice(dst))?;
+            gpu.write_buf_at(&self.ws.bufs[self.ws.h.full], byte_off, bytemuck::cast_slice(dst))?;
         }
 
-        gpu.write_buf(&self.ws.bufs[self.ws.i_pos], bytemuck::cast_slice(position_ids))?;
+        gpu.write_buf(&self.ws.bufs[self.ws.pos.full], bytemuck::cast_slice(position_ids))?;
         gpu.write_buf(&self.ws.bufs[self.ws.i_segs], bytemuck::cast_slice(segments))?;
         gpu.write_buf(&self.ws.bufs[self.ws.i_ro_pos], bytemuck::cast_slice(readout_positions))?;
 
