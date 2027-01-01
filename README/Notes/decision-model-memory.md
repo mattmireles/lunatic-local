@@ -10,7 +10,9 @@ SystemOne decision models are memory-dominated and were not previously a dedicat
 ### Priority order (owner, 2026-12-31)
 
 1. **Local decision models** — Nemotron-3.5-Decision-8B, PPLX Decider models and `/v1/systemone` decision surfaces. Finish memory fixes and long-context work (32K/64K/100K, up to 131,072).
-2. **Local coding models** — Qwen4-35B-A3B (`qwen4`/`qwen4exp` + DFlash-2) and Qwen3.5/3.6/3.8 (`qwen35`/`qwen35moe`, including long-context 27B). Within this tier prioritize long context (32K/64K/100K+ up to model max) over short-context micro-optimizations.
+2. **Local coding models** — primary targets from actual Borg local evidence: **Qwen3.5-4B-Q4_K_M** (the local `lunatic-local` model used in Borg Plan 113A E1, 19/20 tasks; also proxy coding model) and **Qwen4-35B-A3B** (`lunatic-local probe` default/proxy coding model on M5 Ultra). Optimize these through their shared engines (`qwen35` includes Qwen3.5/3.6/3.8; `qwen4`/`qwen4exp` + DFlash-2), and within this tier prioritize long context (32K/64K/100K+ up to model max) over short-context micro-optimizations.
+
+Borg's recent cloud coding usage (software-engineering dispatches: Gemini Helium 282/7d, Claude Haiku 5.5 207, GPT-6.1 Terra 66, Gemini 4 Neon 65, Grok 4.7 Fast 46; recent token volume includes GPT-6.3 Astra, DeepSeek 4.1 Flash, Gemini, Claude Opus) has no Lunatic local engine and is treated as workload/behavior evidence, not as local model targets. Other local families (Inkling, Dory, Flint, Glimmer, etc.) stay deprioritized unless Borg starts using them locally.
 
 Other families and audio/TTS/vision/diarization/Voice ID work are deprioritized until the owner changes this order, except dependencies needed by the two tiers. Keep precision and exact decision/coding outputs; no approximate attention or requantization.
 
