@@ -1897,7 +1897,12 @@ impl Qwen35MetalEngine {
         let mut committed_tokens: Vec<u32> = Vec::with_capacity(ids.len() + max_new);
         committed_tokens.extend_from_slice(ids);
 
-        let mut burst = ShadowBurstDrafter::new(ids, prediction_tokens, shadow_views);
+        let mut burst = if std::env::var("LUNATIC_NO_BURST").ok().as_deref() == Some("1") {
+            // Benchmark/diagnostic escape hatch: no prompt n-grams to propose.
+            ShadowBurstDrafter::new(&[], None, &[])
+        } else {
+            ShadowBurstDrafter::new(ids, prediction_tokens, shadow_views)
+        };
         let vocab = self.dec.vocab as usize;
         let wide_disabled = match std::env::var("LUNATIC_WIDE_BURST").ok().as_deref() {
             Some("1" | "true") => false,

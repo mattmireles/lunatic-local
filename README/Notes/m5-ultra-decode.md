@@ -95,6 +95,27 @@ are not quoted as a regression number.
   are also identical. These are short greedy checks, not a proof of bitwise
   equality at every position.
 
+### Server rows
+
+`serve --ctx 131072 --no-draft --no-mmproj --sidecar memory`, unique-token
+32K/64K prompts, 128 greedy tokens, `LUNATIC_NO_BURST=1` (the prompt n-gram
+index is disabled so prompt-lookup cannot change the decode rate):
+
+| context | stock decode | split decode | cold TTFT | peak RSS |
+| ---: | ---: | ---: | ---: | ---: |
+| 32K | 11.49 tok/s | 90.17 tok/s | 48.2 s | 7.7 GB |
+| 64K | 5.80 tok/s | 44.45 tok/s | 178.4 s | 7.7 GB |
+
+These are real-KV server rows with the unique-suffix prompt. The fast-step
+table above zeroes the KV cache, which is useful for tuning but optimistic at
+long context; the server rows are the honest decode number. Prompt-lookup
+(`ShadowBurstDrafter`) is disabled with `LUNATIC_NO_BURST=1` on both arms so
+the prompt cannot change the decode rate.
+
+Prefix reuse at 38K (`prefix_probe.py`, actual assistant text appended):
+cold prompt 64.66 s, follow-up 0.86 s with 38,187 cached tokens, third turn
+0.55 s with 38,235 cached tokens.
+
 ### Verification
 
 ```bash
@@ -108,7 +129,8 @@ cargo test --release --locked --features metal -p model --lib attn_split_for -- 
 cargo test --release --locked --features metal -p model --lib history_bank_budget -- --nocapture
 
 # Server rows (TTFT, decode tok/s, RSS) at 32K/64K/100K, random non-repetitive prompt
-python3 scripts/m5_longctx_bench.py --families qwen35-4b --targets 32768,65536,102400 \
+LUNATIC_NO_BURST=1 python3 scripts/m5_longctx_bench.py \
+  --families qwen35-4b --targets 32768,65536,102400 \
   --random-prompt --max-tokens 128 --out /tmp/m5-longctx.json
 ```
 
