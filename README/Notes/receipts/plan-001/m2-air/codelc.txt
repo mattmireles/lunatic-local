@@ -1,0 +1,23 @@
+19:06:36 thermal=1
+  weights   2.54 GiB
+  kv        1.00 GiB
+  state     0.05 GiB
+  fixed     0.48 GiB
+  ------------------
+  total     4.07 GiB / card   (GPU heap 17.76 GiB / card)
+== qwen35-4b-32k ctx 32768: ready; 
+  memory after_load: 1.5G ; shared(gpu) resident 208K dirty 208K ; mapped-file resident 2.5G
+  cold long prompt: 132.64 s to first token, 134.25 s total; prompt 18924 tokens, cached 0; prefill about 143 tok/s; answer chunks 16
+  follow-up turn: 1.5 s to first token, 2.5 s total; prompt 18968 tokens, cached 18920
+  long reply at that position: 1.49 s to first token, 160 tokens in 20.56 s of decode = 7.78 tok/s; prompt 19014 tokens, cached 18964
+  memory after_calls: 2.5G ; shared(gpu) resident 208K dirty 208K ; mapped-file resident 2.5G
+LONGCTX_DONE
+19:09:26
+  weights   2.54 GiB
+  kv        2.00 GiB
+  state     0.05 GiB
+  fixed     0.48 GiB
+  ------------------
+  total     5.07 GiB / card   (GPU heap 17.76 GiB / card)
+== qwen35-4b-64k ctx 65536: ready; 
+  memory after_load: 2.6G ; shared(gpu) resident 208K dirty 208K ; mapped-file resident 2.6G

@@ -1,0 +1,65 @@
+19:41:22 == Decision-8B workspace against request length
+after load: footprint ('5850 MB', '5850 MB', '5.7G 0K')
+request of 1072 input tokens: 12.4 s, HTTP 200; then footprint ('6299 MB', '6316 MB', '6.2G 0K')
+request of 1984 input tokens: 21.7 s, HTTP 200; then footprint ('6299 MB', '6330 MB', '6.2G 0K')
+request of 3808 input tokens: 43.6 s, HTTP 200; then footprint ('6765 MB', '7273 MB', '6.3G 326.6M')
+19:42:48 == decode step against position (GPU test, stock graph of this branch; the bank budget does not touch it)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+19:42:51 == bank budget build: 38K conversation at ctx 65536
+  build: 8c62216a feat(cuda): enable segmented eval_logits_batch on local TP=2/4 (Qwen4, Qwen3.5, Flint, Inkling) + fix Q8 BK=256 dispatch (#436) + 3 uncommitted files
+  memory after load: footprint  ;  ; swap 1450.75M
+Traceback (most recent call last):
+  File "/Users/mattmireles/GitHub/lunatic-local/tmp/prefix_probe.py", line 60, in <module>
+    main()
+  File "/Users/mattmireles/GitHub/lunatic-local/tmp/prefix_probe.py", line 46, in main
+    r1 = call(a.port, [system, turn1], 16)
+  File "/Users/mattmireles/GitHub/lunatic-local/tmp/prefix_probe.py", line 22, in call
+    c.request("POST", "/v1/chat/completions", body=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 1257, in request
+    self._send_request(method, url, body, headers, encode_chunked)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 1303, in _send_request
+    self.endheaders(body, encode_chunked=encode_chunked)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 1252, in endheaders
+    self._send_output(message_body, encode_chunked=encode_chunked)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 1012, in _send_output
+    self.send(msg)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 952, in send
+    self.connect()
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 923, in connect
+    self.sock = self._create_connection(
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/socket.py", line 843, in create_connection
+    raise err
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/socket.py", line 831, in create_connection
+    sock.connect(sa)
+ConnectionRefusedError: [Errno 61] Connection refused
+  memory after the 38K conversation: footprint  ;  ; swap 1442.75M
+bash: line 21: kill: (22485) - No such process
+19:42:55 == bank budget build: 64K conversation at ctx 131072
+  memory after load: footprint  ;  ; swap 1442.75M
+Traceback (most recent call last):
+  File "/Users/mattmireles/GitHub/lunatic-local/tmp/prefix_probe.py", line 60, in <module>
+    main()
+  File "/Users/mattmireles/GitHub/lunatic-local/tmp/prefix_probe.py", line 46, in main
+    r1 = call(a.port, [system, turn1], 16)
+  File "/Users/mattmireles/GitHub/lunatic-local/tmp/prefix_probe.py", line 22, in call
+    c.request("POST", "/v1/chat/completions", body=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 1257, in request
+    self._send_request(method, url, body, headers, encode_chunked)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 1303, in _send_request
+    self.endheaders(body, encode_chunked=encode_chunked)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 1252, in endheaders
+    self._send_output(message_body, encode_chunked=encode_chunked)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 1012, in _send_output
+    self.send(msg)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 952, in send
+    self.connect()
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/http/client.py", line 923, in connect
+    self.sock = self._create_connection(
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/socket.py", line 843, in create_connection
+    raise err
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/socket.py", line 831, in create_connection
+    sock.connect(sa)
+ConnectionRefusedError: [Errno 61] Connection refused
+  memory after the 64K conversation: footprint  ;  ; swap 1442.75M
+bash: line 29: kill: (23076) - No such process
+SEQ3_DONE

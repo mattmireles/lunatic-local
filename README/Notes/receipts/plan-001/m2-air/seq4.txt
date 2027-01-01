@@ -1,0 +1,15 @@
+19:43:10 == decode step against position (GPU test, stock graph of this branch; the bank budget does not touch it)
+graph built in 315.70175ms (436 dispatches per token), ctx 17408
+position 2048: prefill of 2048 tokens 9.79 s wall (9.20 s GPU, 209 tok/s); decode step full 47.180 ms (GPU 47.085), matvecs only 39.750 ms (GPU 39.579); not a weight read: 7.430 ms (16 percent)
+position 8192: prefill of 8192 tokens 46.36 s wall (45.57 s GPU, 177 tok/s); decode step full 66.409 ms (GPU 66.292), matvecs only 41.543 ms (GPU 41.418); not a weight read: 24.866 ms (37 percent)
+position 16384: prefill of 16384 tokens 126.88 s wall (126.66 s GPU, 129 tok/s); decode step full 94.792 ms (GPU 94.654), matvecs only 49.257 ms (GPU 49.037); not a weight read: 45.535 ms (48 percent)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 189.68s
+19:46:20 == bank budget build: 38K conversation at ctx 65536
+  build: 8c62216a feat(cuda): enable segmented eval_logits_batch on local TP=2/4 (Qwen4, Qwen3.5, Flint, Inkling) + fix Q8 BK=256 dispatch (#436) + 3 uncommitted files
+  memory after load: footprint phys_footprint: 2620 MB ; resident total 2.6G dirty 0K ; swap 1153.00M
+cold prompt: 410.25 s, 38191 prompt tokens, cached 0, status None, reason None
+follow-up turn: 3.38 s, 38235 prompt tokens, cached 38187 (header None), status None, reason None
+third turn: 3.23 s, 38271 prompt tokens, cached 38231 (header None), status None, reason None
+  memory after the 38K conversation: footprint phys_footprint: 4242 MB ; resident total 4.2G dirty 0K ; swap 1153.00M
+19:53:32 == bank budget build: 64K conversation at ctx 131072
+  memory after load: footprint phys_footprint: 4717 MB ; resident total 4.6G dirty 0K ; swap 1153.00M

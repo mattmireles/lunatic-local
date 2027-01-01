@@ -1,0 +1,35 @@
+19:28:03 thermal=1 == prefix reuse at ctx 65536
+  memory after load: 2623 MB (16384 bytes per page)
+-- 19K
+cold prompt: 149.45 s, 18819 prompt tokens, cached 0, status None, reason None
+follow-up turn: 2.24 s, 18863 prompt tokens, cached 18815 (header None), status None, reason None
+third turn: 2.08 s, 18899 prompt tokens, cached 18859 (header None), status None, reason None
+bash: line 8: thermal: command not found
+19:30:39 thermal= -- 30K
+cold prompt: 140.83 s, 29905 prompt tokens, cached 18432, status None, reason None
+follow-up turn: 2.62 s, 29949 prompt tokens, cached 29901 (header None), status None, reason None
+third turn: 2.5 s, 29985 prompt tokens, cached 29945 (header None), status None, reason None
+  memory after calls: 3674 MB (16384 bytes per page) ; resident total 3.6G dirty 0K
+bash: line 12: thermal: command not found
+19:33:36 thermal= == decode against position (ctx 32768)
+{"position": 610, "ttft_s": 3.21, "decode_tok_s": 23.54, "short_before_tok_s": 23.42, "short_after_tok_s": 24.97}
+{"position": 2384, "ttft_s": 8.88, "decode_tok_s": 21.44, "short_before_tok_s": 25.22, "short_after_tok_s": 24.14}
+{"position": 4912, "ttft_s": 15.07, "decode_tok_s": 18.72, "short_before_tok_s": 24.6, "short_after_tok_s": 24.2}
+{"position": 10005, "ttft_s": 34.09, "decode_tok_s": 14.96, "short_before_tok_s": 24.39, "short_after_tok_s": 23.32}
+bash: line 19: thermal: command not found
+19:37:48 thermal= == Decision-8B workspace against request length
+bash: line 23: memline: command not found
+  File "<stdin>", line 12
+    print(f"  request of {u.get(\"input_tokens\")} input tokens: {time.time()-t0:.1f} s, HTTP {r.status}", flush=True)
+                                                                                                         ^
+SyntaxError: f-string expression part cannot include a backslash
+bash: line 38: memline: command not found
+bash: line 40: thermal: command not found
+19:37:55 thermal= == 64K-token cold prompt at ctx 131072
+  weights   2.54 GiB
+  kv        4.00 GiB
+  state     0.05 GiB
+  fixed     0.48 GiB
+  ------------------
+  total     7.07 GiB / card   (GPU heap 17.76 GiB / card)
+bash: line 45: memline: command not found

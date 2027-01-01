@@ -222,6 +222,81 @@ Nothing promoted. The owner's decision track (see the plan room, #321 and #373) 
 
 ---
 
+## Issue: Long conversations of Qwen3.5-4B on the M2 Air: the cache stops at 32K tokens and decode slows with position — Active
+
+**First spotted:** 2026-12-31
+**Status:** Active. Measured on stock `717a247c`. The cache limit has a fix on branch `perf/m2-air-long-context-bank-budget` (measured below, not merged). The decode cost has a kernel change on branch `perf/m2-air-decode-attention-staged` (not measured when this was written).
+
+### Summary
+
+A long conversation pays in three places on this Mac. A cold prompt of 19K tokens prefills at 143 tok/s and one of 38K tokens at 85 to 93 tok/s. The second turn of a conversation above about 32K tokens re-prefills the whole conversation (38K tokens: 440 s to first token) because the saved-conversation banks of the Metal engine may hold at most 1 GiB and 38K tokens of attention KV are 1.2 GiB; below 32K the second turn takes 2 to 3 s. Decoding slows as the conversation grows: 23.5 tok/s at 600 tokens, 15.0 at 10K, with short-context controls at 23 to 25 tok/s on either side, which is 2.7 µs of attention per context token per generated token.
+
+### Method
+
+`Qwen3.5-4B-Q4_K_M.gguf`, `serve --no-draft`, clean environment, `prefix_probe.py` (one cold prompt, then two follow-up turns, reading `usage.prompt_tokens_details.cached_tokens`), `decode_vs_position.py` (a reply at a position with short-context replies before and after it) and the ignored test `crates/model/tests/qwen35_decode_position.rs` on the branch (one decode step timed whole and with only the weight matvecs). Raw rows: [seq2.txt](receipts/plan-001/m2-air/seq2.txt), [seq3.txt](receipts/plan-001/m2-air/seq3.txt), [seq4.txt](receipts/plan-001/m2-air/seq4.txt), [codelc.txt](receipts/plan-001/m2-air/codelc.txt).
+
+### Cold prompt
+
+| Context | Prompt tokens | Seconds to first token | Prefill rate | GPU state |
+| --- | ---: | ---: | ---: | --- |
+| 32768 | 18,924 | 132.6 | 143 tok/s | warm |
+| 65536 | 18,819 | 149.5 | 126 tok/s | after the previous run |
+| 65536 | 29,905 (18,432 shared with the previous conversation) | 140.8 | 212 tok/s of new tokens | warm |
+| 65536 | 38,191 | 410.3 | 93 tok/s | after 4 minutes idle |
+| 65536 | 38,377 | 454.2 | 85 tok/s | warm |
+
+Doubling the prompt from 19K to 38K multiplies the time by 2.8 to 3.4; a fit of the two rows gives about 290 s of quadratic attention at 38K, 64 percent of the total.
+
+### Second turn of a conversation (context 65536)
+
+| Build | Conversation tokens | Cached tokens on the second turn | Second turn, seconds to first token | Third turn |
+| --- | ---: | ---: | ---: | ---: |
+| stock | 18,819 | 18,815 | 2.24 | 2.08 s |
+| stock | 29,905 | 29,901 | 2.62 | 2.50 s |
+| stock | 38,421 | 0 | 439.9 | |
+| bank budget branch | 38,191 | 38,187 | 3.38 | 3.23 s |
+
+The saved-conversation banks may hold 1 GiB (`max_budget` in `Qwen35MetalEngine`, one third of the free working set clamped to 1 GiB). A bank holds the attention KV of the conversation, 32 KB per token for this model, so 30,464 rows (0.95 GiB) are saved and 38,912 rows (1.24 GiB) are not: `sync_bank_anchor` returns without saving when the growth would pass the budget, and the next turn reports `cached_tokens` 0. The free working set on this Mac is about 15 GiB, so one third of it is about 5 GiB. The branch sets the budget to one third of the free working set, capped at 8 GiB, and never above one third.
+
+### Memory (`phys_footprint`; resident total from `vmmap --summary --resident`)
+
+| Server | After load | After calls |
+| --- | ---: | ---: |
+| stock, context 32768 | 1.5G | 2.5G, of which the `.qsc` mapped file 2.5G |
+| stock, context 65536 | 2,623 MB | 3,674 MB after the 19K and 30K conversations |
+| bank budget branch, context 65536 | 2,620 MB | 4,242 MB after the 38K conversation; swap 1,153 MB before and after |
+| context 131072 (`info`) | kv 4.00 GiB, total 7.07 GiB of the 17.76 GiB heap | |
+
+### Decode against the position (stock, context 32768)
+
+Over HTTP, 128-token replies ([decode-vs-position.json](receipts/plan-001/m2-air/decode-vs-position.json)):
+
+| Position of the reply | Decode | Short reply before it | Short reply after it |
+| ---: | ---: | ---: | ---: |
+| 610 | 23.5 tok/s | 23.4 | 25.0 |
+| 2,384 | 21.4 tok/s | 25.2 | 24.1 |
+| 4,912 | 18.7 tok/s | 24.6 | 24.2 |
+| 10,005 | 15.0 tok/s | 24.4 | 23.3 |
+| 19,014 (earlier run) | 7.8 tok/s | | |
+
+One decode step of the GPU test:
+
+| Position | Step | Weight matvecs | Everything else |
+| ---: | ---: | ---: | ---: |
+| 2,048 | 47.2 ms | 39.8 ms | 7.4 ms |
+| 8,192 | 66.4 ms | 41.5 ms | 24.9 ms |
+| 16,384 | 94.8 ms | 49.3 ms | 45.5 ms |
+
+The part that is not a weight read grows by 2.66 µs per context token; at 16K it is 48 percent of the step. Reading the attention KV of 16K tokens takes about 7 ms at the 76 GB/s this chip reads at, so the decode attention runs about six times above its memory floor. The kernel is one threadgroup of 256 threads per query head (16 threadgroups for the model), whose eight warps each walk the context one position at a time with a dependent load, score and softmax update per position.
+
+### Fix
+
+The bank budget: `history_bank_budget` in `crates/model/src/qwen35_metal.rs` with a unit test; a 38K conversation keeps its cache at 1.6 GiB more Metal memory on this Mac. The decode attention: stage several positions' K and V loads per lane before the softmax updates (`attn.metal`, `attn_pipe_pos_staged`), which keeps the order of the scores and of the recurrence; measured when the branch is run.
+
+---
+
+---
+
 ## Pausing between requests does not help the sustained rate — Resolved (negative)
 
 **First spotted:** 2026-12-31

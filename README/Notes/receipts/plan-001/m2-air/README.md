@@ -23,6 +23,11 @@ Models: `Qwen3.5-0.8B-Q4_K_M.gguf` (SHA-256 `bd258782e35f7f45…`), `Qwen3.5-4B-
 | `benchfmt.txt`, `family-part1.json`, `family-part2.json`, `family-part4.json`, `family_bench.py` | Per-format matvec bandwidth of each family's weights (`lunatic-local bench`) and each family's decode rate through the server, with cool and warm pairs |
 | `census.txt` | DFlash verify with every decision row rescored by the single-token step: where it still leaves plain decode and by how much the logits differ |
 | `qsc-file.txt`, `pr424.txt`, `info-*.txt` | Earlier server runs that laid the weights out in memory because the launching shell had `LUNATIC_SIDECAR=memory` set; the second is on PR 424 (`bead6bf`) |
+| `codelc.txt`, `lc-qwen35-4b-64k.serve.log`, `longctx_probe.py`, `run_coding_longctx.sh` | Qwen3.5-4B long prompts on stock `717a247c`: the 32K and 64K blocks of the first run; the server log holds the `cached=0` second turn of the 38,421-token conversation at context 65536 (`first_ms=439854`) |
+| `seq2.txt`, `seq3.txt`, `seq4.txt`, `prefix_probe.py`, `run_seq2.sh`, `run_seq3.sh`, `run_seq4.sh` | The later sequence: cache reuse of 19K, 30K and 38K conversations at context 65536 on stock and on the bank budget branch, decode against position, the Decision-8B workspace and the 64K conversation at context 131072; `prefix_probe.py --tokens N --tag T` sends one cold prompt and two follow-up turns |
+| `prefix-ctx65k-19k.json`, `prefix-ctx65k-30k.json`, `prefix-budget-ctx65k-38k.json` | The three conversation probes as JSON (`cold`, `followup`, `third`: prompt tokens and cached tokens) |
+| `decode-vs-position-qwen35-4b.json`, `decode_vs_position.py` | Replies of 128 tokens at positions 610 to 10,005 with short replies before and after each, over HTTP |
+| `decision_workspace.py` | Decision-8B footprint after requests of 1,072, 1,984 and 3,808 tokens (rows in `seq3.txt`) |
 
 Sources of the microbenchmarks, which compile with `xcrun clang++ -O2 -std=c++17 -framework Metal -framework Foundation <file>.mm`:
 
