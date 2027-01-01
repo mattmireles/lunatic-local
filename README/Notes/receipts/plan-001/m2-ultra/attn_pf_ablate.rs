@@ -29,6 +29,62 @@ fn variant(name: &str) -> String {
             replace(&mut s, name, "*reinterpret_cast<device const half4*>(K_h + (kp_phys * kvw + kvh * FA_HD + kc))", "half4(1.0h)", 1);
             replace(&mut s, name, "*reinterpret_cast<device const half4*>(V_h + (vp_phys * kvw + kvh * FA_HD + vc))", "half4(1.0h)", 1);
         }
+        "nostats_norescale" => {
+            replace(&mut s, name, "if (warp == 0u) {\n                uint qr = lane;", "if (false) {\n                uint qr = lane;", 1);
+            replace(&mut s, name, "o_acc[d8].thread_elements()[0] *= a_r0;", "(void)a_r0;", 1);
+            replace(&mut s, name, "o_acc[d8].thread_elements()[1] *= a_r1;", "(void)a_r1;", 1);
+        }
+        "noqk_nopv" => {
+            replace(&mut s, name, "simdgroup_multiply_accumulate(s_tile, mq, mk, s_tile);", "(void)mq; (void)mk;", 1);
+            replace(&mut s, name, "simdgroup_multiply_accumulate(o_acc[d8], mp0, mv0, o_acc[d8]);", "(void)mp0; (void)mv0;", 1);
+            replace(&mut s, name, "simdgroup_multiply_accumulate(o_acc[d8], mp1, mv1, o_acc[d8]);", "(void)mp1; (void)mv1;", 1);
+        }
+        "none_all_four" => {
+            replace(&mut s, name, "if (warp == 0u) {\n                uint qr = lane;", "if (false) {\n                uint qr = lane;", 1);
+            replace(&mut s, name, "o_acc[d8].thread_elements()[0] *= a_r0;", "(void)a_r0;", 1);
+            replace(&mut s, name, "o_acc[d8].thread_elements()[1] *= a_r1;", "(void)a_r1;", 1);
+            replace(&mut s, name, "simdgroup_multiply_accumulate(s_tile, mq, mk, s_tile);", "(void)mq; (void)mk;", 1);
+            replace(&mut s, name, "simdgroup_multiply_accumulate(o_acc[d8], mp0, mv0, o_acc[d8]);", "(void)mp0; (void)mv0;", 1);
+            replace(&mut s, name, "simdgroup_multiply_accumulate(o_acc[d8], mp1, mv1, o_acc[d8]);", "(void)mp1; (void)mv1;", 1);
+        }
+        "noexp" => {
+            // timing only: every exponential replaced by its argument
+            replace(&mut s, name, "exp(m_prev - m_new)", "(m_prev - m_new)", 1);
+            replace(&mut s, name, "exp(sh_s[qr * 17u + kc] - m_new)", "(sh_s[qr * 17u + kc] - m_new)", 1);
+        }
+        "exp2fast" => {
+            // timing only: exp(x) as exp2(x * 1.4426950408889634) through the fast path
+            replace(&mut s, name, "exp(m_prev - m_new)", "precise::exp2((m_prev - m_new) * 1.4426950408889634f)", 1);
+            replace(&mut s, name, "exp(sh_s[qr * 17u + kc] - m_new)", "precise::exp2((sh_s[qr * 17u + kc] - m_new) * 1.4426950408889634f)", 1);
+        }
+        "alpha_const" => {
+            // timing only: the row factors read as constants instead of from shared memory
+            replace(&mut s, name, "float a_r0 = sh_alpha[q0 + tr0];", "float a_r0 = 1.0f;", 1);
+            replace(&mut s, name, "float a_r1 = sh_alpha[q0 + tr1];", "float a_r1 = 1.0f;", 1);
+        }
+        "alpha_mul_noload_nostats" => {
+            replace(&mut s, name, "float a_r0 = sh_alpha[q0 + tr0];", "float a_r0 = 1.0f;", 1);
+            replace(&mut s, name, "float a_r1 = sh_alpha[q0 + tr1];", "float a_r1 = 1.0f;", 1);
+            replace(&mut s, name, "if (warp == 0u) {\n                uint qr = lane;", "if (false) {\n                uint qr = lane;", 1);
+        }
+        "nobar_all" | "nobar_1_3" => {
+            let head = "for (uint k0 = 0u; k0 < max_kv; k0 += 16u) {";
+            let i = s.find(head).expect("loop head");
+            let tail_at = s[i..].find("        // 5. Normalize").expect("loop end");
+            let (pre, rest, post) = (s[..i].to_string(), s[i..i + tail_at].to_string(), s[i + tail_at..].to_string());
+            let bar = "threadgroup_barrier(mem_flags::mem_threadgroup);";
+            let parts: Vec<&str> = rest.split(bar).collect();
+            assert_eq!(parts.len(), 5, "{name}: {} barriers in the loop", parts.len() - 1);
+            let drop: &[usize] = if name == "nobar_all" { &[0, 1, 2, 3] } else { &[0, 2] };
+            let mut out = String::new();
+            for (n, part) in parts.iter().enumerate() {
+                out.push_str(part);
+                if n < 4 && !drop.contains(&n) {
+                    out.push_str(bar);
+                }
+            }
+            s = pre + &out + &post;
+        }
         "nobar" => {
             // the loop's four barriers: leave out the second and the fourth (timing only)
             let head = "for (uint k0 = 0u; k0 < max_kv; k0 += 16u) {";
@@ -81,7 +137,7 @@ fn main() -> Result<()> {
     push.extend_from_slice(&scale.to_le_bytes());
     push.extend_from_slice(&n_q.to_le_bytes());
     let gx = n_q.div_ceil(32) * nh;
-    let names = ["stock", "noqk", "nosoftmax", "nopv", "norescale", "nokvload", "nobar"];
+    let names = ["stock", "nobar", "nobar_1_3", "nobar_all", "norescale"];
     let mut stock = 0.0f64;
     for (round, name) in names.iter().enumerate() {
         let src = variant(name);

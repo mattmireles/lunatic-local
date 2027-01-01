@@ -225,6 +225,171 @@ Each line below is the stock kernel with one phase left out, drained for one lay
 - **Two phases of scalar work run serially and cost more than the arithmetic.** The softmax runs on one simdgroup while seven wait; the rescale touches every element of every row's accumulator from each thread's scalar path. Removing them saves 33 and 40 percent of the kernel's time.
 - **Barriers and reads are small.** Two of the four barriers of a step cost 2 to 3 percent, and all reads of keys and values 7 percent. An earlier plan here (more rows a threadgroup to do more work between barriers, with the query rows in registers) attacked the wrong cost.
 
+### Two exact changes that gain nothing (scratch, no pull request)
+
+The plan lead released a scratch build with word-for-word tests. Three variants of the kernel, each compared with the stock kernel on the same random buffers (`attn_pf_words`, with a CPU reference agreeing with both to 16-bit rounding), all with every packed output word equal at 257 new tokens after 1,000 keys, 512 after no keys, 4,096 after no keys and 512 after 35,550 keys:
+
+| Variant | 4,096 new tokens | 512 new after 35,550 keys |
+| --- | ---: | ---: |
+| Stock | 58.5 ms a layer | 158.0 ms |
+| The softmax over all eight simdgroups (A) | 101% | 101% |
+| The rescale as a matrix multiply by a diagonal tile (B) | 101% | 101% |
+| A, with the row factors passed by a warp shuffle instead of shared memory (C) | 101% | 101% |
+| A and B together | 114% | 105% |
+
+- **The removal variants overstated what the phases cost.** Leaving a phase out also leaves out the writes it makes to shared memory and the dependency they create for the next phase; doing the same arithmetic in another way keeps that dependency. Further variants, timing only: with the exponentials replaced by their arguments 99 percent; with all four barriers of a step removed 87 percent; with the row factors read as constants 61 percent, the same as leaving the rescale out; with the softmax block and the rescale both left out 29 percent, when the two multiplies alone run at 8.2 TFLOPS against the chip's 10.6.
+- **What that says.** The multiplies are not the limit and neither are the exponentials, the barriers or the reads of keys and values. The cost is in the per-step dependencies through shared memory between the softmax on one simdgroup and the multiplies and rescale on all eight, which the removal variants dissolve and a change of arithmetic form does not.
+- **A design that would dissolve them** (not built): each simdgroup owns eight query rows end to end, with its query rows in registers as matrix tiles, the scores and probabilities exchanged only within the simdgroup (row reductions by warp shuffles, as the decision attention kernel does), and the keys and values staged in shared memory for all; a threadgroup would then cover 64 rows, half as many threadgroups a prompt. Per row the order of the softmax over the key blocks and the order of every sum stay as they are. It is a new kernel for the older chips rather than a change to this one.
+
+### Where the decision attention kernel's time goes
+
+The stock kernel with one phase left out, drained for one layer of all 32 heads at 16,384 tokens (stock 841 ms; `nd_attn_ablate`):
+
+| Phase left out | Share of the stock time |
+| --- | ---: |
+| The query-times-key multiply | 43% |
+| The row statistics of the softmax (maximum, exponentials, sum) | 86% |
+| The value multiply | 85% |
+| The rescale of the accumulators (a simdgroup multiply by a diagonal tile) | 97% |
+| The 16-bit conversion of the probabilities | 99% |
+| The reads of keys and values | 100% |
+| The second and fourth barrier of each step | 100% |
+| The transposed load of the key tile in the query-times-key multiply | 99% |
+
+- **This kernel is matrix work:** the two multiplies are 72 percent of its time, with the query-times-key multiply three and a half times the cost of the value multiply for the same number of products. The likely reason is the length of the dependent chain: sixteen multiplies accumulate into one score tile, four into each output tile. Shortening that chain would change the order of the sums.
+- **Nothing else is worth a change here:** the rescale is already a matrix multiply, the statistics run on every simdgroup, and the reads and barriers cost nothing measurable. The paired tile (PR 467) is what raises the share of useful work; after it this kernel is within about 30 percent of the chip's matrix rate, which is as close as an exact kernel of this shape gets.
+
+### Executable memory
+
+- **The default layout multiplies the state by the question count.** At 30,915 tokens eight questions would pack 247,320 tokens: about 57 GB of workspace on this machine, not attempted. `LUNATIC_NEMOTRON_DECISION_LAYOUT=state_sees_no_questions` packed 31,528 tokens for the same request in 149 s.
+- **A 9,507-token state was served with `--ctx 8192`** and the fact near its end was found, so that path does not cut the input at `--ctx`.
+- **Take `phys_footprint` before and during a request.** The load footprint (5.85 GB) says nothing about a long request (35.8 GB).
+
+---
+
+## Coding: Qwen4-35B-A3B UD-IQ4_XS
+
+`unsloth/Qwen4-35B-A3B-GGUF` revision `e1bd2361`, the two trunk shards (20.5 and 11.5 GB) with the IQ4_NL Engram table (11.5 GB), `lunatic-local serve <first shard> --ctx 131072 --sidecar memory`. One streamed chat reply per cell, greedy, thinking off, a synthetic transcript with a recorded fact per eighth of its depth and a question about the last one; `repeat` sends the same prompt again at once with the same cache key.
+
+| Prompt tokens | Cold time to first token | Prefill rate | Repeat time to first token | Cached tokens on the repeat | Fact found |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 4,569 | 4.28 s (first request after load) | about 1,070 tok/s | 0.27 s, then 0.20 s | 4,569 | yes |
+| 37,657 | 33.7 s | 1,118 tok/s | 0.004 s | 37,657 | yes |
+| 75,434 | 65.7 s | 1,149 tok/s | 0.52 s | 75,434 | yes |
+
+- **Load and memory:** ready 16.3 s from a cold start and 6.4 s with the files still cached; `phys_footprint` 22.5 GB after load, 25.6 GB at the peak with a 131,072-token context. `lunatic-local info` estimates 19.72 GiB of trunk weights, 0.40 GiB of KV at 32K, 0.78 at 64K and 1.56 at 128K, and maps the Engram table zero-copy.
+- **Capacity:** the 131,072-token context fits on this machine with about 38 GB to spare.
+- **The first reply after load is slower:** the 4,569-token cell's 4.28 s includes pipeline warm-up; the same size prefills at the rate of the longer cells afterwards.
+
+### Executable memory
+
+- **Check that a miss is the model and not the test.** With thinking on and a 24-token cap the 37,657-token cell returned no answer; the same prompt with thinking off and a 72-token cap returned the fact.
+- **Long prompts share a prefix.** The 75,434-token cell reported 4,096 cached tokens on its cold request because the earlier cells began with the same text.
+
+---
+
+## Coding: Qwen3.5-4B and 9B dense at long prompts
+
+Same method as the Qwen4 rows, `lunatic-local serve <gguf> --ctx 262144` with the stock 64-token trunk tile, one streamed greedy reply with thinking off.
+
+| Model | Prompt tokens | Cold time to first token | Prefill rate | Repeat time to first token | Cached tokens on the repeat | Footprint |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Qwen3.5-4B Q4_K_M | 37,646 | 81.4 s | 463 tok/s | 0.008 s | 37,646 | 11.3 GB after load, 18.4 GB peak |
+| | 75,424 | 261.6 s | 288 tok/s | 0.012 s | 75,424 | |
+| | 115,604 | 565.9 s | 204 tok/s | 0.017 s | 115,604 | |
+| Qwen3.5-9B Q4_K_M | 37,646 | 104.9 s | 359 tok/s | 0.008 s | 37,646 | 14.3 GB after load, 19.5 GB peak |
+| | 75,424 | 305.9 s | 247 tok/s | 0.013 s | 75,424 | |
+
+The fact at seven eighths of the depth was found at every length. Ready 2.9 s for the 4B and 3.9 s for the 9B; `lunatic-local info` estimates 11.07 GiB for the 4B and 13.81 GiB for the 9B at a 262,144-token context, so both fit with room to spare.
+
+- **The dense models slow down four times faster than Qwen4-35B-A3B as the prompt grows.** At 37,657 tokens the 4B takes 81.4 s to the MoE model's 33.7 s; at 75,424 tokens 261.6 s against 65.7 s. The per-token cost of the 4B rises from 2.2 ms at 37,646 tokens to 4.9 ms at 115,604, where Qwen4-35B-A3B stays near 0.9 ms.
+- **Memory is not the limit at these lengths.** The peak `phys_footprint` over each run was 18.4 GB for the 4B and 19.5 GB for the 9B, with the context sized to 262,144 tokens, on a 64 GiB machine.
+
+---
+
+## Perplexity Decider Flash v1.3 on the M2 Ultra
+
+`pplx-decider-flash-v1.3` from its Hugging Face directory (first import 37.6 s, then 1.0 s to ready), through serve at a 32,768-token context, the default layout that packs one copy of the state per question, the same synthetic state and eight questions as the Nemotron rows.
+
+| Tokens | Questions | Latency | Correct | Peak footprint |
+| ---: | ---: | ---: | --- | ---: |
+| 375 | 1 | 0.338 s | 1 of 1 | 357 MB |
+| 375 | 8 | 2.559 s | 8 of 8 | 357 MB |
+| 9,081 | 1 | 8.847 s | 1 of 1 | 2.7 GB |
+| 9,081 | 8 | 70.155 s | 8 of 8 | 2.7 GB |
+| 29,649 | 1 | 48.31 s | 1 of 1 | 4.6 GB |
+| 29,649 | 8 | 382.5 s | 8 of 8 | 4.6 GB |
+
+- **Memory is small:** 128 MB after load (the weights are read from the file) and 4.6 GB at 29,649 tokens, where Nemotron-3.5-Decision-8B needs 13.3 GB at 30,915.
+- **Time is not:** one question costs 48.3 s at 29,649 tokens against 20.1 s for the Nemotron model at 30,915, and eight questions in the default layout cost 382.5 s against 149 s for the Nemotron model in its shared-state layout. Fitting the two longest one-question rows gives about 0.69 ms per token for the part that grows with the state and about 32 ns per token squared for the part that grows with its square, so the attention layers are about 28 s of the 48.3 s.
+
+---
+
+## Issue: The dense prefill attention kernel is the cost of a long prompt — Active
+
+**First spotted:** 2026-12-31
+**Status:** Active. Measured drained on this chip; the kernel is the decode-roofline lane's (PR 458 is its first change).
+
+### Summary
+
+A 75,424-token prompt takes 261.6 s to its first token on Qwen3.5-4B here. About 60 percent of that is the full-attention prefill of its eight attention layers, whose kernel runs at about 2.3 TFLOPS where the trunk matrices run at 8 to 11.
+
+### Symptom
+
+```text
+attn prefill chunk: 512 new tokens after 74912, 16 heads (4 kv), hd 256: 255320 us per layer for all heads, 2.47 TFLOPS
+attn prefill chunk: 4096 new tokens after 35550, 16 heads (4 kv), hd 256: 1020296 us per layer for all heads, 2.47 TFLOPS
+```
+
+### Method
+
+`attn_pf_probe` (in the receipts) builds the kernel's pipe directly and times eight back-to-back dispatches of one layer's 16 heads, best of three, with the prompt laid out as one prefill chunk of new queries against the keys before it. Upstream `10569db3`, which includes PR 458.
+
+| New queries | Keys before | Time per layer | Rate |
+| ---: | ---: | ---: | ---: |
+| 4,096 | 0 | 58 ms | 2.35 TFLOPS |
+| 16,384 | 0 | 878 ms | 2.50 TFLOPS |
+| 37,646 | 0 | 1,728 ms | 6.72 TFLOPS |
+| 4,096 | 35,550 | 1,020 ms | 2.47 TFLOPS |
+| 512 | 74,912 | 255 ms | 2.47 TFLOPS |
+| 512 | 115,092 | 509 ms | 1.90 TFLOPS |
+
+Two cells of the same run are not consistent with the rest and are left out of the reading: 4,096 queries after 71,328 keys took 1,223 ms and 4,096 queries after 115,092 keys 343 ms, less time for more keys. A separate check of the same kernel shows the cause is not a shorter key range: with every key, query and value zero except one value, the output shows each query attending the expected number of keys at 1,000, 60,000, 65,000, 65,600, 71,328 and 115,092 keys before the chunk, within the precision of the 16-bit output.
+
+The share of the pass: the attention layers' work for a prompt of N tokens is about `2 × N² × 256 × 16 × 8` FLOP, which at 2.3 TFLOPS is about 160 s of the 261.6 s measured for 75,424 tokens; the rest matches the trunk rate of about 750 tok/s.
+
+### What a faster kernel is worth on this chip (PR 464, head `8a7f231d`)
+
+The guard that skips the output rescale when a row's running maximum did not rise, with identical outputs:
+
+| Where | Length | Stock | With the guard | Less |
+| --- | ---: | ---: | ---: | ---: |
+| Drained kernel, 4,096 new tokens after no keys | 4,096 | 58.5 ms a layer | 50.8 ms | 13% |
+| Drained kernel, 4,096 new after 35,550 keys | 39,646 | 1,020 ms a layer | 892 ms | 12.6% |
+| Engine (`perf_graph` prefill) | 16,384 | 22.65 s | 21.48 s | 5.1% |
+| Server, first token | 37,646 | 81.67 s | 75.74 s | 7.3% |
+
+- **In the engine the attention runs near its drained rate on this chip.** Doubling every attention dispatch and removing it agree: at 4,096 tokens one pass is 570 ms of a 3,935 ms prefill (8 layers, 71 ms a layer against 58 ms drained); at 16,384 tokens 9,150 to 9,190 ms of 22,650 (1,146 ms a layer against 880 drained). The factor is 1.2 to 1.3, where the decode-roofline lane measures 9 on the M5 Ultra because there the drained rate is a burst rate.
+- **The first server pair for this guard was void.** The row script took its binary from a fixed path, so both arms ran the stock build and agreed to 0.01 s. The scripts now record the SHA-256 of the binary with every row; the pair above ran binaries `74e3778a7dd70f01` (stock) and `7312ca1e981b1c17` (guard).
+
+### Root cause: two serial phases, not the barriers or the reads
+
+Each line below is the stock kernel with one phase left out, drained for one layer of all 16 heads (`attn_pf_ablate`, eight back-to-back dispatches, best of three). The time a removed phase takes is what its line saves.
+
+| Phase left out | 4,096 new tokens after no keys (stock 58.6 ms) | 4,096 new after 35,550 keys (stock 1,018 ms) |
+| --- | ---: | ---: |
+| Nothing (stock) | 100% | 100% |
+| The key and value reads from device memory | 93% | 93% |
+| The second and fourth barrier of each step | 97% | 98% |
+| The query-times-key multiply | 84% | 86% |
+| The value multiply | 74% | 75% |
+| The softmax block (one simdgroup of eight for all 32 rows) | 66% | 67% |
+| The rescale of every row's accumulator | 60% | 60% |
+
+- **The matrix work is not the limit.** The query-times-key and the value multiplies together are the kernel's useful arithmetic and removing either saves 14 to 26 percent; the two phases overlap, so the savings do not add.
+- **Two phases of scalar work run serially and cost more than the arithmetic.** The softmax runs on one simdgroup while seven wait; the rescale touches every element of every row's accumulator from each thread's scalar path. Removing them saves 33 and 40 percent of the kernel's time.
+- **Barriers and reads are small.** Two of the four barriers of a step cost 2 to 3 percent, and all reads of keys and values 7 percent. An earlier plan here (more rows a threadgroup to do more work between barriers, with the query rows in registers) attacked the wrong cost.
+
 ### Plan (not started; the plan lead holds it until the merge queue is empty)
 
 Both changes keep every row's arithmetic and its order, so the outputs stay bit-identical:
