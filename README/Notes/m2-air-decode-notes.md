@@ -248,10 +248,10 @@ Nothing promoted. The owner's decision track (see the plan room, #321 and #373) 
 
 ---
 
-## Issue: Long conversations of Qwen3.5-4B on the M2 Air: the cache stops at 32K tokens and decode slows with position — Partly fixed (PR 453 merged)
+## Issue: Long conversations of Qwen3.5-4B on the M2 Air: the cache stops at 32K tokens and decode slows with position — Fixed (PR 453 and PR 462 merged)
 
 **First spotted:** 2026-12-31
-**Status:** Partly fixed. Measured on stock `717a247c`. The cache limit is fixed by [PR 453](https://github.com/lunaroute/lunatic-local/pull/453), merged on 2027-01-01; the decode attention has a fix on branch `perf/m2-air-decode-attention-staged` ([PR 462](https://github.com/lunaroute/lunatic-local/pull/462), opt-in, not merged when this was written).
+**Status:** Fixed. Measured on stock `717a247c`. The cache limit is fixed by [PR 453](https://github.com/lunaroute/lunatic-local/pull/453) and the decode attention by [PR 462](https://github.com/lunaroute/lunatic-local/pull/462) (staged loads, off by default; `LUNATIC_ATTN_STAGE=4` enables them), both merged on 2027-01-01; [PR 464](https://github.com/lunaroute/lunatic-local/pull/464), also merged that day, shortens the cold prompt (13.0 percent less to the first token of a 19.6K-token prompt here).
 
 ### Summary
 
@@ -340,7 +340,7 @@ The decode attention is the cost, and staging its loads removes most of it. The 
 
 Two earlier arms changed a per-query-head attention (op 1) that this graph never dispatches, so their "no change" timing and "identical logits" compared the stock kernel with itself; they are not counted here. A grouped variant (one threadgroup per KV head serving its four query heads) was exact when launched with two or four threadgroups per KV head and gave the same step time as the staged loop (104.0 to 62.5 ms at 16K, [seq8l.txt](receipts/plan-001/m2-air/seq8l.txt)); launched with one threadgroup per KV head it changed the logits, for a reason not found, so it was not kept (rule 7 below).
 
-The kept change gives the op-3 kernel the staged loop the 128-wide plain decode already has: `LUNATIC_ATTN_STAGE` positions' K and V are loaded per lane before the softmax updates, each score is the plain loop's ordered dot and the recurrence keeps the plain loop's position order ([branch `perf/m2-air-decode-attention-staged`](https://github.com/mattmireles/lunatic-local/tree/perf/m2-air-decode-attention-staged), commit `d2547429`). Two graphs of the same weights in one process, plain and staged, prefill the same tokens and take greedy steps from the same state:
+The kept change gives the op-3 kernel the staged loop the 128-wide plain decode already has: `LUNATIC_ATTN_STAGE` positions' K and V are loaded per lane before the softmax updates, each score is the plain loop's ordered dot and the recurrence keeps the plain loop's position order ([PR 462](https://github.com/lunaroute/lunatic-local/pull/462), merged on 2027-01-01). Two graphs of the same weights in one process, plain and staged, prefill the same tokens and take greedy steps from the same state:
 
 | Position | Logits after each of 16 greedy steps | Decode step, plain | Decode step, staged | Not a weight read, plain | Not a weight read, staged |
 | ---: | --- | ---: | ---: | ---: | ---: |
