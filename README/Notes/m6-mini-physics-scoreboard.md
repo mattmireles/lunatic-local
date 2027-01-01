@@ -117,9 +117,9 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | Nemotron-3.5-Decision-8B Q4_K_M, chunked workspace (`perf/decision-chunked-fit` `83a3d493`), Q=1 | 8,035 tokens | 32,768 | 16.03 s | 605 MB | 5,722 MB |
 | Nemotron-3.5-Decision-8B Q4_K_M, chunked workspace, Q=1 | 16,035 tokens | 32,768 | 47.59 s | 894 MB | 5,824 MB |
 | Nemotron-3.5-Decision-8B Q4_K_M, upstream/main `dfe334b9` (right-sized workspace), Q=1 | 8,035 tokens | 32,768 | 17.41 s | 1,555 MB | 5,721 MB |
-| Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to `58e12a46`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 8,035 tokens | 32,768 | 20.3 s stock -> 15.6 s kernel (medians of nine frozen cases; every case 1.27-1.32x faster) | — | ~5.9 GB resident, zero new swap-outs |
-| Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to `58e12a46`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 16,035 tokens | 32,768 | 56.9 s stock -> 39.8 s kernel (medians of nine frozen cases; every case faster, 1.42-1.46x) | — | ~5.9 GB resident, zero new swap-outs |
-| Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to `58e12a46`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 32,000 tokens | 32,768 | 184.2 s stock -> 121.6 s kernel (medians of nine frozen cases; every case 1.45-1.52x faster) | — | ~6.2 GB resident, zero new swap-outs |
+| Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to the current head `6360ab15`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 8,035 tokens | 32,768 | 20.3 s stock -> 15.6 s kernel (medians of nine frozen cases; every case 1.27-1.32x faster) | — | ~5.9 GB resident, zero new swap-outs |
+| Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to the current head `6360ab15`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 16,035 tokens | 32,768 | 56.9 s stock -> 39.8 s kernel (medians of nine frozen cases; every case faster, 1.42-1.46x) | — | ~5.9 GB resident, zero new swap-outs |
+| Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to the current head `6360ab15`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 32,000 tokens | 32,768 | 184.2 s stock -> 121.6 s kernel (medians of nine frozen cases; every case 1.45-1.52x faster) | — | ~6.2 GB resident, zero new swap-outs |
 | Qwen4-35B-A3B UD-IQ4_XS | 60,000+ tokens | 62,048+ | not attempted: 30K already holds 22.7 GB of 32 GB | — | — |
 
 - The PR 452 gate script with the default StateSeesOwnQuestions layout could not run at 8K on
@@ -139,7 +139,8 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
   "does not fit with the stock workspace sizing". That run was competing with a leftover Decision-8B
   server from this lane's own footprint measurement that held 7.5 GB of GPU memory; the stall was
   memory contention from that process, not the workspace. With it stopped the full gate above ran at
-  about 6.2 GB resident with zero new swap-outs, and a stock 32K request takes about 184 s.
+  about 6.2 GB resident with zero new swap-outs, and a stock 32K request takes about 184 s. The 6.2 GB
+  is the server process's resident size, not its total working set.
 - Both engines slow down by about 3x per doubling of the prompt length below 16K: attention
   dominates and runs far below the chip's multiply rate. The decision workspace adds about
   2 GB per 8K state tokens on top of the 5.8 GB mapping; the shared-state layout changes nothing
