@@ -191,7 +191,22 @@ The guard that skips the output rescale when a row's running maximum did not ris
 
 ### Root cause
 
-TBD. The kernel is a flash-attention loop over 16 keys at a time with four threadgroup barriers per step and its softmax on one warp of eight; PR 458 overlaps part of that.
+The kernel's shape, from reading it and timing one layer drained:
+
+- One threadgroup covers 32 query rows of one head with eight simdgroups of 32 lanes; each simdgroup owns 8 rows and half of the head's 128 channels of one 256-wide head dimension.
+- Each step covers 16 keys: the keys are staged (8 KB), a barrier, each simdgroup multiplies its 8 rows by the 16 keys (64 matrix instructions), the scores go to shared memory, a barrier, one simdgroup runs the softmax for all 32 rows while the other seven wait and the values are staged, a barrier, every row's accumulator is rescaled and multiplied by the values (64 matrix instructions a simdgroup), a barrier.
+- A step is about 0.52 MFLOP of math per threadgroup. At 4,096 tokens a layer takes 58 ms for about 262,000 threadgroup-steps, about 221 ns each; with 60 cores that is 13 µs of one core's time for 2.9 µs of matrix work, which is the 23 percent.
+- PR 458 overlaps the value staging with the softmax; PR 464 skips the rescale when the running maximum did not move (13 percent).
+
+### Plan (not started; the plan lead holds it until the merge queue is empty)
+
+Two changes that keep every row's arithmetic and its order, so the outputs stay bit-identical:
+
+1. **Sixty-four rows a threadgroup:** each simdgroup takes two 8-row tiles, and the query rows live in its registers instead of shared memory (16 rows by 128 halves is 4 KB a simdgroup; 64 rows in shared memory would be 33.8 KB, over the 32 KB limit). The matrix work between two barriers doubles; the softmax moves to two simdgroups, 32 rows each, each row's updates unchanged.
+2. **Two key steps a barrier group:** stage and multiply the keys of steps `i` and `i + 1` before the recurrence of step `i`, then run the recurrences of `i` and `i + 1` in that order and the two value multiplies in that order. The running maximum, the sum and the accumulator see the same sequence of operations as in the stock loop.
+
+The gate for either: the drained kernel against the stock kernel on every packed output word at the probe's shapes, then first tokens through the server with the logits identical (the pull request 459 test), and a cold first token at least 10 percent lower before any default.
+
 
 ---
 
