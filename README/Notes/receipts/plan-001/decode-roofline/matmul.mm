@@ -10,12 +10,14 @@ int main(int argc, char** argv) {
   if (argc < 2) { fprintf(stderr, "usage: matmul matmul.metal [n] [reps]\n"); return 2; }
   uint32_t n = argc > 2 ? (uint32_t)atoi(argv[2]) : 4096;
   int reps = argc > 3 ? atoi(argv[3]) : 5;
+  const char* kernel = argc > 4 ? argv[4] : "matmul";
+  uint32_t tile = argc > 5 ? (uint32_t)atoi(argv[5]) : 64;
   NSError* err = nil;
   NSString* src = [NSString stringWithContentsOfFile:[NSString stringWithFormat:@"%s", argv[1]] encoding:NSUTF8StringEncoding error:&err];
   id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
   id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
   if (!lib) { fprintf(stderr, "compile: %s\n", err.description.UTF8String); return 1; }
-  id<MTLComputePipelineState> p = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"matmul"] error:&err];
+  id<MTLComputePipelineState> p = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:[NSString stringWithFormat:@"%s", kernel]] error:&err];
   if (!p) { fprintf(stderr, "pipeline: %s\n", err.description.UTF8String); return 1; }
   size_t bytes = (size_t)n * n * 2;
   id<MTLBuffer> a = [dev newBufferWithLength:bytes options:MTLResourceStorageModeShared];
@@ -30,17 +32,17 @@ int main(int argc, char** argv) {
     [enc setComputePipelineState:p];
     [enc setBuffer:a offset:0 atIndex:0]; [enc setBuffer:b offset:0 atIndex:1]; [enc setBuffer:c offset:0 atIndex:2];
     [enc setBuffer:mnk offset:0 atIndex:3];
-    [enc dispatchThreadgroups:MTLSizeMake(n / 64, n / 64, 1) threadsPerThreadgroup:MTLSizeMake(512, 1, 1)];
+    [enc dispatchThreadgroups:MTLSizeMake(n / tile, n / tile, 1) threadsPerThreadgroup:MTLSizeMake(512, 1, 1)];
     [enc endEncoding];
   };
   // correctness on a small size against the CPU
-  uint32_t m = 128;
+  uint32_t m = tile;
   ((uint32_t*)mnk.contents)[0] = m; ((uint32_t*)mnk.contents)[1] = m; ((uint32_t*)mnk.contents)[2] = m;
   memset(c.contents, 0, bytes);
   id<MTLCommandBuffer> chk = [q commandBuffer];
   { id<MTLComputeCommandEncoder> enc = [chk computeCommandEncoder]; [enc setComputePipelineState:p];
     [enc setBuffer:a offset:0 atIndex:0]; [enc setBuffer:b offset:0 atIndex:1]; [enc setBuffer:c offset:0 atIndex:2]; [enc setBuffer:mnk offset:0 atIndex:3];
-    [enc dispatchThreadgroups:MTLSizeMake(m / 64, m / 64, 1) threadsPerThreadgroup:MTLSizeMake(512, 1, 1)]; [enc endEncoding]; }
+    [enc dispatchThreadgroups:MTLSizeMake(m / tile, m / tile, 1) threadsPerThreadgroup:MTLSizeMake(512, 1, 1)]; [enc endEncoding]; }
   [chk commit]; [chk waitUntilCompleted];
   double worst = 0; const uint16_t* hc = (const uint16_t*)c.contents;
   for (uint32_t i = 0; i < m; i += 9) for (uint32_t j = 0; j < m; j += 7) {

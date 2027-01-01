@@ -694,6 +694,11 @@ impl Gpu {
         self.info.apple_family
     }
 
+    /// A dual-die Ultra GPU (M1, M2, M3, M5 Ultra), by the device name.
+    pub fn is_ultra(&self) -> bool {
+        self.device_name().contains("Ultra")
+    }
+
     pub fn info(&self) -> String {
         let mut s = String::new();
         s += &format!("device: {} (Apple{} family)\n", self.device_name(), self.info.apple_family);

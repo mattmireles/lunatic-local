@@ -125,6 +125,15 @@ impl Gpu {
         self.alloc_mapped(size, false)
     }
 
+    /// Only Apple Silicon has an Ultra part or an Apple GPU family; the Metal backend answers both.
+    pub fn is_ultra(&self) -> bool {
+        false
+    }
+
+    pub fn apple_family(&self) -> u32 {
+        0
+    }
+
     /// GPU-written storage only: CPU reads from UMA write-combined mappings (Intel ANV & AMD RADV) are slow.
     pub fn alloc_readback(&self, size: u64) -> Result<Buf> {
         let uma_igpu = matches!(self.props.vendor_id, 0x8086 | 0x1002)
