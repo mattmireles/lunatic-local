@@ -17,6 +17,7 @@ pub const ND_OP_Q35_KV_NORM_MROPE_F16: u32 = 6;
 pub const ND_OP_Q35_ATTN_GATE_F16: u32 = 7;
 pub const ND_OP_GATHER_PAIR_U32: u32 = 8;
 pub const ND_OP_LORA_ADD: u32 = 9;
+pub const ND_OP_QUANT_Q8_128: u32 = 10;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -71,7 +72,7 @@ pub fn pipe_nd_op(
     b6: &Buf,
     b7: &Buf,
 ) -> Result<Pipe> {
-    if gpu.subgroup.1 <= 32 && gpu.subgroup.2 >= 32 {
+    if gpu.subgroup.1 < 32 && gpu.subgroup.2 >= 32 {
         gpu.new_pipe_sg(ND_OPS_SPV, &[b0, b1, b2, b3, b4, b5, b6, b7], 32, 256, &[(0, spec_op)], 32)
     } else {
         gpu.new_pipe(ND_OPS_SPV, &[b0, b1, b2, b3, b4, b5, b6, b7], 32, 256, &[(0, spec_op)])
@@ -140,9 +141,9 @@ pub fn pipe_nd_attn_with(
     } else {
         &specs_vk
     };
-    // The long-context path runs four simdgroups per threadgroup; the tile paths run eight.
+    // The Neural-Accelerator path runs four simdgroups per threadgroup; the tile path runs eight.
     let threads = if long_ctx { 128 } else { 256 };
-    if gpu.subgroup.1 <= 32 && gpu.subgroup.2 >= 32 {
+    if gpu.subgroup.1 < 32 && gpu.subgroup.2 >= 32 {
         gpu.new_pipe_sg(ND_ATTN_SPV, &[q_f16, k_f16, v_f16, out_f16, seg_table], 20, threads, specs, 32)
     } else {
         gpu.new_pipe(ND_ATTN_SPV, &[q_f16, k_f16, v_f16, out_f16, seg_table], 20, threads, specs)

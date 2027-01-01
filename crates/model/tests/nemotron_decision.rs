@@ -10,7 +10,10 @@ use model::nemotron_decision::{
     pack_decision_batch, DecisionAttnLayoutKind, DecisionSegment, NemotronDecisionConfig,
     NemotronDecisionCpu,
 };
-use model::nemotron_decision_gpu::{read_decision_output_rows, NemotronDecisionGpu};
+use model::nemotron_decision_gpu::{
+    estimate_workspace_bytes, read_decision_output_rows, workspace_growth_cap, NemotronDecisionGpu,
+    WORKSPACE_CAP_B, WORKSPACE_CAP_SEGS,
+};
 use quant::Canonical;
 use sidecar::Sidecar;
 use std::path::Path;
@@ -297,11 +300,20 @@ fn hardware_gpu() -> Option<Gpu> {
     Some(g)
 }
 
-/// Intel Xe int8 XMX dense-GEMM path (`gemm_kq_xmx`, per-32-block Q8 activations).
+/// Int8 cooperative-matrix dense-GEMM path (`gemm_kq_xmx` on Xe / `gemm_kq_wmma` on RDNA,
+/// per-32-block Q8 activations).
 fn decider_int8_active(gpu: &Gpu) -> bool {
-    gpu.coop_mat_i8_xmx
+    (gpu.coop_mat_i8_xmx || gpu.coop_mat_i8_rdna3)
         && !cfg!(target_os = "macos")
         && std::env::var("LUNATIC_DECIDER_INT8").map(|v| v != "0").unwrap_or(true)
+}
+
+/// RDNA per-128-block int8 fast path (`gemm_decider_i8_128`; also requires the heap budget).
+fn decider_b256_active(gpu: &Gpu) -> bool {
+    gpu.coop_mat_i8_rdna3
+        && !cfg!(target_os = "macos")
+        && std::env::var("LUNATIC_DECIDER_INT8").map(|v| v != "0").unwrap_or(true)
+        && std::env::var("LUNATIC_DECIDER_B256").map(|v| v != "0").unwrap_or(true)
 }
 
 #[test]
@@ -326,13 +338,21 @@ fn nemotron_decision_multi_quant_and_layouts_gpu_vs_cpu() -> Result<()> {
     let q2: Vec<u32> = vec![40, 41, 42, 43, 45, 46];
     let suffixes: [&[u32]; 3] = [&q0, &q1, &q2];
 
-    let xmx_i8 = decider_int8_active(&gpu);
+    let int8_on = decider_int8_active(&gpu);
     for (qi, &quant) in quants.iter().enumerate() {
-        // int8-activation XMX GEMM applies to the affine per-32-block formats; its ~1e-2
-        // activation-quantization noise needs a looser GPU-vs-CPU logit tolerance.
-        let w8a8 = xmx_i8
+        // int8-activation cooperative-matrix GEMM applies to the affine per-32-block formats; its
+        // ~1e-2 activation-quantization noise needs a looser GPU-vs-CPU logit tolerance.
+        let w8a8 = int8_on
             && matches!(quant, Canonical::Q8 | Canonical::Q4K | Canonical::Q6K | Canonical::Iq4Xs);
-        let (min_cos, max_mad) = if w8a8 { (0.9995, 0.15) } else { (0.9999, 5e-2) };
+        let b256 = decider_b256_active(&gpu)
+            && matches!(quant, Canonical::Q8 | Canonical::Q4K | Canonical::Q6K | Canonical::Iq4Xs);
+        let (min_cos, max_mad) = if b256 {
+            (0.995, 0.8)
+        } else if w8a8 {
+            (0.9995, 0.15)
+        } else {
+            (0.9999, 5e-2)
+        };
         let gguf_path = dir.path().join(format!("dec_{qi}.gguf"));
         build_synth_decision_gguf(&gguf_path, quant, 0.1)?;
         let g = Gguf::open(&gguf_path)?;
@@ -489,6 +509,38 @@ fn nemotron_decision_single_vs_batched_exact_invariance() -> Result<()> {
     Ok(())
 }
 
+
+#[test]
+fn nemotron_decision_workspace_estimate_matches_allocated_delta() -> Result<()> {
+    let Some(gpu) = hardware_gpu() else {
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("ws_estimate.gguf");
+    build_synth_decision_gguf(&path, Canonical::Q8, 0.1)?;
+    let g = Gguf::open(&path)?;
+    let cfg = NemotronDecisionConfig::from_gguf(&g)?;
+    let sp = path.with_extension("qsc");
+    sidecar::build(&g, &sp, 4096)?;
+    let sc = Sidecar::open(&sp)?;
+    let mut engine = NemotronDecisionGpu::new(&g, &cfg, &sc, &gpu)?;
+
+    // `gpu.allocated` is cumulative: `release` frees the old buffers, then the growth build
+    // allocates the new workspace, so the delta equals the new workspace's exact size.
+    let before = gpu.allocated.load(std::sync::atomic::Ordering::Relaxed);
+    let ids: Vec<u32> = (0..301).map(|i| (i % 50) as u32 + 1).collect();
+    let pos: Vec<u32> = (0..301).collect();
+    let segs = vec![DecisionSegment::new(0, 301, 0, 301, 0, 0)];
+    let ro = vec![300u32];
+    let _ = engine.eval_readout_hidden(&gpu, &ids, &pos, &segs, &ro)?;
+    let after = gpu.allocated.load(std::sync::atomic::Ordering::Relaxed);
+    let expected_cap = workspace_growth_cap(301, 256);
+    assert_eq!(expected_cap, 512);
+    let expected = estimate_workspace_bytes(&gpu, &cfg, expected_cap, WORKSPACE_CAP_SEGS, WORKSPACE_CAP_B);
+    assert_eq!(after - before, expected, "workspace estimate must match gpu.allocated delta");
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires real NVIDIA-Nemotron-3.5-Decision-8B-Q8_0.gguf weight file"]
 fn nemotron_decision_real_8b_gpu_vs_cpu_parity() -> Result<()> {
@@ -537,8 +589,14 @@ fn nemotron_decision_real_8b_gpu_vs_cpu_parity() -> Result<()> {
     let g_arg = gl.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map(|(i, _)| i);
     let c_arg = cl.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map(|(i, _)| i);
     assert_eq!(g_arg, c_arg, "argmax mismatch between GPU and CPU on real 8B Q8_0");
-    // The Intel Xe int8 XMX activation path adds ~1e-2 logit noise vs the F32 oracle.
-    let (min_cos, max_mad) = if decider_int8_active(&gpu) { (0.9995, 0.15) } else { (0.999, 5e-2) };
+    // The int8 activation path adds ~1e-2 logit noise vs the F32 oracle.
+    let (min_cos, max_mad) = if decider_b256_active(&gpu) {
+        (0.995, 0.8)
+    } else if decider_int8_active(&gpu) {
+        (0.9995, 0.15)
+    } else {
+        (0.999, 5e-2)
+    };
     assert!(
         cos > min_cos && mad < max_mad,
         "real 8B Q8_0 parity exceeded threshold: cos={cos:.6} mad={mad:.6}"

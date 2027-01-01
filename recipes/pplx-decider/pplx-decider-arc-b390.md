@@ -153,8 +153,8 @@ long 1.8–2.3 s → 1.6 s (~1.15–1.4×); NVFP4 (memory-bound LUT dequant) mov
 grid) with per-32-block Q8 activations (`VIT_OP_QUANT_Q8`) emitted after each RMSNorm / attn-gate /
 GDN-gate / SwiGLU, and `PF_OP_F32_TO_F16` packing where the consumer wants packed F16 output (GDN
 `qkv_gate` / `gate`; `PplxDeciderGpu` switches at `n_tok >= 64`). `LUNATIC_DECIDER_INT8=0` opts out;
-macOS (NAX), RDNA (WMMA) and the HF `NVFP4` dir (`mistral3` has no int8 XMX format) keep their existing
-paths. Isolated kernel A/B (`crates/kernels/tests/gemm_kq_q8.rs decider_dense_gemm_bench`, `t64` vs F16
+macOS (NAX) and the HF `NVFP4` dir (`mistral3` has no int8 format) keep their existing paths; AMD RDNA
+3/3.5 now also takes the int8 WMMA path (`gemm_kq_wmma`, see [`pplx-decider-rdna35.md`](pplx-decider-rdna35.md)). Isolated kernel A/B (`crates/kernels/tests/gemm_kq_q8.rs decider_dense_gemm_bench`, `t64` vs F16
 `qwen4_mm` 64×64, n=288): pplx `q 8192×2560` 2.49 → 0.96 ms (2.60×), `qkv_gate 12288×2560` 1.82 → 1.31 ms
 (1.39×), FF gate/up 1.30 → 1.03 ms (1.27×), FF down 2560×9216 1.64 → 1.05 ms (1.56×); Nemotron-8B
 `q 4096×4096` 1.50×, FF gate/up 1.59×, FF down 1.36–1.66×; the t128 variant was slower at n=288/700, so
@@ -180,7 +180,8 @@ kernel (both land at ~190 ms / ~311 ms with int8). W8A8 activation quantization 
 On the real 8B checkpoint `nemotron_decision_real_8b_gpu_vs_cpu_parity` gives `cos=0.999999 mad=0.074`
 with int8 active vs `cos=1.000000 mad=0.0295` opt-out (same argmax). `nemotron_decision`'s Q=1 vs Q=3
 exact batch invariance (`<= 1e-6`) still holds because the 64×64 tile and per-token k-loop are
-independent of `n_tok`.
+independent of `n_tok`. Design, measurements, proxy-mode verification and the Xe watchdog fix:
+[`docs/superpowers/specs/2027-01-01-arc-b390-decision-engines-proxy-watchdog.md`](../../docs/superpowers/specs/2027-01-01-arc-b390-decision-engines-proxy-watchdog.md).
 
 Vulkan keeps the generic F16 `qwen4_mm` tiles (`64×64` for `N <= 512`, `64×128` above) and does not
 use the Metal M5 NAX `matmul2d`/INT8 NAX paths (`use_nax_summary=false`), so there is no 64-token
@@ -198,7 +199,7 @@ cargo test --release --locked --features vulkan -p serve --test pplx_decider_ser
 ```
 
 All synthetic GPU-vs-CPU parity tests (`pplx_decider_gpu_matches_cpu_separate_and_isolated`,
-`pplx_decider_gpu_xe_int8_xmx_matches_cpu_and_order_invariance` (Q8_0 synthetic weights, n_tok >= 64,
+`pplx_decider_gpu_int8_gemm_matches_cpu_and_order_invariance` (Q8_0 synthetic weights, n_tok >= 64,
 asserts the int8 XMX path is active on Xe: max_err `0.012` vs CPU, exact reversed-order invariance),
 `pplx_decider_nd_attn_hd256_matches_cpu`, `pplx_decider_q35_mrope_and_gate_ops_match_cpu`,
 `pplx_decider_hf_import_round_trip_bf16_q8_q4_and_vision`, `pplx_locate_gpu_matches_cpu_split_and_fused_gdn`,
