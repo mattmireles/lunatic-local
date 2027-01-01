@@ -1,0 +1,4 @@
+Which measured systems stream LLM/MoE weights or experts from NVMe/SSD on Apple Silicon, unified-memory laptops or consumer GPUs, and what throughput, TTFT, hit rate and I/O amplification did they report?
+How do prefetch/lookahead, cache policies and routing profiles interact with expert streaming and speculative decoding, and which negative controls show when they hurt?
+What do primary macOS/Metal and storage documentation say about mmap versus pread/O_DIRECT/F_NOCACHE, UBC/compressor memory, wired unified memory and safe demand paging?
+How should a practitioner estimate fit, bytes per output token and break-even threshold for a 16 GiB M1 versus resident or other quantizations, and what tests prove a result is not an OS-cache artifact?
