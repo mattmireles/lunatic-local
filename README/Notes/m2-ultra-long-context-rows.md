@@ -76,6 +76,24 @@ The four answers the requests share are equal in all three, and the eight facts 
 
 [PR 460](https://github.com/lunaroute/lunatic-local/pull/460) (head `6b2205cb`) runs the Metal projections and feed-forward layers in 1,024-row tiles once the workspace exceeds 2,048 rows. The same 65,790-token request with eight questions on this chip: `phys_footprint` peak 8.6 GB against 33.8 GB on upstream `41130dbe`, the same eight answers, and 574.9 s against 563.9 s (1.9 percent more, the first request 577.5 against 566.2 s). The state's memory is no longer its whole length times a few hundred kilobytes; a 100,000-token state that needed about 48 GB should now need about 13 GB.
 
+### Where the decision attention kernel's time goes
+
+The stock kernel with one phase left out, drained for one layer of all 32 heads at 16,384 tokens (stock 841 ms; `nd_attn_ablate`):
+
+| Phase left out | Share of the stock time |
+| --- | ---: |
+| The query-times-key multiply | 43% |
+| The row statistics of the softmax (maximum, exponentials, sum) | 86% |
+| The value multiply | 85% |
+| The rescale of the accumulators (a simdgroup multiply by a diagonal tile) | 97% |
+| The 16-bit conversion of the probabilities | 99% |
+| The reads of keys and values | 100% |
+| The second and fourth barrier of each step | 100% |
+| The transposed load of the key tile in the query-times-key multiply | 99% |
+
+- **This kernel is matrix work:** the two multiplies are 72 percent of its time, with the query-times-key multiply three and a half times the cost of the value multiply for the same number of products. The likely reason is the length of the dependent chain: sixteen multiplies accumulate into one score tile, four into each output tile. Shortening that chain would change the order of the sums.
+- **Nothing else is worth a change here:** the rescale is already a matrix multiply, the statistics run on every simdgroup, and the reads and barriers cost nothing measurable. The paired tile (PR 467) is what raises the share of useful work; after it this kernel is within about 30 percent of the chip's matrix rate, which is as close as an exact kernel of this shape gets.
+
 ### Executable memory
 
 - **The default layout multiplies the state by the question count.** At 30,915 tokens eight questions would pack 247,320 tokens: about 57 GB of workspace on this machine, not attempted. `LUNATIC_NEMOTRON_DECISION_LAYOUT=state_sees_no_questions` packed 31,528 tokens for the same request in 149 s.
