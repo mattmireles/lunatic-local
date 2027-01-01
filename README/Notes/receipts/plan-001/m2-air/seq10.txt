@@ -1,0 +1,10 @@
+    Finished `release` profile [optimized] target(s) in 1m 07s
+22:39:33 == staged decode attention build: decode against position (ctx 32768)
+{"position": 610, "ttft_s": 3.31, "decode_tok_s": 19.44, "short_before_tok_s": 24.33, "short_after_tok_s": 18.1}
+{"position": 2384, "ttft_s": 9.71, "decode_tok_s": 17.36, "short_before_tok_s": 23.72, "short_after_tok_s": 17.02}
+{"position": 4912, "ttft_s": 19.59, "decode_tok_s": 15.87, "short_before_tok_s": 20.94, "short_after_tok_s": 17.02}
+{"position": 10005, "ttft_s": 41.7, "decode_tok_s": 14.06, "short_before_tok_s": 24.32, "short_after_tok_s": 15.87}
+22:43:51 == same build with the plain loop (LUNATIC_ATTN_STAGE=0), positions 1000,16000
+{"position": 610, "ttft_s": 3.46, "decode_tok_s": 17.22, "short_before_tok_s": 23.91, "short_after_tok_s": 17.62}
+{"position": 10005, "ttft_s": 68.18, "decode_tok_s": 11.54, "short_before_tok_s": 24.9, "short_after_tok_s": 16.5}
+SEQ10_DONE

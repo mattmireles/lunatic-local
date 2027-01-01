@@ -1,0 +1,707 @@
+    Finished `release` profile [optimized] target(s) in 0.05s
+22:03:23 == start
+  --> crates/kernels/src/voice_id.rs:53:21
+   |
+   |                     ^^^ help: if this is intentional, prefix it with an underscore: `_gpu`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+  |
+  |                    ^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+  |
+  |                    ^^^^^^^
+  |
+  |                                                     ^^^^^^^^^^^^^^^^^^^^^^^
+   --> crates/model/src/neutrino/host.rs:341:5
+    |
+    |     ^              ^
+    |
+    = note: `#[warn(unused_parens)]` (part of `#[warn(unused)]`) on by default
+    |
+    |
+  |
+  |                      ^^^^^^^
+  --> crates/model/src/caramel/dsp.rs:14:10
+   |
+   |          ^ help: if this is intentional, prefix it with an underscore: `_z`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+  --> crates/model/src/caramel/dsp.rs:37:10
+   |
+   |          ^ help: if this is intentional, prefix it with an underscore: `_z`
+   --> crates/model/src/cohere_asr_gpu.rs:325:14
+    |
+    |              ^^^^ help: if this is intentional, prefix it with an underscore: `_rows`
+   --> crates/model/src/cohere_asr_gpu.rs:325:27
+    |
+    |                           ^ help: if this is intentional, prefix it with an underscore: `_k`
+    --> crates/model/src/moe_stream.rs:1515:34
+     |
+     |                                  ^^^^^^ unnecessary `unsafe` block
+     |
+     = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+    --> crates/model/src/moe_stream.rs:1716:28
+     |
+     |                            ^^^^^^ unnecessary `unsafe` block
+    --> crates/model/src/moe_stream.rs:1750:26
+     |
+     |                          ^^^^^^ unnecessary `unsafe` block
+    --> crates/model/src/moe_stream.rs:1929:9
+     |
+     |         ^^^^^^ unnecessary `unsafe` block
+    --> crates/model/src/qwen35_gpu.rs:3320:42
+     |
+     |                                          ^^^^^^ unnecessary `unsafe` block
+   --> crates/model/src/qwen35_prefill.rs:292:13
+    |
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+    --> crates/model/src/qwen35_prefill.rs:1094:93
+     |
+1094 | ...   .try_fold(0.0, |acc, chunk| Ok::<f64, anyhow::Error>(acc + gpu.wait_cmd(unsafe { gpu.run_items_async(chunk)? })?))?;
+     |                                                                               ^^^^^^ unnecessary `unsafe` block
+    --> crates/model/src/qwen35_prefill.rs:1151:33
+     |
+     |                       ^^^^^^ unnecessary `unsafe` block
+    --> crates/model/src/qwen4_gpu.rs:5771:42
+     |
+     |                                          ^^^^^^ unnecessary `unsafe` block
+    --> crates/model/src/tinyasr/kernels.rs:1902:13
+     |
+     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+    --> crates/model/src/tinyasr/kernels.rs:1900:1
+     |
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+     = note: `#[warn(unsafe_op_in_unsafe_fn)]` (part of `#[warn(rust_2024_compatibility)]`) on by default
+    --> crates/model/src/tinyasr/kernels.rs:1902:23
+     |
+     |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1902:36
+     |
+     |                                    ^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1902:61
+     |
+     |                                                             ^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1903:14
+     |
+     |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1903:25
+     |
+     |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1903:38
+     |
+     |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1904:13
+     |
+     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1904:23
+     |
+     |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1904:40
+     |
+     |                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1904:77
+     |
+     |                                                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1905:17
+     |
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1906:9
+     |
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1906:19
+     |
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1907:9
+     |
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1907:19
+     |
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1908:9
+     |
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1908:19
+     |
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1909:9
+     |
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1909:19
+     |
+     |                   ^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1910:9
+     |
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1910:19
+     |
+     |                   ^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1911:9
+     |
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1911:19
+     |
+     |                   ^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1912:14
+     |
+     |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1912:24
+     |
+     |                        ^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1912:43
+     |
+     |                                           ^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1913:17
+     |
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1913:39
+     |
+     |                                       ^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1914:5
+     |
+     |     ^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1921:16
+     |
+     |                ^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+    --> crates/model/src/tinyasr/kernels.rs:1919:1
+     |
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1922:13
+     |
+     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+     |
+     = note: consult the function's documentation for information on how to avoid undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1922:27
+     |
+     |                           ^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1922:37
+     |
+     |                                     ^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1923:13
+     |
+     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1923:26
+     |
+     |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1923:39
+     |
+     |                                       ^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1924:14
+     |
+     |              ^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1925:20
+     |
+     |                    ^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1926:12
+     |
+     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1926:22
+     |
+     |                      ^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1927:12
+     |
+     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1927:22
+     |
+     |                      ^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1928:12
+     |
+     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1928:22
+     |
+     |                      ^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1929:12
+     |
+     |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1929:22
+     |
+     |                      ^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1930:17
+     |
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1930:27
+     |
+     |                           ^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1931:5
+     |
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1931:15
+     |
+     |               ^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1938:17
+     |
+     |                 ^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+    --> crates/model/src/tinyasr/kernels.rs:1936:1
+     |
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1939:13
+     |
+     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+     |
+     = note: consult the function's documentation for information on how to avoid undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1939:27
+     |
+     |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1939:44
+     |
+     |                                            ^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1940:15
+     |
+     |               ^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1941:15
+     |
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1941:25
+     |
+     |                         ^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1941:44
+     |
+     |                                            ^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1942:21
+     |
+     |                     ^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1943:5
+     |
+     | |______^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1943:27
+     |
+     |  ___________________________^
+     | |_____^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1944:9
+     |
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1944:19
+     |
+     |                   ^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1945:9
+     |
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1962:17
+     |
+     |                 ^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+    --> crates/model/src/tinyasr/kernels.rs:1951:1
+     |
+     | |_^
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1963:17
+     |
+     |                 ^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1964:17
+     |
+     |                 ^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1965:18
+     |
+     |                  ^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1966:14
+     |
+     |              ^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1969:18
+     |
+     |                  ^^^^^^^^^^^^^^^^^^^ call to unsafe function
+     |
+     = note: consult the function's documentation for information on how to avoid undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1969:28
+     |
+     |                            ^^^^^^^^ call to unsafe function
+     |
+     = note: consult the function's documentation for information on how to avoid undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1970:17
+     |
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1971:18
+     |
+     |                  ^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+     |
+     = note: consult the function's documentation for information on how to avoid undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1972:17
+     |
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1972:27
+     |
+     |                           ^^^^^^^^^^^^^^^^^^^^^^^^^ call to function with `#[target_feature]`
+     |
+     = help: in order for the call to be safe, the context requires the following additional target feature: neon
+     = note: the neon target feature being enabled in the build configuration does not remove the requirement to list it in `#[target_feature]`
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1973:9
+     |
+     |         ^^^^^^^^^^^^^^^^^^^^^^ call to unsafe function
+     |
+     = note: consult the function's documentation for information on how to avoid undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1973:19
+     |
+     |                   ^^^^^^^^ call to unsafe function
+     |
+     = note: consult the function's documentation for information on how to avoid undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1977:17
+     |
+     |                 ^^^^^^^^^ dereference of raw pointer
+     |
+     = note: raw pointers may be null, dangling or unaligned; they can violate aliasing rules and cause data races: all of these are undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1977:18
+     |
+     |                  ^^^^^^^^ call to unsafe function
+     |
+     = note: consult the function's documentation for information on how to avoid undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1979:9
+     |
+     |         ^^^^^^^^^ dereference of raw pointer
+     |
+     = note: raw pointers may be null, dangling or unaligned; they can violate aliasing rules and cause data races: all of these are undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+    --> crates/model/src/tinyasr/kernels.rs:1979:10
+     |
+     |          ^^^^^^^^ call to unsafe function
+     |
+     = note: consult the function's documentation for information on how to avoid undefined behavior
+     = note: for more information, see <https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html>
+   --> crates/model/src/tinyasr/mod.rs:421:19
+    |
+    |                   ^^ help: if this is intentional, prefix it with an underscore: `_pp`
+    --> crates/model/src/qwen4_prefill.rs:2214:39
+     |
+     |                                       ^^^^^^ unnecessary `unsafe` block
+    --> crates/model/src/qwen4_prefill.rs:2264:33
+     |
+     |                       ^^^^^^ unnecessary `unsafe` block
+    --> crates/model/src/qwen4_prefill.rs:2512:44
+     |
+     |                                            ^^^^^^ unnecessary `unsafe` block
+  --> crates/model/src/caramel_gpu/engine.rs:77:5
+   |
+   |        ------ fields in this struct
+   |     ^^^^^^^
+   |     ^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+   --> crates/model/src/caramel_gpu/engine.rs:200:4
+    |
+    |    ^^^^^^^^
+   --> crates/model/src/caramel_gpu/engine.rs:266:5
+    |
+    |            ---------- fields in this struct
+    |     ^^^^^^^^^^^^^
+    |     ^^^^^^
+    |     ^^^^^^
+    |     ^^^^^^^^^
+    |     ^^^^^^^^^
+    |     ^^^^^^^^^^^
+  --> crates/model/src/dory2_hf.rs:40:9
+   |
+   |                   -------- field in this struct
+   |         ^^^
+   |
+   = note: `HfHeader` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+  --> crates/model/src/dory2_hf.rs:55:19
+   |
+   | -------------- methods in this implementation
+   |                   ^^^
+   |                   ^^^^^^^
+   --> crates/model/src/speaker_embedding/vk.rs:229:8
+    |
+    | ---------------- method in this implementation
+    |        ^^^^^^^
+    Finished `release` profile [optimized] target(s) in 0.05s
+     Running tests/qwen35_decode_position.rs (target/release/build/model/6ab2f7ab39a1d3fa/out/qwen35_decode_position-6ab2f7ab39a1d3fa)
+grouped graph (batch 4) built in 303.620292ms
+position 16384: prefill 129.04 s wall (127.57 s GPU) for the plain graph, 136.88 s (136.80 s GPU) for the grouped graph
+position 16384: plain recorded step at position 16384: 88.674 ms (GPU 88.546)
+position 16384: plain recorded step at position 100: 48.385 ms (GPU 48.270)
+position 16384: plain recorded step at position 16384: 93.994 ms (GPU 93.880)
+position 16384: plain recorded step at position 100: 51.512 ms (GPU 51.350)
+position 16384: step plain 104.003 ms (GPU 100.306), grouped 62.485 ms (GPU 62.318); matvecs only plain 55.542 ms, grouped 59.246 ms; not a weight read: plain 48.461 ms, grouped 3.240 ms; ratio 1.66x
+position 16384: 16 greedy steps from token 7, logits identical after every step; tokens [16, 13, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 551.94s
+SEQ8L_DONE

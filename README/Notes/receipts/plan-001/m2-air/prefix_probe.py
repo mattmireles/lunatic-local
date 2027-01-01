@@ -8,6 +8,7 @@ prefill was reused and, when not, why. Non-streaming, so the headers are easy to
   prefix_probe.py --port 8109 --tokens 19000 --tag x
 """
 import argparse
+import hashlib
 import http.client
 import json
 import time
@@ -26,7 +27,13 @@ def call(port, messages, max_tokens):
     c.close()
     o = json.loads(raw)
     u = o.get("usage") or {}
-    return {"s": round(time.time() - t0, 2), "status": r.status, "prompt_tokens": u.get("prompt_tokens"),
+    text = ""
+    try:
+        text = o["choices"][0]["message"]["content"] or ""
+    except (KeyError, IndexError, TypeError):
+        pass
+    return {"s": round(time.time() - t0, 2), "status": r.status, "sha256": hashlib.sha256(text.encode()).hexdigest()[:16],
+            "text": text if len(text) <= 80 else text[:77] + "...", "prompt_tokens": u.get("prompt_tokens"),
             "cached": (u.get("prompt_tokens_details") or {}).get("cached_tokens"),
             "prefix_status": headers.get("x-lunatic-prefix-status"),
             "cached_header": headers.get("x-lunatic-prefix-cached-tokens"),

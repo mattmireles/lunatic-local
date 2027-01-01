@@ -225,11 +225,11 @@ Nothing promoted. The owner's decision track (see the plan room, #321 and #373) 
 ## Issue: Long conversations of Qwen3.5-4B on the M2 Air: the cache stops at 32K tokens and decode slows with position — Active
 
 **First spotted:** 2026-12-31
-**Status:** Active. Measured on stock `717a247c`. The cache limit has a fix on branch `perf/m2-air-long-context-bank-budget` (measured below, not merged). The decode cost has a kernel change on branch `perf/m2-air-decode-attention-staged` (not measured when this was written).
+**Status:** Active. Measured on stock `717a247c`. Both costs have a fix with rows below, neither merged at the time of writing: the cache limit as [draft PR 453](https://github.com/lunaroute/lunatic-local/pull/453), the decode attention on branch `perf/m2-air-decode-attention-staged`.
 
 ### Summary
 
-A long conversation pays in three places on this Mac. A cold prompt of 19K tokens prefills at 143 tok/s and one of 38K tokens at 85 to 93 tok/s. The second turn of a conversation above about 32K tokens re-prefills the whole conversation (38K tokens: 440 s to first token) because the saved-conversation banks of the Metal engine may hold at most 1 GiB and 38K tokens of attention KV are 1.2 GiB; below 32K the second turn takes 2 to 3 s. Decoding slows as the conversation grows: 23.5 tok/s at 600 tokens, 15.0 at 10K, with short-context controls at 23 to 25 tok/s on either side, which is 2.7 µs of attention per context token per generated token.
+A long conversation pays in three places on this Mac. A cold prompt of 19K tokens prefills at 143 tok/s and one of 38K tokens at 85 to 93 tok/s. The second turn of a conversation above about 32K tokens re-prefills the whole conversation (38K tokens: 440 s to first token) because the saved-conversation banks of the Metal engine may hold at most 1 GiB and 38K tokens of attention KV are 1.2 GiB; below 32K the second turn takes 2 to 3 s. Decoding slows as the conversation grows: 23.5 tok/s at 600 tokens, 15.0 at 10K, with short-context controls at 23 to 25 tok/s on either side, which is 2.7 µs of attention per context token per generated token. With the staged decode attention a decode step at 16K costs 60.6 ms instead of 101.6 ms and the logits do not change.
 
 ### Method
 
@@ -294,9 +294,27 @@ The part that is not a weight read grows by 2.66 µs per context token; at 16K i
 
 ### Fix
 
-The bank budget: `history_bank_budget` in `crates/model/src/qwen35_metal.rs` with a unit test; a 38K conversation keeps its cache at 1.6 GiB more Metal memory on this Mac. The decode attention: stage several positions' K and V loads per lane before the softmax updates (`attn.metal`, `attn_pipe_pos_staged`), which keeps the order of the scores and of the recurrence; measured when the branch is run.
+The bank budget: `history_bank_budget` in `crates/model/src/qwen35_metal.rs` with a unit test, [draft PR 453](https://github.com/lunaroute/lunatic-local/pull/453); a 38K conversation keeps its cache at 1.6 GiB more Metal memory on this Mac, a 64K one at 2.5 GiB. With no working set free the budget is 0 and nothing is saved: requests still run (a 300-token and a 2,200-token request served twice on the 0.8B and the 4B with identical logits and no restored rows, `qwen35_bank_budget`), and `LUNATIC_BANK_BUDGET_MB` sets the budget for A/B runs. The budget is soft as before: a bank grown in steps, or the pinned bank, can end above it.
 
----
+The decode attention is the cost, and staging its loads removes most of it. The dense Qwen3.5 decode graph runs the attention as the fused gated-Q8 kernel (op 3), one threadgroup per query head whose eight warps walk the context one position at a time. Measured on the stock graph with the position register moved (`qwen35_decode_position`, recorded step, context prefilled to 16,384): 82.6 to 89.0 ms at position 16,384 against 43.6 to 46.2 ms at position 100, where the attention reads 101 rows and everything else is the same work. So the attention over a 16K context is 40 to 46 ms of a 90 ms step; reading that context's attention KV once per query head is about 2 GB per generated token, four query heads per KV head reading the same rows.
+
+Two earlier arms changed a per-query-head attention (op 1) that this graph never dispatches, so their "no change" timing and "identical logits" compared the stock kernel with itself; they are not counted here. A third attempt reported a mismatch that came from a stale binary (rule 7 below).
+
+The kept change gives the op-3 kernel the staged loop the 128-wide plain decode already has: `LUNATIC_ATTN_STAGE` positions' K and V are loaded per lane before the softmax updates, each score is the plain loop's ordered dot and the recurrence keeps the plain loop's position order ([branch `perf/m2-air-decode-attention-staged`](https://github.com/mattmireles/lunatic-local/tree/perf/m2-air-decode-attention-staged), commit `d2547429`). Two graphs of the same weights in one process, plain and staged, prefill the same tokens and take greedy steps from the same state:
+
+| Position | Logits after each of 16 greedy steps | Decode step, plain | Decode step, staged | Not a weight read, plain | Not a weight read, staged |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 2,048 | identical | 44.1 ms | 40.1 ms (1.10x) | 8.1 ms | 3.1 ms |
+| 16,384 | identical | 101.6 ms | 60.6 ms (1.68x) | 50.5 ms | 4.8 ms |
+
+Raw rows: [seq8n.txt](receipts/plan-001/m2-air/seq8n.txt) (16K and 2K), [seq8l.txt](receipts/plan-001/m2-air/seq8l.txt) (an equivalent grouped variant at 16K: 104.0 to 62.5 ms, identical logits, not kept). Through the server, one binary with the staged loop and then with `LUNATIC_ATTN_STAGE=0`, 128-token replies ([seq10.txt](receipts/plan-001/m2-air/seq10.txt)). The Mac was in its sustained state for this series: short replies before each long reply ran at 24 tok/s and the short replies after them at 16 to 18, in both builds.
+
+| Position of the reply | Decode, plain loop | Decode, staged |
+| ---: | ---: | ---: |
+| 610 | 17.2 tok/s | 19.4 tok/s |
+| 10,005 | 11.5 tok/s | 14.1 tok/s |
+
+The gain is smaller here than in the two-graph test because the sustained state slows the weight reads and so shrinks the attention's share of the step.
 
 ---
 
@@ -325,3 +343,5 @@ A gap lowers the rate of wall time by its share of idle time and also lowers the
 4. `memstream 1 256 8192` or `0.5 256 8192` measures the streaming read here; `4 256 4096` does not.
 5. Start servers with `env -u LUNATIC_SIDECAR -u LUNATIC_NO_BURST`; exported variables reach every later background job of the same shell and change the layout and the drafting without a word in the log.
 6. Take the GPU lock for a whole batch (`lockf -t 7200 /tmp/qween-gpu.lock bash <script>`), not per command: Botnet jobs arrive in sequences and a batch that re-queues per command waits behind every one of them.
+7. After editing a `.metal` shader in place, force a rebuild (`touch crates/kernels/build.rs`): the build script watches the shader directory, and cargo does not see a changed file inside it. On 2026-12-31 a run that was meant to test a fixed attention kernel reused the previous binary and reported the old mismatch.
+8. Pipe test output through `grep --line-buffered` and `awk '{print; fflush()}'`, never a final `cut`: a `cut` at the end of a pipeline holds the text until the process exits, and a 2-minute prefill then looks like a hang.
