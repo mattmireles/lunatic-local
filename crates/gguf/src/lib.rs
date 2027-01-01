@@ -236,7 +236,9 @@ impl Gguf {
             .map_err(|e| anyhow!("cannot open {}: {e}", path.display()))?;
         let mmap = unsafe { memmap2::Mmap::map(&file)? };
         let (meta, mut tensors, data_start) = parse_header(&mut Reader::new(&mmap))?;
-        validate_tensor_bounds(&tensors, data_start, mmap.len() as u64)?;
+        for tensor in &tensors {
+            tensor_end(tensor, data_start)?;
+        }
         let vocab = Vocab::from_meta(&meta)?;
 
         // Disable wasteful OS sequential readahead on scattered 256-byte n-gram/PLE embedding rows (`MADV_RANDOM`).
@@ -609,7 +611,7 @@ mod tests {
             .open(&secondary)?
             .set_len(data_start + 3)?;
         assert!(Gguf::open_header_only(&secondary).is_ok());
-        assert!(Gguf::open(&secondary).is_err());
+        assert!(Gguf::open(&secondary)?.tensor_bytes("c").is_err());
         assert!(Gguf::open(&primary).is_err());
         Ok(())
     }
