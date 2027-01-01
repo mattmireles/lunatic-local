@@ -2170,7 +2170,7 @@ Xe DFlash-2 matched all 1,473 Xe plain output IDs. Against llama.cpp, the first 
 | Months of the year (23) | 6.1 | **36.3** | 6.0× |
 
 - **Five-prompt wall 49.99 s → 18.51 s (2.70×)**; 69 rounds × **4.80 tokens/round**, propose `29.6 ms` + verify `165.4 ms` + tap commit `~7 ms` ≈ 202 ms per round (the M=8 verify reads the 15.7 GiB trunk once at ~95 GB/s = the DRAM ceiling; the drafter propose reads the 1.8 GiB drafter + LM-head shortlist at ~79 GB/s). `LUNATIC_GLIMMER_TREE=16`: 23.57 s (5.53 tok/round, propose 29.4 + verify 235.2 ms); `LUNATIC_GLIMMER_TREE=0` linear: 24.55 s (counting 52.7 tok/s, prose 8.5).
-- **Xe tuning:** the drafter's 16-token propose runs canonical Q4_K through dp4a `gemm_kq` (`Q4_OP_F16_TO_Q8`, `nr = 2`) rather than `qwen4_mm` fmt 24 (`Q4_MM_Q4K_UNIFORM`, kept for Metal): propose `44–53 → 29 ms` (~38 → ~79 GB/s). `LUNATIC_GLIMMER_NR` defaults to `1` on Xe for the 8-token verify (`167` vs `188 ms` at 2; ~95 GB/s) and stays `2` for the 16-token verify. The LM-head shortlist default is now heap-aware (`LUNATIC_DFLASH2_VOCAB` overrides): 98,304 rows when the heap has ≥ 2 GiB spare beyond the extra ~0.14 GiB — A–B–A–B on Arc B390: **73 → 69 rounds**, 4.53 → 4.80 tokens/round, **+4–5 % decode** — else 65,536. Rejected on Arc: `gemm_kq_xmx` verify (442/395 ms at M=8/16 vs 166/211 dp4a), `LUNATIC_DFLASH2_BS=8` (propose 24 ms, yield −4 %), tree-16 default (verify 235 vs 165 ms). Draft output texts are identical across these tunings.
+- **Xe tuning:** the drafter's 16-token propose runs canonical Q4_K through the coalesced dp4a `gemv_kq` (`Q4_OP_F16_TO_Q8`, `nr = 2`) rather than `qwen4_mm`, and the 98,304-row `Q4_K` shortlist LM head now uses the same path on Xe (`coop_mat_i8_xmx`; propose GPU `32.7 → 31.0 ms`, acceptance unchanged). Rejected there: BF16 conv_proj GEMV (+1.4 ms), `NR = 4` (+3.5 ms), commit KQ (commit 8.1 → 2.1 ms but acceptance −5 %), `gemm_kq` at M = 16 (69.6 ms) fmt 24 (`Q4_MM_Q4K_UNIFORM`, kept for Metal): propose `44–53 → 29 ms` (~38 → ~79 GB/s). `LUNATIC_GLIMMER_NR` defaults to `1` on Xe for the 8-token verify (`167` vs `188 ms` at 2; ~95 GB/s) and stays `2` for the 16-token verify. The LM-head shortlist default is now heap-aware (`LUNATIC_DFLASH2_VOCAB` overrides): 98,304 rows when the heap has ≥ 2 GiB spare beyond the extra ~0.14 GiB — A–B–A–B on Arc B390: **73 → 69 rounds**, 4.53 → 4.80 tokens/round, **+4–5 % decode** — else 65,536. Rejected on Arc: `gemm_kq_xmx` verify (442/395 ms at M=8/16 vs 166/211 dp4a), `LUNATIC_DFLASH2_BS=8` (propose 24 ms, yield −4 %), tree-16 default (verify 235 vs 165 ms). Draft output texts are identical across these tunings.
 - **Greedy parity vs `--no-draft`:** 4/5 prompts byte-identical; the code prompt flips one near-tie in its last sentence after 470 matching characters (EOS 9 tokens later) — identical for tree 8, tree 16 and linear, i.e. the `M = 8/16` Xe `gemm_kq` reduction order vs the `M = 1` loop (the CUDA `sm_86` caveat). The counting prompt matched all 120 tokens.
 - **Sampled `temperature: 0.6`:** **23.8 tok/s** vs 6.7 plain (code prompt, 64 tokens); fixed seed deterministic (same reply twice, another seed differs).
 - **Prefill with the drafter:** fresh-prompt TTFT 0.55–1.1 s vs 0.5–0.7 s plain (drafter reset 4–9 ms, shortlist observe 4 ms warm / 29–38 ms cold, tap commit 23–53 ms per 256-token chunk; iGPU clock noise ±10–15 %). Two-turn chat reuses the prefix with the drafter (`cached_tokens` 73/92, `prefix-hit`); an identical repeated prompt re-prefills (`anchor-gap`, `cached_tokens` 0/60 vs 59/60 `--no-draft`). `LUNATIC_GLIMMER_DFLASH_TIMING=1` logs the prefill/commit and per-round timings.
@@ -2682,6 +2682,28 @@ links, Metal head discovery, memory budgets, accuracy and observed greedy output
 | 31.8K tokens | 47–60 s | 485 MiB, 136 ms | 251 ms | `cached_tokens=31839`, first token 374 ms |
 
 Proxy round trip Qwen4 → Qwen3.8-27B → Qwen4: evicting Qwen4 (including the dump) took 0.38 s, the switch back loaded weights in 5.9 s plus a 115 ms restore, and the next turn reused the full prefix where a cold switch-back re-prefilled 7.7K tokens in 14.4 s. Restoring is as fast as the in-process warm turn (1.39 s vs 1.35 s at 8K, 1.33 s vs 1.32 s at 32K). Restoring from a snapshot twice into fresh state, or running the same cold prefill twice, differs by up to 0.25 max logit on this Vulkan backend (the kernels are not run-to-run deterministic), so the parity oracle is the byte-exact bank / pool / anchor comparison in `kv_snapshot_round_trip_is_byte_exact` (`LUNATIC_TEST_MODEL=<qwen4 gguf> cargo test --release --locked -p model --lib kv_snapshot -- --ignored --nocapture --test-threads=1`), not greedy text.
+
+### KV Cache Snapshot on Intel Arc B390 (Vulkan Xe3)
+
+Same `--kv-snapshot` / proxy `kv_cache_dir` + `kv_cache: true` path, verified on the Intel Arc B390
+iGPU (23.16 GiB heap, `/dev/shm`). Method: `python3 scripts/bench_kv_snapshot.py --port N --tokens N
+--max-tokens 16 --restart --snapshot /dev/shm/<file>.kv` against a standalone `serve --kv-snapshot`
+server (the initial server must already carry the flag so `SIGTERM` dumps it), and the same script
+with `--model qwen9b --switch-model hy-mt3` against a proxy whose two models sit in separate groups
+of one `exclusive_pool`.
+
+| Engine / checkpoint | Conversation | Cold turn 1 | Dump at `SIGTERM` | Restore at start | Next turn after restart / switch-back |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `Qwen35Gpu` (banked), `Qwen3.5-9B-MTP-NVFP4`, `--ctx 16384` | 7,781 tok → 7,850 live, 4 anchors | 13.44 s | `251.7 MiB` (263,964,872 B), exit `0.22–0.31 s` | `111.8 ms` (restart→ready `2.21 s`) | `cached_tokens=7834`, `first_ms=12 ms`, 0.47 s, text MATCH |
+| Proxy `exclusive_pool` `qwen9b ↔ hy-mt3` | 7,834-tok turn 2 | 13.28–13.55 s | group stop `0.22 s` (`qwen9b.kv` 251.7 MiB) | reload `1.97 s` incl. restore (`hy-mt3` load `0.97 s`) | `cached_tokens=7834`, 2.61 s incl. reload, parity MATCH |
+| `Dory2Gpu` (`D2KS`), `Dory2.0-4B-BF16`, `--ctx 8192` | 2,858 tok, `loops=2`, 3 anchors | — | `220.1 MiB`, exit `0.26 s` | `127.1 ms` (restart→ready `6.82 s`) | `cached_tokens=2841/2843`, `first_ms=163 ms`, parity MATCH |
+
+Round-trip tests on Xe: `dory2_and_flint_kv_snapshot_round_trip`, `glimmer_gpu_kv_snapshot_round_trip`,
+`nemotron_h_kv_snapshot_round_trip`, `qwen4_q4km::kv_snapshot_round_trip_restores_prefix_and_logits`,
+`moe_nvfp4_vk::qwen35moe_kv_snapshot_round_trip_banked_and_batched` (now tolerates the Xe GDN
+chunk-boundary drift like macOS: snapshot == in-memory prefix reuse exactly; cold 45-token prefill vs
+39+6 differs at step 3 on the random-weight toy) and `hunyuan_vulkan_kv_snapshot_round_trip`
+(`HY_MT3_GGUF`, 22 tokens `1.4 MiB`, `4.8 ms` / `0.8 ms`).
 
 ### KV Cache Snapshot Across Restarts on NVIDIA DGX Spark (`--kv-snapshot`, Qwen4-35B-A3B GGUF and HF `NVFP4` on `GB10` CUDA)
 

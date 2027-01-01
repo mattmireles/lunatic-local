@@ -410,6 +410,78 @@ fn main() -> Result<()> {
                     );
                     return Ok(());
                 }
+                if model::nemotron_decision_hf::is_nemotron_decision_hf_dir(model) {
+                    let ctx = flag("--ctx", 32768) as usize;
+                    let slots = flag("--slots", 1) as usize;
+                    anyhow::ensure!(slots == 1, "Nemotron-3.5-Decision supports only 1 slot (got --slots {slots})");
+                    let quant = if let Some(q) = flag_str("--quant") {
+                        model::nemotron_decision_hf::NemotronDecisionQuant::parse(&q)?
+                    } else if bf16 {
+                        model::nemotron_decision_hf::NemotronDecisionQuant::Bf16
+                    } else {
+                        model::nemotron_decision_hf::NemotronDecisionQuant::from_env()?
+                    };
+                    let sum = model::nemotron_decision_hf::summarize_nemotron_decision_hf(model)?;
+                    let w_gib = sum.estimated_weight_bytes(quant) as f64 / (1024.0 * 1024.0 * 1024.0);
+                    let scratch_gib = 0.65;
+                    println!(
+                        "Nemotron-3.5-Decision (HF dir{}): {}\n  layers={} hidden={} ff={} heads={}/{} hd={} ctx_limit={} vocab={}\n  quant={} weights={:.2} GiB kv=0.00 GiB scratch={:.2} GiB total={:.2} GiB (at --ctx {})",
+                        if sum.is_nvfp4 { ", NVFP4+FP8" } else { ", BF16" },
+                        model.display(),
+                        sum.n_layer,
+                        sum.n_embd,
+                        sum.n_ff,
+                        sum.n_head,
+                        sum.n_kv,
+                        sum.head_dim,
+                        sum.ctx_len,
+                        sum.vocab_size,
+                        quant.suffix(),
+                        w_gib,
+                        scratch_gib,
+                        w_gib + scratch_gib,
+                        ctx.min(sum.ctx_len as usize),
+                    );
+                    return Ok(());
+                }
+                if model::pplx_decider_hf::is_pplx_decider_v4_hf_dir(model) {
+                    let ctx = flag("--ctx", 32768) as usize;
+                    let slots = flag("--slots", 1) as usize;
+                    anyhow::ensure!(slots == 1, "pplx-decider-v4 supports only 1 slot (got --slots {slots})");
+                    let quant = if let Some(q) = flag_str("--quant") {
+                        model::pplx_decider_hf::PplxDeciderQuant::parse(&q)?
+                    } else if bf16 {
+                        model::pplx_decider_hf::PplxDeciderQuant::Bf16
+                    } else {
+                        model::pplx_decider_hf::PplxDeciderQuant::from_env()?
+                    };
+                    let sum = model::pplx_decider_hf::inspect_pplx_decider_v4_hf_dir(model)?;
+                    let w_gib = sum.estimated_weight_bytes(quant) as f64 / (1024.0 * 1024.0 * 1024.0);
+                    let v_gib = sum.vision_bytes_bf16 as f64 / (1024.0 * 1024.0 * 1024.0);
+                    let scratch_gib = 0.50;
+                    println!(
+                        "pplx-decider-v4 (HF dir): {}\n  layers={} hidden={} ff={} heads={}/{} hd={} ctx_limit={} codes={} temp={:.6}\n  vision={} (max_pixels={}, ~{:.2} GiB lazy)\n  quant={} weights={:.2} GiB kv=0.00 GiB scratch={:.2} GiB total={:.2} GiB (at --ctx {})",
+                        model.display(),
+                        sum.n_layer,
+                        sum.n_embd,
+                        sum.n_ff,
+                        sum.n_head,
+                        sum.n_kv,
+                        sum.head_dim,
+                        sum.ctx_len,
+                        sum.n_codes,
+                        sum.temperature,
+                        sum.has_vision,
+                        sum.max_pixels,
+                        v_gib,
+                        quant.suffix(),
+                        w_gib,
+                        scratch_gib,
+                        w_gib + scratch_gib,
+                        ctx.min(sum.ctx_len as usize),
+                    );
+                    return Ok(());
+                }
                 if model::dory2_hf::is_dory2_hf_dir(model) {
                     let ctx = flag("--ctx", 8192) as usize;
                     let slots = flag("--slots", 1) as usize;
@@ -1225,9 +1297,32 @@ fn main() -> Result<()> {
             if let Some(q) = flag_str("--quant") {
                 // FIXME: Audit that the environment access only happens in single-threaded code.
                 unsafe { std::env::set_var("LUNATIC_DORY_QUANT", &q) };
+                unsafe { std::env::set_var("LUNATIC_PPLX_QUANT", &q) };
+                unsafe { std::env::set_var("LUNATIC_NEMOTRON_DECISION_QUANT", &q) };
                 if q.eq_ignore_ascii_case("q8") || q.eq_ignore_ascii_case("q8_0") {
                     unsafe { std::env::set_var("LUNATIC_GLM5_DENSE_Q8", "1") };
                 }
+            }
+            if let Some(mp) = flag_opt("--max-pixels") {
+                // FIXME: Audit that the environment access only happens in single-threaded code.
+                unsafe { std::env::set_var("LUNATIC_MAX_PIXELS", mp.to_string()) };
+            }
+            let locate_dir = flag_str("--locate");
+            let no_locate = args.iter().any(|a| a == "--no-locate");
+            anyhow::ensure!(
+                !(locate_dir.is_some() && no_locate),
+                "cannot pass both --locate and --no-locate"
+            );
+            if no_locate {
+                // FIXME: Audit that the environment access only happens in single-threaded code.
+                unsafe { std::env::set_var("LUNATIC_LOCATE_DIR", "off") };
+            } else if let Some(ref ld) = locate_dir {
+                anyhow::ensure!(
+                    model::pplx_locate::is_locate_adapter_dir(Path::new(ld)),
+                    "--locate path '{ld}' is not a valid pplx-decider-locate-span-v1 directory"
+                );
+                // FIXME: Audit that the environment access only happens in single-threaded code.
+                unsafe { std::env::set_var("LUNATIC_LOCATE_DIR", ld) };
             }
             let draft = flag_str("--draft");
             let mmproj = flag_str("--mmproj");
