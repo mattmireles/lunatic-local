@@ -73,10 +73,17 @@ online-softmax / V load chain per KV position. It reads about 30 GB/s of KV.
 | 65,536 | 165.7-165.8 | 12.39 (auto S=32) |
 | 102,400 | 256.0-256.2 | 15.89 (auto S=32) |
 
-32K improves 8.2x, 64K 13.4x and 100K 16.1x. At pos=50 the auto policy is
-S=1 and uses the stock fused command, so there is no short-context split
-overhead; the fast harness's short rows are clock/warm-up sensitive, so they
-are not quoted as a regression number.
+32K improves 8.2x, 64K 13.4x and 100K 16.1x. The other dense Qwen3.5 sizes
+share head_dim 256, so the same schedule applies:
+
+| model | 32K stock -> split | 100K stock -> split |
+| --- | ---: | ---: |
+| Qwen3.5-0.8B-Q4_K_M | 63.9 -> 9.7 ms | 195.9 -> 9.3 ms |
+| Qwen3.5-9B-Q4_K_M | 88.4 -> 11.9 ms | 259.5 -> 18.5 ms |
+
+At pos=50 the auto policy is S=1 and uses the stock fused command, so there
+is no short-context split overhead; the fast harness's short rows are
+clock/warm-up sensitive, so they are not quoted as a regression number.
 
 ### Correctness boundary
 
@@ -91,9 +98,10 @@ are not quoted as a regression number.
   non-empty splits and zeroes `l` on the early-out.
 - Greedy parity (`q35_split_parity`, two engines, real prefill KV): auto
   policy is identical for 8 generated tokens at N=100, 1000, 2048 and
-  32768. Forced S=4/8/15/16 at N=100, and S=4/8/12/15/16 at N=1000/2048,
-  are also identical. These are short greedy checks, not a proof of bitwise
-  equality at every position.
+  32768 on the 4B, and at N=1000 on the 0.8B and 9B. Forced
+  S=4/8/15/16 at N=100, and S=4/8/12/15/16 at N=1000/2048, are also
+  identical. These are short greedy checks, not a proof of bitwise equality
+  at every position.
 
 ### Server rows
 
