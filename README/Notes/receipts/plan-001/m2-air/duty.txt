@@ -1,0 +1,6 @@
+17:49:03 thermal=0 start; server: metal4 (burst-lookup)
+gap 0 s: 68 replies, 3651 tokens in 214 s = 17.04 tok/s of wall time (busy 99 percent, 17.14 tok/s while busy, late 15.56); 31 distinct texts
+gap 1 s: 50 replies, 2670 tokens in 212 s = 12.62 tok/s of wall time (busy 76 percent, 16.64 tok/s while busy, late 11.26); 26 distinct texts
+gap 2 s: 40 replies, 2091 tokens in 212 s = 9.87 tok/s of wall time (busy 63 percent, 15.70 tok/s while busy, late 9.75); 35 distinct texts
+18:02:51 thermal=1 end
+DUTY_DONE

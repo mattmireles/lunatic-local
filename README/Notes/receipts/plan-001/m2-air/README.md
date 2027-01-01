@@ -9,14 +9,17 @@ Models: `Qwen3.5-0.8B-Q4_K_M.gguf` (SHA-256 `bd258782e35f7f45…`), `Qwen3.5-4B-
 | File | What it holds |
 | --- | --- |
 | `summary.txt` | Cool-state arms, PR 421 pairs and the kernel experiments in one place |
-| `thermal.txt` | Four minutes of back-to-back 4B decode measurements, then 30, 60, 120 and 240 s idle gaps each followed by one measurement, with streaming reads |
+| `thermal.txt` | Four minutes of back-to-back 4B decode measurements, then 30, 60, 120 and 240 s idle gaps each followed by one measurement, with streaming reads; taken with `LUNATIC_SIDECAR=memory` and `LUNATIC_NO_BURST=1`, which the decode step itself does not depend on |
 | `sustained-stream-vs-matvec.txt`, `sustained-summary.txt` | Streaming read interleaved with decode under continuous load; server decode rates per reply |
 | `memstream.txt`, `memstream-sweep.txt` | Streaming read by buffer size and grid |
 | `metal4-ab.txt` | Metal 4 command queue against `LUNATIC_METAL4=0` |
 | `loadahead.txt` | Load-ahead loop in `gemv_kq` against the stock loop |
 | `grid-curve.txt`, `kqbench.txt`, `kqbench-engine.txt`, `layoutbench.txt`, `layoutbench-slm.txt`, `occprobe.txt`, `combench.txt` | Kernel microbenchmarks: the engine pipeline's rate against grid size, the real shader from a plain encoder, row-strided against contiguous access, threadgroup memory and concurrency probes |
 | `prefill-cool.txt` | Cool-state `--pp 512` / `--pp 4096` and the FP16 `simdgroup_matrix` matmul reference |
-| `qsc-file.txt`, `pr424.txt`, `info-*.txt` | Two server starts that ran with the in-memory layout although a `.qsc` file existed (see the note: file reuse is not measured), the second on PR 424 (`bead6bf`) |
+| `batch5.txt` | Decode on upstream `717a247c` with the GPU cool, the DFlash drafter against plain decode through the server with the texts compared, and the server's footprint with file-backed and in-memory weights (`run_qsc_modes.sh`) |
+| `duty.txt`, `duty_cycle.py` | 64-token replies for 210 s with 0, 1 and 2 s gaps between them |
+| `draft-nodraft.json`, `draft-draft.json`, `draft_server_test.py` | The three greedy replies with and without the drafter, text and token counts |
+| `qsc-file.txt`, `pr424.txt`, `info-*.txt` | Earlier server runs that laid the weights out in memory because the launching shell had `LUNATIC_SIDECAR=memory` set; the second is on PR 424 (`bead6bf`) |
 
 Sources of the microbenchmarks, which compile with `xcrun clang++ -O2 -std=c++17 -framework Metal -framework Foundation <file>.mm`:
 

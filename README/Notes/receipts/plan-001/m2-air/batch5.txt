@@ -1,0 +1,119 @@
+17:22:14 thermal=0 start
+tmp/run_batch5.sh: line 14: m_: unbound variable
+17:22:15 upstream Qwen3.5-4B-Q4_K_M.gguf run 1: 
+tmp/run_batch5.sh: line 14: m_: unbound variable
+17:22:15 upstream Qwen3.5-4B-Q4_K_M.gguf run 2: 
+tmp/run_batch5.sh: line 14: m_: unbound variable
+17:22:15 upstream Qwen3.5-0.8B-Q4_K_M.gguf run 1: 
+tmp/run_batch5.sh: line 14: m_: unbound variable
+17:22:15 upstream Qwen3.5-0.8B-Q4_K_M.gguf run 2: 
+17:22:39 perf_graph pair 1 thermal=0
+  plain: llama.cpp plain decode: 5.88 tok/s matvecs only: 41.4 ms/token (436 dispatches) small ops: 3.6 ms/token 
+  draft: lunatic-local: laid out 0.63 GiB of weights in memory in 0.2s, no .qsc written (tmp/models/Qwen3.5-4B-DFlash-Q8_0.gguf) dflash+weaver(B=16) prefill: 25 tok in 246.9 ms (tgt 240.5 ms + inj 5.2 ms, 101.27 tok/s) | decode: 256 tok in 10563.2 ms = 24.24 tok/s (2.0
+17:22:59 perf_graph pair 2 thermal=1
+  plain: llama.cpp plain decode: 5.88 tok/s matvecs only: 41.2 ms/token (436 dispatches) small ops: 3.6 ms/token 
+  draft: lunatic-local: laid out 0.63 GiB of weights in memory in 0.2s, no .qsc written (tmp/models/Qwen3.5-4B-DFlash-Q8_0.gguf) dflash+weaver(B=16) prefill: 25 tok in 247.2 ms (tgt 241.5 ms + inj 5.2 ms, 101.11 tok/s) | decode: 256 tok in 11308.1 ms = 22.64 tok/s (2.0
+17:23:21 perf_graph pair 3 thermal=1
+  plain: llama.cpp plain decode: 5.88 tok/s matvecs only: 44.3 ms/token (436 dispatches) small ops: 3.3 ms/token 
+  draft: lunatic-local: laid out 0.63 GiB of weights in memory in 0.2s, no .qsc written (tmp/models/Qwen3.5-4B-DFlash-Q8_0.gguf) dflash+weaver(B=16) prefill: 25 tok in 245.9 ms (tgt 240.2 ms + inj 5.2 ms, 101.68 tok/s) | decode: 256 tok in 13329.7 ms = 19.21 tok/s (2.0
+17:23:23 server nodraft up; backend line: metal4 (burst-lookup); 
+nodraft: 247 tokens in 14.39 s = 17.16 tok/s  sha c7c4f02e389e  finish stop
+nodraft: 512 tokens in 38.26 s = 13.38 tok/s  sha bcd1c4d69b98  finish length
+nodraft: 146 tokens in 9.42 s = 15.50 tok/s  sha 1059469d26df  finish stop
+  first_ms=497 gen=247 total_ms=14386 first_ms=699 gen=512 total_ms=38256 first_ms=748 gen=146 total_ms=9417 
+17:24:28 server draft up; backend line: metal4 (dflash+weaver+burst); lunatic-local: laid out 0.63 GiB of weights in memory in 0.2s, no .qsc written (tmp/models/Qwen3.5-4B-DFlash-Q8_0.gguf)|lunatic-local: loaded Metal 4 DFlash+Weaver drafter tmp/models/Qwen3.5-4B-DFlash-Q8_0.gguf (B=16, draft_vocab=57344)|
+draft: 294 tokens in 18.37 s = 16.00 tok/s  sha e7f50a9e7c65  finish stop
+draft: 512 tokens in 14.31 s = 35.79 tok/s  sha a48f29810262  finish length
+draft: 145 tokens in 10.09 s = 14.37 tok/s  sha 983aff73dceb  finish stop
+  first_ms=532 gen=294 total_ms=18368 first_ms=763 gen=512 total_ms=14305 first_ms=761 gen=145 total_ms=10089 
+17:25:14 server draft2 up; backend line: metal4 (dflash+weaver+burst); lunatic-local: laid out 0.63 GiB of weights in memory in 0.2s, no .qsc written (tmp/models/Qwen3.5-4B-DFlash-Q8_0.gguf)|lunatic-local: loaded Metal 4 DFlash+Weaver drafter tmp/models/Qwen3.5-4B-DFlash-Q8_0.gguf (B=16, draft_vocab=57344)|
+draft2: 294 tokens in 18.75 s = 15.68 tok/s  sha e7f50a9e7c65  finish stop
+draft2: 512 tokens in 14.48 s = 35.36 tok/s  sha a48f29810262  finish length
+draft2: 145 tokens in 10.13 s = 14.31 tok/s  sha 983aff73dceb  finish stop
+  first_ms=536 gen=294 total_ms=18740 first_ms=783 gen=512 total_ms=14478 first_ms=748 gen=145 total_ms=10131 
+17:26:01 server nodraft2 up; backend line: metal4 (dflash+weaver+burst); lunatic-local: laid out 0.63 GiB of weights in memory in 0.2s, no .qsc written (tmp/models/Qwen3.5-4B-DFlash-Q8_0.gguf)|lunatic-local: loaded Metal 4 DFlash+Weaver drafter tmp/models/Qwen3.5-4B-DFlash-Q8_0.gguf (B=16, draft_vocab=57344)|
+nodraft2: 294 tokens in 18.78 s = 15.66 tok/s  sha e7f50a9e7c65  finish stop
+nodraft2: 512 tokens in 14.46 s = 35.40 tok/s  sha a48f29810262  finish length
+nodraft2: 145 tokens in 10.11 s = 14.34 tok/s  sha 983aff73dceb  finish stop
+  first_ms=550 gen=294 total_ms=18773 first_ms=759 gen=512 total_ms=14460 first_ms=765 gen=145 total_ms=10111 
+prompt 1: greedy text DIFFERENT across the four runs; tokens [247, 294, 294, 294]
+   draft: first difference at char 765: plain ...'otation and stops the bike.\n\nWhat makes the bike efficient is its lack of an eng' vs ...'otation and stops the bike.\n\nWhat makes a bicycle efficient is its gear system. '
+   draft2: first difference at char 765: plain ...'otation and stops the bike.\n\nWhat makes the bike efficient is its lack of an eng' vs ...'otation and stops the bike.\n\nWhat makes a bicycle efficient is its gear system. '
+   nodraft2: first difference at char 765: plain ...'otation and stops the bike.\n\nWhat makes the bike efficient is its lack of an eng' vs ...'otation and stops the bike.\n\nWhat makes a bicycle efficient is its gear system. '
+prompt 2: greedy text DIFFERENT across the four runs; tokens [512, 512, 512, 512]
+   draft: first difference at char 494: plain ...' + b\n    return b\n```\n\n### Explanation\n\nThe Fibonacci sequence is defined recurs' vs ...' + b\n    return b\n```\n\n### Explanation\n\n1. **Definition of the Fibonacci sequenc'
+   draft2: first difference at char 494: plain ...' + b\n    return b\n```\n\n### Explanation\n\nThe Fibonacci sequence is defined recurs' vs ...' + b\n    return b\n```\n\n### Explanation\n\n1. **Definition of the Fibonacci sequenc'
+   nodraft2: first difference at char 494: plain ...' + b\n    return b\n```\n\n### Explanation\n\nThe Fibonacci sequence is defined recurs' vs ...' + b\n    return b\n```\n\n### Explanation\n\n1. **Definition of the Fibonacci sequenc'
+prompt 3: greedy text DIFFERENT across the four runs; tokens [146, 145, 145, 145]
+   draft: first difference at char 462: plain ...'mperatures when the home is unoccupied, lowering energy waste.\n4. Wash clothes i' vs ...'mperatures when the home is unoccupied, avoiding unnecessary energy waste.\n4. Wa'
+   draft2: first difference at char 462: plain ...'mperatures when the home is unoccupied, lowering energy waste.\n4. Wash clothes i' vs ...'mperatures when the home is unoccupied, avoiding unnecessary energy waste.\n4. Wa'
+   nodraft2: first difference at char 462: plain ...'mperatures when the home is unoccupied, lowering energy waste.\n4. Wash clothes i' vs ...'mperatures when the home is unoccupied, avoiding unnecessary energy waste.\n4. Wa'
+  .qsc on disk: 2732638208 bytes
+default mode (.qsc present), run 1:
+  ready in 2.83 s
+  sidecar lines: lunatic-local: laid out 0.63 GiB of weights in memory in 0.2s, no .qsc written (tmp/models/Qwen3.5-4B-DFlash-Q8_0.gguf)|
+  ======================================================================
+  lunatic-local [55287]: 64-bit    Footprint: 1834 MB (16384 bytes per page)
+  ======================================================================
+    Dirty      Clean  Reclaimable    Regions    Category
+   138 MB        0 B          0 B         21    Malloc Large
+      phys_footprint: 1834 MB
+      phys_footprint_peak: 1857 MB
+  after one 64-token reply: phys_footprint: 1942 MB ; first_ms=530 gen=2 total_ms=653
+--sidecar file, run 1:
+  ready in 6.44 s
+  sidecar lines: building sidecar tmp/models/Qwen3.5-4B-DFlash-Q8_0.qsc (one pass over the weights)...|
+  ======================================================================
+  lunatic-local [55622]: 64-bit    Footprint: 1190 MB (16384 bytes per page)
+  ======================================================================
+    Dirty      Clean  Reclaimable    Regions    Category
+   138 MB        0 B          0 B         21    Malloc Large
+      phys_footprint: 1190 MB
+      phys_footprint_peak: 1214 MB
+  after one 64-token reply: phys_footprint: 1298 MB ; first_ms=493 gen=2 total_ms=607
+--sidecar memory, run 1:
+  ready in 2.76 s
+  sidecar lines: lunatic-local: laid out 2.54 GiB of weights in memory in 1.0s, no .qsc written (tmp/models/Qwen3.5-4B-Q4_K_M.gguf)|lunatic-local: laid out 0.63 GiB of weights in memory in 0.1s, no .qsc written (tmp/models/Qwen3.5-4B-DFlash-Q8_0.gguf)|
+  ======================================================================
+  lunatic-local [56388]: 64-bit    Footprint: 4440 MB (16384 bytes per page)
+  ======================================================================
+    Dirty      Clean  Reclaimable    Regions    Category
+   138 MB        0 B          0 B         21    Malloc Large
+      phys_footprint: 4440 MB
+      phys_footprint_peak: 4464 MB
+  after one 64-token reply: phys_footprint: 4548 MB ; first_ms=501 gen=2 total_ms=615
+default mode (.qsc present), run 2:
+  ready in 1.88 s
+  sidecar lines: 
+  ======================================================================
+  lunatic-local [56828]: 64-bit    Footprint: 1190 MB (16384 bytes per page)
+  ======================================================================
+    Dirty      Clean  Reclaimable    Regions    Category
+   138 MB        0 B          0 B         21    Malloc Large
+      phys_footprint: 1190 MB
+      phys_footprint_peak: 1214 MB
+  after one 64-token reply: phys_footprint: 1298 MB ; first_ms=498 gen=2 total_ms=613
+--sidecar file, run 2:
+  ready in 1.85 s
+  sidecar lines: 
+  ======================================================================
+  lunatic-local [57284]: 64-bit    Footprint: 1190 MB (16384 bytes per page)
+  ======================================================================
+    Dirty      Clean  Reclaimable    Regions    Category
+   138 MB        0 B          0 B         21    Malloc Large
+      phys_footprint: 1190 MB
+      phys_footprint_peak: 1214 MB
+  after one 64-token reply: phys_footprint: 1298 MB ; first_ms=482 gen=2 total_ms=596
+--sidecar memory, run 2:
+  ready in 2.4 s
+  sidecar lines: lunatic-local: laid out 2.54 GiB of weights in memory in 0.7s, no .qsc written (tmp/models/Qwen3.5-4B-Q4_K_M.gguf)|lunatic-local: laid out 0.63 GiB of weights in memory in 0.1s, no .qsc written (tmp/models/Qwen3.5-4B-DFlash-Q8_0.gguf)|
+  ======================================================================
+  lunatic-local [57518]: 64-bit    Footprint: 4440 MB (16384 bytes per page)
+  ======================================================================
+    Dirty      Clean  Reclaimable    Regions    Category
+   138 MB        0 B          0 B         21    Malloc Large
+      phys_footprint: 4440 MB
+      phys_footprint_peak: 4463 MB
+  after one 64-token reply: phys_footprint: 4548 MB ; first_ms=484 gen=2 total_ms=598
+QSC_MODES_DONE
+BATCH5_DONE

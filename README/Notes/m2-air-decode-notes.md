@@ -119,7 +119,42 @@ Server rows, stock `serve --ctx 8192`, default path with burst-lookup drafting:
 
 `info --ctx 8192` estimates 3.32 GiB for the 4B (weights 2.54, KV 0.25, state 0.05, fixed 0.48) and 1.08 GiB for the 0.8B.
 
-**Not measured: loading weights from a `.qsc` file.** `sidecar build` wrote `Qwen3.5-4B-Q4_K_M.qsc` (2.73 GB, 426 tensors, align 16384) before the last two 4B rows, and that file was still there afterwards. Both of those server runs nevertheless printed `laid out 2.54 GiB of weights in memory`, the message of the in-memory layout, and their footprints (3.3 to 3.4 GB) hold the weights resident. Why the file was not reused was not established before the machine was restarted: either `LUNATIC_SIDECAR=memory` reached those runs from the shell that launched them, or the file failed the reuse check in `crates/sidecar/src/open.rs`. The two stock rows therefore show two in-memory starts (5.96 s and 2.05 s to ready), not a file against memory. Reuse on this machine is still to measure.
+**Where the server keeps its weights** (upstream `717a247c`, clean environment, 4B plus the DFlash drafter below, context 8192, [batch5.txt](receipts/plan-001/m2-air/batch5.txt)):
+
+| Weights | Time to ready | Footprint after load | After one reply |
+| --- | ---: | ---: | ---: |
+| `.qsc` files for the trunk and the drafter, default mode | 1.85 to 1.88 s | 1,190 MB | 1,298 MB |
+| Trunk from its `.qsc` file, drafter laid out in memory (its file did not exist yet) | 2.83 s | 1,834 MB | 1,942 MB |
+| `--sidecar memory` (both laid out in memory) | 2.4 to 2.8 s | 4,440 MB | 4,548 MB |
+
+The default mode reuses a valid `.qsc` and prints no `laid out` line; otherwise it lays the weights out in memory and writes nothing, so a model that fits never gets its file unless `sidecar build` or `--sidecar file` writes it. With the file the weights are file-backed pages that the system can reclaim; in memory they are 3.2 GB more anonymous memory on a Mac that already has 14 to 17 GB in use. The earlier rows that printed `laid out ... in memory` with the file present (5.96 s and 2.05 s to ready, 3.4 GB) were taken by a shell that had exported `LUNATIC_SIDECAR=memory`; today's runs start the server with that variable removed.
+
+
+---
+
+## DFlash drafter on the M2 Air: 1.5 times on average, not the plain greedy text — Active
+
+**First spotted:** 2026-12-31
+**Status:** Active. Measured once in a warm GPU state on upstream `717a247c`. A fix that keeps the plain greedy text is being built (below).
+
+### Summary
+
+`Qwen3.5-4B-DFlash-Q8_0.gguf` (0.63 GiB, `magnitudedev/Qwen3.5-4B-DFlash-GGUF`) next to the 4B trunk is picked up by `serve` on its own (backend line `metal4 (dflash+weaver+burst)`). Three greedy prompts, 512 tokens at most, plain server first and then the drafter server:
+
+| Prompt | Plain tokens and time | Drafter tokens and time |
+| --- | ---: | ---: |
+| Bicycle, plain prose | 247 in 14.4 s (17.2 tok/s) | 294 in 18.4 s (16.0 tok/s) |
+| Python function with explanation | 512 in 38.3 s (13.4 tok/s) | 512 in 14.3 s (35.8 tok/s) |
+| Five ways to save energy | 146 in 9.4 s (15.5 tok/s) | 145 in 10.1 s (14.4 tok/s) |
+| All three | 905 in 62.1 s (14.6 tok/s) | 951 in 42.8 s (22.2 tok/s) |
+
+The drafter pays on long generations and costs a little on short ones. The numbers are from the sustained GPU state (the GPU had been decoding for about three minutes); the rate with the GPU cool is still to measure.
+
+The greedy text changes. Each reply is the plain text for its first 765, 494 and 462 characters and then differs to the end; the drafter server gives the same text on every run. The batched verify writes FP16 logits and sums each projection in another order than the single-token step, so two logits that are close can rank the other way and the continuation leaves the plain one. Plain decode at temperature 0 does not have that step.
+
+### Fix in progress
+
+[PR 421](https://github.com/lunaroute/lunatic-local/pull/421) stays unrelated. On branch `perf/m2-air-dflash-exact-rescore` the greedy decisions of a verified block are compared against the margin between the two best logits of each row, and a row closer than a frozen margin is recomputed with the stock single-token step from the block's start state, the step plain decode takes. The gates are those set in `lunatic-local-plan-001` #272: the margin above the largest batched-against-single-token logit difference, exact greedy text and finish reason on the frozen prompts, exact seeded output where sampled verification is affected, matched-cut state parity, five paired runs at no less than 1.52 times decode with no cell more than 3 percent slower, and the rescore frequency and cost reported. Until they pass the drafter stays an opt-in whose output differs.
 
 ---
 
@@ -141,6 +176,24 @@ Microbenchmarks behind the reading ([receipts](receipts/plan-001/m2-air/README.m
 - A synthetic kernel with the matvec's access pattern (16 rows per threadgroup, two rows per lane, one 8-byte code load and one 16-byte parameter load per row per iteration) and its block math reads 81 to 103 GB/s at 576 to 8,192 threadgroups, with or without a 9.7 KiB threadgroup buffer. The access pattern, the math between loads and the threadgroup memory size do not hold the real kernel back.
 - A dependent-load probe with a 16 KiB threadgroup buffer ran only 10 threadgroups of 256 threads at once on the 10 cores. The static buffer size was the same in every variant of that probe, so it measures one point, not the per-core threadgroup memory of an `Apple8` core.
 
+
+---
+
+## Pausing between requests does not help the sustained rate — Resolved (negative)
+
+**First spotted:** 2026-12-31
+**Status:** Resolved. Measured once; no change made.
+
+64-token greedy replies to the stock 4B server (`--no-draft`, drafter-less, context 8192) for 210 s each, back to back or with an idle gap after each reply ([duty.txt](receipts/plan-001/m2-air/duty.txt)):
+
+| Gap after each reply | Replies | Tokens | Busy share | Tokens per second of wall time | While busy, first half | While busy, second half |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 s | 68 | 3,651 | 99 percent | 17.0 | 17.1 | 15.6 |
+| 1 s | 50 | 2,670 | 76 percent | 12.6 | 16.6 | 11.3 |
+| 2 s | 40 | 2,091 | 63 percent | 9.9 | 15.7 | 9.8 |
+
+A gap lowers the rate of wall time by its share of idle time and also lowers the rate while busy, so idle time does not buy a faster clock for the next reply. Continuous decode is the best duty cycle. In the 3.5-minute continuous run the second half ran at 15.6 tok/s against 24 to 25 with the GPU cool: the sustained rate of the 4B on this machine is about two thirds of its burst rate.
+
 ---
 
 ## Measurement rules for this machine
@@ -149,4 +202,5 @@ Microbenchmarks behind the reading ([receipts](receipts/plan-001/m2-air/README.m
 2. Keep one comparison inside a few minutes and alternate the two builds; the decay starts about three minutes into continuous load.
 3. For a sustained rate, measure the last third of a run that is at least five minutes long.
 4. `memstream 1 256 8192` or `0.5 256 8192` measures the streaming read here; `4 256 4096` does not.
-5. Take the GPU lock for a whole batch (`lockf -t 7200 /tmp/qween-gpu.lock bash <script>`), not per command: Botnet jobs arrive in sequences and a batch that re-queues per command waits behind every one of them.
+5. Start servers with `env -u LUNATIC_SIDECAR -u LUNATIC_NO_BURST`; exported variables reach every later background job of the same shell and change the layout and the drafting without a word in the log.
+6. Take the GPU lock for a whole batch (`lockf -t 7200 /tmp/qween-gpu.lock bash <script>`), not per command: Botnet jobs arrive in sequences and a batch that re-queues per command waits behind every one of them.
