@@ -13,3 +13,8 @@ third turn: 3.23 s, 38271 prompt tokens, cached 38231 (header None), status None
   memory after the 38K conversation: footprint phys_footprint: 4242 MB ; resident total 4.2G dirty 0K ; swap 1153.00M
 19:53:32 == bank budget build: 64K conversation at ctx 131072
   memory after load: footprint phys_footprint: 4717 MB ; resident total 4.6G dirty 0K ; swap 1153.00M
+cold prompt: 1010.66 s, 65702 prompt tokens, cached 0, status None, reason None
+follow-up turn: 4.88 s, 65746 prompt tokens, cached 65698 (header None), status None, reason None
+third turn: 4.69 s, 65782 prompt tokens, cached 65742 (header None), status None, reason None
+  memory after the 64K conversation: footprint phys_footprint: 7228 MB ; resident total 6.9G dirty 128.9M ; swap 1137.00M
+SEQ4_DONE

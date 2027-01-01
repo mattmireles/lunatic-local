@@ -244,6 +244,7 @@ A long conversation pays in three places on this Mac. A cold prompt of 19K token
 | 65536 | 29,905 (18,432 shared with the previous conversation) | 140.8 | 212 tok/s of new tokens | warm |
 | 65536 | 38,191 | 410.3 | 93 tok/s | after 4 minutes idle |
 | 65536 | 38,377 | 454.2 | 85 tok/s | warm |
+| 131072 | 65,702 | 1,010.7 | 65 tok/s | after 2 minutes idle |
 
 Doubling the prompt from 19K to 38K multiplies the time by 2.8 to 3.4; a fit of the two rows gives about 290 s of quadratic attention at 38K, 64 percent of the total.
 
@@ -255,6 +256,7 @@ Doubling the prompt from 19K to 38K multiplies the time by 2.8 to 3.4; a fit of 
 | stock | 29,905 | 29,901 | 2.62 | 2.50 s |
 | stock | 38,421 | 0 | 439.9 | |
 | bank budget branch | 38,191 | 38,187 | 3.38 | 3.23 s |
+| bank budget branch, context 131072 | 65,702 | 65,698 | 4.88 | 4.69 s |
 
 The saved-conversation banks may hold 1 GiB (`max_budget` in `Qwen35MetalEngine`, one third of the free working set clamped to 1 GiB). A bank holds the attention KV of the conversation, 32 KB per token for this model, so 30,464 rows (0.95 GiB) are saved and 38,912 rows (1.24 GiB) are not: `sync_bank_anchor` returns without saving when the growth would pass the budget, and the next turn reports `cached_tokens` 0. The free working set on this Mac is about 15 GiB, so one third of it is about 5 GiB. The branch sets the budget to one third of the free working set, capped at 8 GiB, and never above one third.
 
@@ -265,6 +267,7 @@ The saved-conversation banks may hold 1 GiB (`max_budget` in `Qwen35MetalEngine`
 | stock, context 32768 | 1.5G | 2.5G, of which the `.qsc` mapped file 2.5G |
 | stock, context 65536 | 2,623 MB | 3,674 MB after the 19K and 30K conversations |
 | bank budget branch, context 65536 | 2,620 MB | 4,242 MB after the 38K conversation; swap 1,153 MB before and after |
+| bank budget branch, context 131072 | 4,717 MB | 7,228 MB after the 65,702-token conversation; swap 1,153 MB before, 1,137 MB after |
 | context 131072 (`info`) | kv 4.00 GiB, total 7.07 GiB of the 17.76 GiB heap | |
 
 ### Decode against the position (stock, context 32768)
