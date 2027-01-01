@@ -10,6 +10,7 @@ Standalone Metal programs behind the claims in [decode roofline](../../decode-ro
 | `normvar2 normvar.metal cur 256 1000 check` against `cur_fix` | the norm kernel's generic loop and the unrolled path: time and bit-identical outputs |
 | `gridbar x 64 1024 2000` | one grid barrier inside a persistent kernel, all threadgroups resident |
 | `spinchain 320 2867 256 8 5` | a consumer that spins on the previous kernel's flag: hangs when the consumer fills the slots the producer needs, so run it under a timeout |
+| `mlx_roof.py 512` (needs a venv with `mlx`) | Apple's MLX on this GPU: FP16 square matmul in TFLOPS, and the rate over the Qwen3.5-4B prefill matrix shapes at M tokens with the tokens per second the multiplies alone would allow; 95.4 TFLOPS and 10,850 tokens per second at 512 tokens on the M5 Ultra |
 | `matmul matmul.metal 4096 5` | a plain simdgroup_matrix FP16 matmul: 6.4 TFLOPS on the M5 Ultra, a lower bound on what the chip can do, not a roof |
 | `m4foot` (in the roofline worktree's `tmp/membench`, not kept here) | the physical footprint after creating each Metal 4 object: 4 MiB in total, so the Metal runtime memory of a Lunatic process appears when pipelines are built and run, not when the device is opened |
 

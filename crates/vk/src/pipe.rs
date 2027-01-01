@@ -125,13 +125,9 @@ impl Gpu {
         self.alloc_mapped(size, false)
     }
 
-    /// Only Apple Silicon has an Ultra part or an Apple GPU family; the Metal backend answers both.
-    pub fn is_ultra(&self) -> bool {
-        false
-    }
-
-    pub fn apple_family(&self) -> u32 {
-        0
+    /// The Metal backend names the GPU ("Apple M2 Ultra"); Vulkan has no equivalent name to match.
+    pub fn device_name(&self) -> String {
+        String::new()
     }
 
     /// GPU-written storage only: CPU reads from UMA write-combined mappings (Intel ANV & AMD RADV) are slow.

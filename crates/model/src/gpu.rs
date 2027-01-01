@@ -328,17 +328,16 @@ impl GpuDecode {
         let mut attn_prep_idx = HashMap::new();
         let mut attend_fused_idx = HashMap::new();
         let allow_2row = cfg!(target_os = "macos") && share == 0.0;
-        // On an Ultra GPU or an M1, a hidden size up to 2560 decodes faster with one row per
-        // simdgroup in the K-quant matvec (README/Notes/decode-roofline.md). Other GPUs keep
-        // two rows: an M2 Air measured slower with one row, an M4 Max was within noise, and
-        // the 9B (4096 wide) decoded slower on an M5 Ultra. On this branch
-        // LUNATIC_MV_ONE_ROW=0|1 forces either tile for A/B runs.
+        // One row per simdgroup in the K-quant matvec pays only where it was paired-measured
+        // (README/Notes/decode-roofline.md): an M1, an M2 Ultra and an M5 Ultra, each with a
+        // hidden size up to 2560. Other GPUs keep two rows. On this branch
+        // LUNATIC_MV_ONE_ROW=0|1 forces either tile for A/B runs on the small models.
+        let measured_device = matches!(gpu.device_name().as_str(), "Apple M1" | "Apple M2 Ultra" | "Apple M5 Ultra");
         let small_model = allow_2row && !cfg.hunyuan && cfg.n_embd <= 2560;
-        let gated = small_model && (gpu.is_ultra() || gpu.apple_family() == 7);
         let one_row = match std::env::var("LUNATIC_MV_ONE_ROW").as_deref() {
             Ok("0") => false,
-            Ok("1") => allow_2row && !cfg.hunyuan && cfg.n_embd <= 2560,
-            _ => gated,
+            Ok("1") => small_model,
+            _ => small_model && measured_device,
         };
         let add_matvec = match (cfg.hunyuan, allow_2row, one_row) {
             (true, _, _) => add_matvec::<true, true, false>,
