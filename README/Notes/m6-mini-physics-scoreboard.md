@@ -117,6 +117,7 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | Nemotron-3.5-Decision-8B Q4_K_M, chunked workspace (`perf/decision-chunked-fit` `83a3d493`), Q=1 | 8,035 tokens | 32,768 | 16.03 s | 605 MB | 5,722 MB |
 | Nemotron-3.5-Decision-8B Q4_K_M, chunked workspace, Q=1 | 16,035 tokens | 32,768 | 47.59 s | 894 MB | 5,824 MB |
 | Nemotron-3.5-Decision-8B Q4_K_M, upstream/main `dfe334b9` (right-sized workspace), Q=1 | 8,035 tokens | 32,768 | 17.41 s | 1,555 MB | 5,721 MB |
+| Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to `58e12a46`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 16,035 tokens | 32,768 | 56.9 s stock -> 39.8 s kernel (medians of nine frozen cases; every case faster, 1.42-1.46x) | — | ~5.9 GB resident, zero new swap-outs |
 | Qwen4-35B-A3B UD-IQ4_XS | 60,000+ tokens | 62,048+ | not attempted: 30K already holds 22.7 GB of 32 GB | — | — |
 
 - The PR 452 gate script with the default StateSeesOwnQuestions layout could not run at 8K on
@@ -181,9 +182,13 @@ post-scaling added to `qwen4_mm`. Inkling prefill spends 58% in the grouped expe
 
 ### Next step
 
-- Decision tier on this Mac: the PR 452 gate is covered at an 8K state only (single-question
-  default layout and shared layout). The 16K and 32K gates, and eight-question runs above 8K, still
-  need a run on this Mac with the machine quiet: one 16K request completes here in 100.5 s.
+- Decision tier on this Mac: the PR 452 gate now has a 16K row (table above). On nine frozen cases
+  at a 16,035-token state the kernel keeps every pick (no case crosses 0.5; the closest, case 70,
+  sits at 0.488 on stock and moves by 0.0007) and the largest probability change is 0.00073. The
+  gate's own `flips` field lists eight cases because it compares probabilities for exact equality;
+  none is a decision change. The 8K row in the PR 452 paragraph above was measured on the older head
+  `42ff7762`, which predates two attention-path fixes, and needs a rerun on the current head before
+  the two rows are cited together. The 32K gate and eight-question runs above 8K are still unrun.
 - Coding tier: Qwen4-35B-A3B beyond 30K does not fit this Mac; Qwen3.5-27B at long context is
   downloaded but its run stalled at about 19 GB wired.
 - The 16-row verify kernels: tile-shape changes move the 35 ms verify step by at most 5 percent and
