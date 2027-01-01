@@ -1,0 +1,131 @@
+01:08:20 == PR 462 control: plain twice, staged once (thinking replies hashed)
+01:08:20 == plain-a
+plain-a 0 greedy: 461 chars c3299d90df06fb1c
+plain-a 0 seeded: 475 chars d629cf93af4defc6
+plain-a 0 greedy-think: 2319 chars aec5a1ac88ccc02a
+plain-a 0 seeded-think: 2309 chars b94123f6226a27e3
+plain-a 1 greedy: 647 chars d0466fc65d6dc93c
+plain-a 1 seeded: 681 chars 4c6a7eec71b2e351
+plain-a 1 greedy-think: 1627 chars 3e3fe15a33e66be9
+plain-a 1 seeded-think: 1556 chars c2a59471655351de
+plain-a 2 greedy: 360 chars d0ee99dbc284a0b1
+plain-a 2 seeded: 372 chars 55e3af502b168b34
+plain-a 2 greedy-think: 1293 chars 8758b5c9b52b7a86
+plain-a 2 seeded-think: 1163 chars 9a1046b088da6d07
+plain-a 3 greedy: 261 chars 6720c4ef5f640877
+plain-a 3 seeded: 256 chars 8aed156821d3ee48
+plain-a 3 greedy-think: 2082 chars 38c4a6ce0ba13b6d
+plain-a 3 seeded-think: 2087 chars 27cdd0aa6c96925a
+plain-a 4 greedy: 564 chars db07641c74f9f25f
+plain-a 4 seeded: 554 chars 77d6ba71f98b77cc
+plain-a 4 greedy-think: 1594 chars 3c51aa1ce5ad197d
+plain-a 4 seeded-think: 1387 chars 027b69d3fcc04357
+plain-a 5 greedy: 49 chars 726f4e52fb8140bd
+plain-a 5 seeded: 51 chars 98a105367c2aee61
+plain-a 5 greedy-think: 1836 chars ea676131e117f386
+plain-a 5 seeded-think: 1752 chars 7582217ddb2b7966
+01:15:58 == plain-b
+plain-b 0 greedy: 461 chars c3299d90df06fb1c
+plain-b 0 seeded: 475 chars d629cf93af4defc6
+plain-b 0 greedy-think: 2319 chars aec5a1ac88ccc02a
+plain-b 0 seeded-think: 2309 chars b94123f6226a27e3
+plain-b 1 greedy: 647 chars d0466fc65d6dc93c
+plain-b 1 seeded: 681 chars 4c6a7eec71b2e351
+plain-b 1 greedy-think: 1627 chars 3e3fe15a33e66be9
+plain-b 1 seeded-think: 1556 chars c2a59471655351de
+plain-b 2 greedy: 360 chars d0ee99dbc284a0b1
+plain-b 2 seeded: 372 chars 55e3af502b168b34
+plain-b 2 greedy-think: 1293 chars 8758b5c9b52b7a86
+plain-b 2 seeded-think: 1163 chars 659ddc81148aebfd
+plain-b 3 greedy: 261 chars 6720c4ef5f640877
+plain-b 3 seeded: 256 chars 8aed156821d3ee48
+plain-b 3 greedy-think: 2082 chars 38c4a6ce0ba13b6d
+plain-b 3 seeded-think: 2138 chars 3f149f5378787975
+plain-b 4 greedy: 564 chars db07641c74f9f25f
+plain-b 4 seeded: 554 chars 77d6ba71f98b77cc
+plain-b 4 greedy-think: 1594 chars 3c51aa1ce5ad197d
+plain-b 4 seeded-think: 1387 chars 027b69d3fcc04357
+plain-b 5 greedy: 49 chars 726f4e52fb8140bd
+plain-b 5 seeded: 51 chars 98a105367c2aee61
+plain-b 5 greedy-think: 1836 chars ea676131e117f386
+plain-b 5 seeded-think: 1752 chars 7582217ddb2b7966
+01:23:09 == staged-a
+staged-a 0 greedy: 461 chars c3299d90df06fb1c
+staged-a 0 seeded: 475 chars d629cf93af4defc6
+staged-a 0 greedy-think: 2319 chars aec5a1ac88ccc02a
+staged-a 0 seeded-think: 2309 chars b94123f6226a27e3
+staged-a 1 greedy: 647 chars d0466fc65d6dc93c
+staged-a 1 seeded: 681 chars 4c6a7eec71b2e351
+staged-a 1 greedy-think: 1627 chars 3e3fe15a33e66be9
+staged-a 1 seeded-think: 1556 chars c2a59471655351de
+staged-a 2 greedy: 360 chars d0ee99dbc284a0b1
+staged-a 2 seeded: 372 chars 55e3af502b168b34
+staged-a 2 greedy-think: 1293 chars 8758b5c9b52b7a86
+staged-a 2 seeded-think: 1163 chars 9a1046b088da6d07
+staged-a 3 greedy: 261 chars 6720c4ef5f640877
+staged-a 3 seeded: 256 chars 8aed156821d3ee48
+staged-a 3 greedy-think: 2082 chars 38c4a6ce0ba13b6d
+staged-a 3 seeded-think: 2087 chars 27cdd0aa6c96925a
+staged-a 4 greedy: 564 chars db07641c74f9f25f
+staged-a 4 seeded: 554 chars 77d6ba71f98b77cc
+staged-a 4 greedy-think: 1594 chars 3c51aa1ce5ad197d
+staged-a 4 seeded-think: 1426 chars 82d3cd3a58309749
+staged-a 5 greedy: 49 chars 726f4e52fb8140bd
+staged-a 5 seeded: 51 chars 98a105367c2aee61
+staged-a 5 greedy-think: 1836 chars ea676131e117f386
+staged-a 5 seeded-think: 1752 chars 7582217ddb2b7966
+01:30:07 == PR 465 fit check: stock, 465
+01:30:07 == stock
+{"layout": "default", "after_load": {"footprint": "5850 MB", "peak": "5850 MB", "regions": {"IOAccelerator": "4224K virtual 4224K resident 0K dirty", "Malloc Large": "0K virtual 14 resident see dirty", "mapped file": "302.6M virtual 0K resident 0K dirty", "shared memory": "5.4G virtual 5.4G resident 0K dirty", "TOTAL": "364.2M virtual 0K resident 1339621 dirty"}}}
+{"layout": "default", "state_lines": 1, "q": "Q1", "http": 200, "s": 1.75, "input_tokens": 184, "cached_tokens": 0, "cache_write_tokens": 184, "answers": [["ok", 0.72444]], "digest": "6089767e24"}
+{"layout": "default", "state_lines": 1, "q": "Q1_again", "http": 200, "s": 1.74, "input_tokens": 184, "cached_tokens": 0, "cache_write_tokens": 184, "answers": [["ok", 0.72444]], "digest": "6089767e24"}
+{"layout": "default", "state_lines": 1, "q": "Q2", "http": 200, "s": 3.64, "input_tokens": 351, "cached_tokens": 0, "cache_write_tokens": 351, "answers": [["ok", 0.002693], ["who", 0.915396]], "digest": "75dbd4dc0d"}
+{"layout": "default", "state_lines": 1, "q": "Q8", "http": 200, "s": 16.05, "input_tokens": 1448, "cached_tokens": 0, "cache_write_tokens": 1448, "answers": [["p0", 0.676235], ["p1", 0.666598], ["p2", 0.614914], ["p3", 0.570678], ["c0", 0.809405], ["c1", 0.890618], ["c2", 0.814378], ["c3", 0.807768]], "digest": "091f38abb6"}
+{"layout": "default", "state_lines": 1, "after": {"footprint": "6300 MB", "peak": "6322 MB", "regions": {"IOAccelerator": "452.8M virtual 452.8M resident 0K dirty", "Malloc Large": "0K virtual 14 resident see dirty", "mapped file": "302.6M virtual 0K resident 0K dirty", "shared memory": "5.4G virtual 5.4G resident 0K dirty", "TOTAL": "364.9M virtual 0K resident 1340031 dirty"}}}
+{"layout": "default", "state_lines": 6, "q": "Q1", "http": 200, "s": 3.19, "input_tokens": 304, "cached_tokens": 0, "cache_write_tokens": 304, "answers": [["ok", 0.003849]], "digest": "fb8cf8600a"}
+{"layout": "default", "state_lines": 6, "q": "Q1_again", "http": 200, "s": 3.59, "input_tokens": 304, "cached_tokens": 0, "cache_write_tokens": 304, "answers": [["ok", 0.003849]], "digest": "fb8cf8600a"}
+{"layout": "default", "state_lines": 6, "q": "Q2", "http": 200, "s": 7.07, "input_tokens": 591, "cached_tokens": 0, "cache_write_tokens": 591, "answers": [["ok", 0.954413], ["who", 0.857127]], "digest": "7280b16003"}
+{"layout": "default", "state_lines": 6, "q": "Q8", "http": 200, "s": 28.77, "input_tokens": 2408, "cached_tokens": 0, "cache_write_tokens": 2408, "answers": [["p0", 0.004484], ["p1", 0.004456], ["p2", 0.00385], ["p3", 0.003645], ["c0", 0.74155], ["c1", 0.852786], ["c2", 0.7959], ["c3", 0.81007]], "digest": "d3fe4b1e15"}
+{"layout": "default", "state_lines": 6, "after": {"footprint": "6748 MB", "peak": "7234 MB", "regions": {"IOAccelerator": "900.9M virtual 900.9M resident 0K dirty", "Malloc Large": "0K virtual 14 resident see dirty", "mapped file": "302.6M virtual 0K resident 0K dirty", "shared memory": "5.4G virtual 5.4G resident 0K dirty", "TOTAL": "365.0M virtual 0K resident 1340031 dirty"}}}
+{"layout": "default", "state_lines": 15, "q": "Q1", "http": 200, "s": 6.02, "input_tokens": 520, "cached_tokens": 0, "cache_write_tokens": 520, "answers": [["ok", 0.003333]], "digest": "833b0140b9"}
+{"layout": "default", "state_lines": 15, "q": "Q1_again", "http": 200, "s": 6.72, "input_tokens": 520, "cached_tokens": 0, "cache_write_tokens": 520, "answers": [["ok", 0.003333]], "digest": "833b0140b9"}
+{"layout": "default", "state_lines": 15, "q": "Q2", "http": 200, "s": 12.56, "input_tokens": 1023, "cached_tokens": 0, "cache_write_tokens": 1023, "answers": [["ok", 0.965714], ["who", 0.850066]], "digest": "975c27aef5"}
+{"layout": "default", "state_lines": 15, "q": "Q8", "http": 200, "s": 50.44, "input_tokens": 4136, "cached_tokens": 0, "cache_write_tokens": 4136, "answers": [["p0", 0.003827], ["p1", 0.003932], ["p2", 0.003318], ["p3", 0.00341], ["c0", 0.763116], ["c1", 0.847511], ["c2", 0.772078], ["c3", 0.745598]], "digest": "995bd5189b"}
+{"layout": "default", "state_lines": 15, "after": {"footprint": "7644 MB", "peak": "8605 MB", "regions": {"IOAccelerator": "1.8G virtual 1.8G resident 0K dirty", "Malloc Large": "0K virtual 14 resident see dirty", "mapped file": "302.6M virtual 0K resident 0K dirty", "shared memory": "5.4G virtual 5.4G resident 0K dirty", "TOTAL": "365.0M virtual 0K resident 1340041 dirty"}}}
+{"layout": "default", "state_lines": 30, "q": "Q1", "http": 200, "s": 10.33, "input_tokens": 880, "cached_tokens": 0, "cache_write_tokens": 880, "answers": [["ok", 0.003847]], "digest": "a867b18304"}
+{"layout": "default", "state_lines": 30, "q": "Q1_again", "http": 200, "s": 10.9, "input_tokens": 880, "cached_tokens": 0, "cache_write_tokens": 880, "answers": [["ok", 0.003847]], "digest": "a867b18304"}
+{"layout": "default", "state_lines": 30, "q": "Q2", "http": 200, "s": 21.47, "input_tokens": 1743, "cached_tokens": 0, "cache_write_tokens": 1743, "answers": [["ok", 0.973776], ["who", 0.86709]], "digest": "3efacc8578"}
+{"layout": "default", "state_lines": 30, "q": "Q8", "http": 200, "s": 85.28, "input_tokens": 7016, "cached_tokens": 0, "cache_write_tokens": 7016, "answers": [["p0", 0.004342], ["p1", 0.004458], ["p2", 0.003929], ["p3", 0.003937], ["c0", 0.807961], ["c1", 0.879164], ["c2", 0.800944], ["c3", 0.790066]], "digest": "de94099701"}
+{"layout": "default", "state_lines": 30, "after": {"footprint": "7644 MB", "peak": "8605 MB", "regions": {"IOAccelerator": "1.8G virtual 1.8G resident 0K dirty", "Malloc Large": "0K virtual 14 resident see dirty", "mapped file": "302.6M virtual 0K resident 0K dirty", "shared memory": "5.4G virtual 5.4G resident 0K dirty", "TOTAL": "365.0M virtual 0K resident 1340050 dirty"}}}
+01:34:56 == pr465
+{"layout": "default", "after_load": {"footprint": "5565 MB", "peak": "5565 MB", "regions": {"IOAccelerator": "7296K virtual 7296K resident 0K dirty", "Malloc Large": "0K virtual 11 resident see dirty", "mapped file": "302.6M virtual 0K resident 0K dirty", "shared memory": "4.6G virtual 4.6G resident 0K dirty", "TOTAL": "76.1M virtual 0K resident 1339640 dirty"}}}
+{"layout": "default", "state_lines": 1, "q": "Q1", "http": 200, "s": 1.69, "input_tokens": 184, "cached_tokens": 0, "cache_write_tokens": 184, "answers": [["ok", 0.72444]], "digest": "6089767e24"}
+{"layout": "default", "state_lines": 1, "q": "Q1_again", "http": 200, "s": 1.61, "input_tokens": 184, "cached_tokens": 0, "cache_write_tokens": 184, "answers": [["ok", 0.72444]], "digest": "6089767e24"}
+{"layout": "default", "state_lines": 1, "q": "Q2", "http": 200, "s": 3.0, "input_tokens": 351, "cached_tokens": 0, "cache_write_tokens": 351, "answers": [["ok", 0.002693], ["who", 0.915396]], "digest": "75dbd4dc0d"}
+{"layout": "default", "state_lines": 1, "q": "Q8", "http": 200, "s": 13.85, "input_tokens": 1448, "cached_tokens": 0, "cache_write_tokens": 1448, "answers": [["p0", 0.676235], ["p1", 0.666598], ["p2", 0.614914], ["p3", 0.570678], ["c0", 0.809405], ["c1", 0.890618], ["c2", 0.814378], ["c3", 0.807768]], "digest": "091f38abb6"}
+{"layout": "default", "state_lines": 1, "after": {"footprint": "5899 MB", "peak": "6016 MB", "regions": {"IOAccelerator": "341.0M virtual 341.0M resident 0K dirty", "Malloc Large": "0K virtual 11 resident see dirty", "mapped file": "304.6M virtual 0K resident 0K dirty", "shared memory": "4.6G virtual 4.6G resident 0K dirty", "TOTAL": "76.8M virtual 0K resident 1340056 dirty"}}}
+{"layout": "default", "state_lines": 6, "q": "Q1", "http": 200, "s": 3.22, "input_tokens": 304, "cached_tokens": 0, "cache_write_tokens": 304, "answers": [["ok", 0.003849]], "digest": "fb8cf8600a"}
+{"layout": "default", "state_lines": 6, "q": "Q1_again", "http": 200, "s": 3.63, "input_tokens": 304, "cached_tokens": 0, "cache_write_tokens": 304, "answers": [["ok", 0.003849]], "digest": "fb8cf8600a"}
+{"layout": "default", "state_lines": 6, "q": "Q2", "http": 200, "s": 7.53, "input_tokens": 591, "cached_tokens": 0, "cache_write_tokens": 591, "answers": [["ok", 0.954413], ["who", 0.857127]], "digest": "7280b16003"}
+{"layout": "default", "state_lines": 6, "q": "Q8", "http": 200, "s": 29.58, "input_tokens": 2408, "cached_tokens": 0, "cache_write_tokens": 2408, "answers": [["p0", 0.004484], ["p1", 0.004456], ["p2", 0.00385], ["p3", 0.003645], ["c0", 0.74155], ["c1", 0.852786], ["c2", 0.7959], ["c3", 0.81007]], "digest": "d3fe4b1e15"}
+{"layout": "default", "state_lines": 6, "after": {"footprint": "6124 MB", "peak": "6464 MB", "regions": {"IOAccelerator": "565.0M virtual 565.0M resident 0K dirty", "Malloc Large": "0K virtual 11 resident see dirty", "mapped file": "304.6M virtual 0K resident 0K dirty", "shared memory": "4.6G virtual 4.6G resident 0K dirty", "TOTAL": "76.8M virtual 0K resident 1340061 dirty"}}}
+{"layout": "default", "state_lines": 15, "q": "Q1", "http": 200, "s": 6.14, "input_tokens": 520, "cached_tokens": 0, "cache_write_tokens": 520, "answers": [["ok", 0.003333]], "digest": "833b0140b9"}
+{"layout": "default", "state_lines": 15, "q": "Q1_again", "http": 200, "s": 6.76, "input_tokens": 520, "cached_tokens": 0, "cache_write_tokens": 520, "answers": [["ok", 0.003333]], "digest": "833b0140b9"}
+{"layout": "default", "state_lines": 15, "q": "Q2", "http": 200, "s": 12.69, "input_tokens": 1023, "cached_tokens": 0, "cache_write_tokens": 1023, "answers": [["ok", 0.965714], ["who", 0.850066]], "digest": "975c27aef5"}
+{"layout": "default", "state_lines": 15, "q": "Q8", "http": 200, "s": 51.09, "input_tokens": 4136, "cached_tokens": 0, "cache_write_tokens": 4136, "answers": [["p0", 0.003827], ["p1", 0.003932], ["p2", 0.003318], ["p3", 0.00341], ["c0", 0.763116], ["c1", 0.847511], ["c2", 0.772078], ["c3", 0.745598]], "digest": "995bd5189b"}
+{"layout": "default", "state_lines": 15, "after": {"footprint": "6459 MB", "peak": "7024 MB", "regions": {"IOAccelerator": "900.9M virtual 900.9M resident 0K dirty", "Malloc Large": "0K virtual 11 resident see dirty", "mapped file": "304.6M virtual 0K resident 0K dirty", "shared memory": "4.6G virtual 4.6G resident 0K dirty", "TOTAL": "76.8M virtual 0K resident 1340068 dirty"}}}
+{"layout": "default", "state_lines": 30, "q": "Q1", "http": 200, "s": 10.73, "input_tokens": 880, "cached_tokens": 0, "cache_write_tokens": 880, "answers": [["ok", 0.003847]], "digest": "a867b18304"}
+{"layout": "default", "state_lines": 30, "q": "Q1_again", "http": 200, "s": 11.19, "input_tokens": 880, "cached_tokens": 0, "cache_write_tokens": 880, "answers": [["ok", 0.003847]], "digest": "a867b18304"}
+{"layout": "default", "state_lines": 30, "q": "Q2", "http": 200, "s": 21.75, "input_tokens": 1743, "cached_tokens": 0, "cache_write_tokens": 1743, "answers": [["ok", 0.973776], ["who", 0.86709]], "digest": "3efacc8578"}
+{"layout": "default", "state_lines": 30, "q": "Q8", "http": 200, "s": 85.58, "input_tokens": 7016, "cached_tokens": 0, "cache_write_tokens": 7016, "answers": [["p0", 0.004342], ["p1", 0.004458], ["p2", 0.003929], ["p3", 0.003937], ["c0", 0.807961], ["c1", 0.879164], ["c2", 0.800944], ["c3", 0.790066]], "digest": "de94099701"}
+{"layout": "default", "state_lines": 30, "after": {"footprint": "6459 MB", "peak": "7024 MB", "regions": {"IOAccelerator": "900.9M virtual 900.9M resident 0K dirty", "Malloc Large": "0K virtual 11 resident see dirty", "mapped file": "304.6M virtual 0K resident 0K dirty", "shared memory": "4.6G virtual 4.6G resident 0K dirty", "TOTAL": "76.8M virtual 0K resident 1340074 dirty"}}}
+01:39:46 == PR 464 in-engine pair: stock, 464, stock, 464 (cold 37K first token)
+01:39:46 == stock
+cold prompt: 385.2 s to first token, ? prompt tokens
+01:46:25 == pr464
+cold prompt: 400.9 s to first token, ? prompt tokens
+01:53:18 == stock
+cold prompt: 416.4 s to first token, ? prompt tokens
+02:00:27 == pr464
+cold prompt: 371.2 s to first token, ? prompt tokens
+SEQ17_DONE

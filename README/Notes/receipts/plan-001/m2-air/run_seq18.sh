@@ -16,4 +16,14 @@ lockf -t 7200 /tmp/qween-gpu.lock bash -c '
       done
     done
   done
+  echo "$(date +%T) == prompt 2 seeded-thinking with BurstEdit off (LUNATIC_NO_BURST=1), plain and staged, two runs each"
+  for run in 1 2; do
+    for stage in 0 4; do
+      env -u LUNATIC_SIDECAR LUNATIC_NO_BURST=1 LUNATIC_ATTN_STAGE=$stage $B serve $Q4 --ctx 8192 --host 127.0.0.1 --port $PORT --no-draft > /dev/null 2>&1 &
+      PID=$!
+      for i in $(seq 1 900); do curl -fsS http://127.0.0.1:$PORT/v1/models >/dev/null 2>&1 && break; kill -0 $PID 2>/dev/null || break; sleep 0.2; done
+      python3 tmp/attn_single.py --port $PORT --tag "noburst-run$run-stage$stage" --index 2 --mode seeded-think
+      kill -TERM $PID; wait $PID 2>/dev/null
+    done
+  done
   echo SEQ18_DONE'

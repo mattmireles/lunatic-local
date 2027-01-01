@@ -1,0 +1,15 @@
+run1-stage0 2 seeded-think: cfd5abb6d9a38e4d
+run1-stage4 2 seeded-think: 6a68ce769979e632
+run1-stage0 3 seeded-think: 963a8a79bee08b43
+run1-stage4 3 seeded-think: 963a8a79bee08b43
+run1-stage0 4 seeded-think: 38dbe7bfb3b438eb
+run1-stage4 4 seeded-think: cb7d3a6d51b2e839
+run2-stage0 2 seeded-think: cfd5abb6d9a38e4d
+run2-stage4 2 seeded-think: 6a68ce769979e632
+run2-stage0 3 seeded-think: 963a8a79bee08b43
+run2-stage4 3 seeded-think: 963a8a79bee08b43
+run2-stage0 4 seeded-think: b8e9af38fb6cc9ca
+run2-stage4 4 seeded-think: cb7d3a6d51b2e839
+SEQ18_DONE
+/Users/mattmireles/GitHub/lunatic-local/tmp/run_seq18.sh: line 20: syntax error near unexpected token `('
+/Users/mattmireles/GitHub/lunatic-local/tmp/run_seq18.sh: line 20: ` == prompt 2 seeded-thinking with BurstEdit off (LUNATIC_NO_BURST=1), plain and staged, two runs each"'

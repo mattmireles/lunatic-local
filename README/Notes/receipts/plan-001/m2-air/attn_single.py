@@ -48,20 +48,21 @@ def main():
     ap.add_argument("--tag", default="x")
     ap.add_argument("--index", type=int, default=-1)
     ap.add_argument("--mode", default="")
+    ap.add_argument("--max-tokens", type=int, default=0)
     a = ap.parse_args()
     if a.index >= 0:
         p = PROMPTS[a.index]
         temp, seed, effort = {"greedy": (0.0, None, "none"), "seeded": (0.6, 1234 + a.index, "none"),
                               "greedy-think": (0.0, None, "low"), "seeded-think": (0.6, 777 + a.index, "low")}[a.mode]
         text, err = chat(a.port, [{"role": "system", "content": "You are a precise coding assistant."},
-                                  {"role": "user", "content": p}], 512 if effort != "none" else 192, temp, seed, effort)
+                                  {"role": "user", "content": p}], a.max_tokens or (512 if effort != "none" else 192), temp, seed, effort)
         print(f"{a.tag} {a.index} {a.mode}: {err if err else hashlib.sha256(text.encode()).hexdigest()[:16]}", flush=True)
         return
     for i, p in enumerate(PROMPTS):
         for name, temp, seed, effort in [("greedy", 0.0, None, "none"), ("seeded", 0.6, 1234 + i, "none"),
                                          ("greedy-think", 0.0, None, "low"), ("seeded-think", 0.6, 777 + i, "low")]:
             text, err = chat(a.port, [{"role": "system", "content": "You are a precise coding assistant."},
-                                      {"role": "user", "content": p}], 512 if effort != "none" else 192, temp, seed, effort)
+                                      {"role": "user", "content": p}], a.max_tokens or (512 if effort != "none" else 192), temp, seed, effort)
             if err:
                 print(f"{a.tag} {i} {name}: {err}")
                 continue

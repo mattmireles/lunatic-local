@@ -326,6 +326,46 @@ Batch 8 against 4 in the same test: 65.5 ms at 16K against 60.6 ms for 4, so 4 s
 
 ---
 
+## Issue: Seeded replies are not reproducible from run to run — Active
+
+**First spotted:** 2027-01-01
+**Status:** Active. Found while gating [PR 462](https://github.com/lunaroute/lunatic-local/pull/462); present with that change off. No fix; the first differing token is not located.
+
+### Summary
+
+A seeded reply (`temperature 0.6`, fixed `seed`) to the same prompt differs between runs of the same binary, with the same prompt, when the reply is long and the model is allowed to think. Greedy replies and short seeded replies without thinking were identical in every run. The variation does not come from the saved-conversation cache: each differing reply below was the only request of a fresh server. So the seeded sampling does not give the same reply twice, which is what a caller with a seed expects.
+
+### Method
+
+`attn_single.py` sends one request to a fresh server and prints the SHA-256 of `reasoning_content` and `content` with the token counts and the finish reason. Qwen3.5-4B Q4_K_M, `serve --ctx 8192 --no-draft`, the build of `d2547429` with `LUNATIC_ATTN_STAGE=0` (the plain attention). Prompts 2 and 4 of `attn_parity.py`, `reasoning_effort: "low"`, 512 tokens.
+
+| Prompt | Replies seen over fresh servers | Times |
+| --- | --- | ---: |
+| 2 | `cfd5abb6` | 7 |
+| 2 | `6a68ce76` | 5 |
+| 3 | `963a8a79` | 8 |
+| 3 | `3b53ec32` | 1 |
+| 3 | `493ed3b9` | 1 |
+| 4 | `b8e9af38` | 3 |
+| 4 | `38dbe7bf` | 2 |
+| 4 | `be5584ce` | 2 |
+| 4 | `cb7d3a6d` | 2 |
+| 4 | `25513ad5` | 1 |
+
+Twelve servers per build, six with the plain attention and six with the staged attention of PR 462; both builds produce several of the same replies for prompts 2, 3 and 4 ([seq18.txt](receipts/plan-001/m2-air/seq18.txt), [seq19.txt](receipts/plan-001/m2-air/seq19.txt)). The replies vary from run to run within one build, so the reply hashes cannot tell the staged attention from the plain one. The gated change's own exactness evidence is the two-graph test, which compares full logits bit for bit; that test does not pass through the drafter or the sampler.
+
+### What it is not
+
+| Change | Rows | Result |
+| --- | --- | --- |
+| Prompt-lookup drafter off (`LUNATIC_NO_BURST=1`), prompt 4 seeded with thinking, six fresh servers ([seq20.txt](receipts/plan-001/m2-air/seq20.txt)) | 6 | three different replies (`59ddfb4b` once, `38dbe7bf` once, `b8e9af38` four times); with the drafter on, `59ddfb4b` three and `b8e9af38` three |
+| Prompt 2 seeded with thinking, drafter on and off | 12 | one reply (`cfd5abb6`) every time |
+| Seeded without thinking, 512 tokens, prompts 4 and 5, drafter on and off ([seq21.txt](receipts/plan-001/m2-air/seq21.txt)) | 16 | one reply per prompt every time (`3d5818bf`, `204574be`) |
+
+So the variation does not need the drafter, does not appear in a 512-token seeded reply without thinking, and is not tied to the plain or the staged attention. It appears in replies that think: seeded, and (in the first set, `seq13.txt`) one greedy thinking reply. Where the replies differ is not known yet: the first differing token, and whether the logits or the stop decision differ there, have not been located.
+
+---
+
 ## Pausing between requests does not help the sustained rate — Resolved (negative)
 
 **First spotted:** 2026-12-31
