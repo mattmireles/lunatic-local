@@ -1,0 +1,1363 @@
+{
+ "rows": [
+  {
+   "idle": 3,
+   "pair": 0,
+   "arm": "none",
+   "first_ms": 252.21,
+   "end_ms": 252.45,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 0,
+   "arm": "gpu_mem",
+   "first_ms": 308.64,
+   "end_ms": 308.88,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 0,
+   "arm": "cpu",
+   "first_ms": 223.27,
+   "end_ms": 223.31,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 0,
+   "arm": "gpu_stop_500",
+   "first_ms": 241.3,
+   "end_ms": 241.4,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 0,
+   "arm": "gpu_stop_100",
+   "first_ms": 255.53,
+   "end_ms": 255.76,
+   "cached": 0,
+   "prompt": 170
+  },
+  {
+   "idle": 3,
+   "pair": 0,
+   "arm": "gpu_stop_20",
+   "first_ms": 273.42,
+   "end_ms": 273.66,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 0,
+   "arm": "gpu",
+   "first_ms": 248.11,
+   "end_ms": 248.16,
+   "cached": 0,
+   "prompt": 170
+  },
+  {
+   "idle": 3,
+   "pair": 1,
+   "arm": "gpu",
+   "first_ms": 251.12,
+   "end_ms": 251.37,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 1,
+   "arm": "gpu_stop_100",
+   "first_ms": 238.45,
+   "end_ms": 238.5,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 1,
+   "arm": "gpu_mem",
+   "first_ms": 292.08,
+   "end_ms": 292.13,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 1,
+   "arm": "gpu_stop_500",
+   "first_ms": 247.93,
+   "end_ms": 248.16,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 1,
+   "arm": "cpu",
+   "first_ms": 225.93,
+   "end_ms": 225.97,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 1,
+   "arm": "none",
+   "first_ms": 260.77,
+   "end_ms": 261.02,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 1,
+   "arm": "gpu_stop_20",
+   "first_ms": 260.61,
+   "end_ms": 260.65,
+   "cached": 0,
+   "prompt": 170
+  },
+  {
+   "idle": 3,
+   "pair": 2,
+   "arm": "gpu_stop_100",
+   "first_ms": 251.52,
+   "end_ms": 251.56,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 2,
+   "arm": "none",
+   "first_ms": 247.28,
+   "end_ms": 247.37,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 2,
+   "arm": "gpu",
+   "first_ms": 248.88,
+   "end_ms": 249.14,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 2,
+   "arm": "gpu_stop_500",
+   "first_ms": 258.27,
+   "end_ms": 258.51,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 2,
+   "arm": "gpu_mem",
+   "first_ms": 319.64,
+   "end_ms": 319.68,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 2,
+   "arm": "cpu",
+   "first_ms": 219.14,
+   "end_ms": 219.18,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 2,
+   "arm": "gpu_stop_20",
+   "first_ms": 263.82,
+   "end_ms": 263.86,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 3,
+   "arm": "gpu_stop_500",
+   "first_ms": 272.13,
+   "end_ms": 272.36,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 3,
+   "arm": "gpu_mem",
+   "first_ms": 307.26,
+   "end_ms": 307.55,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 3,
+   "arm": "none",
+   "first_ms": 270.23,
+   "end_ms": 270.48,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 3,
+   "arm": "gpu",
+   "first_ms": 238.73,
+   "end_ms": 238.97,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 3,
+   "arm": "gpu_stop_20",
+   "first_ms": 250.14,
+   "end_ms": 250.26,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 3,
+   "arm": "cpu",
+   "first_ms": 228.46,
+   "end_ms": 228.5,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 3,
+   "arm": "gpu_stop_100",
+   "first_ms": 255.06,
+   "end_ms": 255.29,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 4,
+   "arm": "gpu",
+   "first_ms": 262.21,
+   "end_ms": 262.25,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 4,
+   "arm": "gpu_mem",
+   "first_ms": 311.71,
+   "end_ms": 311.78,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 4,
+   "arm": "gpu_stop_20",
+   "first_ms": 244.94,
+   "end_ms": 245.72,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 4,
+   "arm": "gpu_stop_100",
+   "first_ms": 242.67,
+   "end_ms": 242.91,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 4,
+   "arm": "gpu_stop_500",
+   "first_ms": 261.82,
+   "end_ms": 262.05,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 4,
+   "arm": "cpu",
+   "first_ms": 227.43,
+   "end_ms": 227.47,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 4,
+   "arm": "none",
+   "first_ms": 248.64,
+   "end_ms": 248.88,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 5,
+   "arm": "gpu_mem",
+   "first_ms": 298.46,
+   "end_ms": 298.5,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 5,
+   "arm": "gpu",
+   "first_ms": 251.99,
+   "end_ms": 252.23,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 5,
+   "arm": "gpu_stop_20",
+   "first_ms": 256.98,
+   "end_ms": 257.02,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 5,
+   "arm": "none",
+   "first_ms": 250.32,
+   "end_ms": 250.47,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 5,
+   "arm": "gpu_stop_500",
+   "first_ms": 268.19,
+   "end_ms": 268.43,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 5,
+   "arm": "cpu",
+   "first_ms": 219.85,
+   "end_ms": 219.89,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 5,
+   "arm": "gpu_stop_100",
+   "first_ms": 241.71,
+   "end_ms": 241.95,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 6,
+   "arm": "gpu_stop_20",
+   "first_ms": 246.26,
+   "end_ms": 246.49,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 6,
+   "arm": "gpu",
+   "first_ms": 253.19,
+   "end_ms": 253.28,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 6,
+   "arm": "none",
+   "first_ms": 267.64,
+   "end_ms": 267.88,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 6,
+   "arm": "gpu_stop_500",
+   "first_ms": 267.94,
+   "end_ms": 268.19,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 6,
+   "arm": "gpu_stop_100",
+   "first_ms": 263.74,
+   "end_ms": 263.97,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 6,
+   "arm": "cpu",
+   "first_ms": 225.16,
+   "end_ms": 225.21,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 6,
+   "arm": "gpu_mem",
+   "first_ms": 316.79,
+   "end_ms": 316.83,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 7,
+   "arm": "gpu_stop_100",
+   "first_ms": 246.06,
+   "end_ms": 246.16,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 7,
+   "arm": "gpu_stop_500",
+   "first_ms": 244.65,
+   "end_ms": 244.69,
+   "cached": 0,
+   "prompt": 171
+  },
+  {
+   "idle": 3,
+   "pair": 7,
+   "arm": "gpu",
+   "first_ms": 246.86,
+   "end_ms": 247.09,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 7,
+   "arm": "cpu",
+   "first_ms": 219.18,
+   "end_ms": 219.22,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 7,
+   "arm": "gpu_stop_20",
+   "first_ms": 250.19,
+   "end_ms": 250.23,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 7,
+   "arm": "none",
+   "first_ms": 258.16,
+   "end_ms": 258.39,
+   "cached": 0,
+   "prompt": 170
+  },
+  {
+   "idle": 3,
+   "pair": 7,
+   "arm": "gpu_mem",
+   "first_ms": 300.26,
+   "end_ms": 300.3,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 8,
+   "arm": "gpu_mem",
+   "first_ms": 292.63,
+   "end_ms": 292.91,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 8,
+   "arm": "gpu_stop_500",
+   "first_ms": 274.65,
+   "end_ms": 274.89,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 8,
+   "arm": "gpu_stop_20",
+   "first_ms": 247.02,
+   "end_ms": 247.26,
+   "cached": 0,
+   "prompt": 171
+  },
+  {
+   "idle": 3,
+   "pair": 8,
+   "arm": "gpu_stop_100",
+   "first_ms": 236.48,
+   "end_ms": 236.71,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 8,
+   "arm": "cpu",
+   "first_ms": 222.58,
+   "end_ms": 222.62,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 8,
+   "arm": "none",
+   "first_ms": 253.27,
+   "end_ms": 253.44,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 8,
+   "arm": "gpu",
+   "first_ms": 276.83,
+   "end_ms": 276.86,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 9,
+   "arm": "gpu_stop_500",
+   "first_ms": 254.5,
+   "end_ms": 254.64,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 9,
+   "arm": "gpu_stop_100",
+   "first_ms": 259.37,
+   "end_ms": 259.6,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 9,
+   "arm": "gpu_stop_20",
+   "first_ms": 250.96,
+   "end_ms": 251.0,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 9,
+   "arm": "gpu",
+   "first_ms": 256.42,
+   "end_ms": 256.54,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 3,
+   "pair": 9,
+   "arm": "cpu",
+   "first_ms": 228.03,
+   "end_ms": 228.09,
+   "cached": 0,
+   "prompt": 171
+  },
+  {
+   "idle": 3,
+   "pair": 9,
+   "arm": "gpu_mem",
+   "first_ms": 294.55,
+   "end_ms": 294.66,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 3,
+   "pair": 9,
+   "arm": "none",
+   "first_ms": 240.03,
+   "end_ms": 240.13,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 0,
+   "arm": "gpu",
+   "first_ms": 255.6,
+   "end_ms": 255.71,
+   "cached": 0,
+   "prompt": 170
+  },
+  {
+   "idle": 30,
+   "pair": 0,
+   "arm": "cpu",
+   "first_ms": 230.3,
+   "end_ms": 230.34,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 0,
+   "arm": "gpu_stop_100",
+   "first_ms": 249.0,
+   "end_ms": 249.23,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 0,
+   "arm": "none",
+   "first_ms": 276.58,
+   "end_ms": 276.82,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 0,
+   "arm": "gpu_stop_500",
+   "first_ms": 251.2,
+   "end_ms": 251.42,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 0,
+   "arm": "gpu_mem",
+   "first_ms": 308.21,
+   "end_ms": 308.45,
+   "cached": 0,
+   "prompt": 170
+  },
+  {
+   "idle": 30,
+   "pair": 0,
+   "arm": "gpu_stop_20",
+   "first_ms": 259.99,
+   "end_ms": 260.23,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 1,
+   "arm": "cpu",
+   "first_ms": 219.96,
+   "end_ms": 219.99,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 1,
+   "arm": "gpu",
+   "first_ms": 264.85,
+   "end_ms": 265.1,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 1,
+   "arm": "gpu_mem",
+   "first_ms": 300.02,
+   "end_ms": 300.12,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 1,
+   "arm": "gpu_stop_500",
+   "first_ms": 255.9,
+   "end_ms": 256.13,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 1,
+   "arm": "none",
+   "first_ms": 253.21,
+   "end_ms": 253.45,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 1,
+   "arm": "gpu_stop_20",
+   "first_ms": 262.9,
+   "end_ms": 262.94,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 1,
+   "arm": "gpu_stop_100",
+   "first_ms": 274.38,
+   "end_ms": 274.49,
+   "cached": 0,
+   "prompt": 170
+  },
+  {
+   "idle": 30,
+   "pair": 2,
+   "arm": "gpu_mem",
+   "first_ms": 299.99,
+   "end_ms": 300.31,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 2,
+   "arm": "gpu",
+   "first_ms": 284.66,
+   "end_ms": 284.8,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 2,
+   "arm": "gpu_stop_500",
+   "first_ms": 260.42,
+   "end_ms": 260.66,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 2,
+   "arm": "none",
+   "first_ms": 274.27,
+   "end_ms": 274.37,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 2,
+   "arm": "gpu_stop_100",
+   "first_ms": 262.91,
+   "end_ms": 263.15,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 2,
+   "arm": "gpu_stop_20",
+   "first_ms": 253.07,
+   "end_ms": 253.11,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 2,
+   "arm": "cpu",
+   "first_ms": 227.47,
+   "end_ms": 227.53,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 3,
+   "arm": "cpu",
+   "first_ms": 227.03,
+   "end_ms": 227.07,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 3,
+   "arm": "gpu_mem",
+   "first_ms": 309.39,
+   "end_ms": 309.62,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 3,
+   "arm": "none",
+   "first_ms": 265.17,
+   "end_ms": 265.41,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 3,
+   "arm": "gpu_stop_500",
+   "first_ms": 289.93,
+   "end_ms": 289.99,
+   "cached": 0,
+   "prompt": 172
+  },
+  {
+   "idle": 30,
+   "pair": 3,
+   "arm": "gpu_stop_100",
+   "first_ms": 253.17,
+   "end_ms": 253.29,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 3,
+   "arm": "gpu_stop_20",
+   "first_ms": 267.04,
+   "end_ms": 267.08,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 3,
+   "arm": "gpu",
+   "first_ms": 276.37,
+   "end_ms": 276.6,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 4,
+   "arm": "cpu",
+   "first_ms": 221.54,
+   "end_ms": 221.57,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 4,
+   "arm": "gpu_mem",
+   "first_ms": 300.6,
+   "end_ms": 300.64,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 4,
+   "arm": "none",
+   "first_ms": 262.98,
+   "end_ms": 263.22,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 4,
+   "arm": "gpu_stop_500",
+   "first_ms": 270.33,
+   "end_ms": 270.43,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 4,
+   "arm": "gpu_stop_100",
+   "first_ms": 260.16,
+   "end_ms": 260.4,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 4,
+   "arm": "gpu",
+   "first_ms": 253.15,
+   "end_ms": 253.21,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 4,
+   "arm": "gpu_stop_20",
+   "first_ms": 252.95,
+   "end_ms": 252.98,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 5,
+   "arm": "none",
+   "first_ms": 261.81,
+   "end_ms": 262.04,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 5,
+   "arm": "gpu_stop_20",
+   "first_ms": 254.23,
+   "end_ms": 254.45,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 5,
+   "arm": "gpu_stop_500",
+   "first_ms": 250.33,
+   "end_ms": 250.56,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 5,
+   "arm": "gpu",
+   "first_ms": 263.22,
+   "end_ms": 263.27,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 5,
+   "arm": "gpu_stop_100",
+   "first_ms": 267.21,
+   "end_ms": 267.45,
+   "cached": 0,
+   "prompt": 170
+  },
+  {
+   "idle": 30,
+   "pair": 5,
+   "arm": "gpu_mem",
+   "first_ms": 305.66,
+   "end_ms": 305.9,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 5,
+   "arm": "cpu",
+   "first_ms": 230.27,
+   "end_ms": 230.31,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 6,
+   "arm": "gpu_stop_500",
+   "first_ms": 256.53,
+   "end_ms": 256.77,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 6,
+   "arm": "gpu_stop_100",
+   "first_ms": 258.91,
+   "end_ms": 259.14,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 6,
+   "arm": "cpu",
+   "first_ms": 230.3,
+   "end_ms": 230.34,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 6,
+   "arm": "gpu_mem",
+   "first_ms": 303.97,
+   "end_ms": 304.23,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 6,
+   "arm": "gpu",
+   "first_ms": 272.1,
+   "end_ms": 272.13,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 6,
+   "arm": "gpu_stop_20",
+   "first_ms": 252.54,
+   "end_ms": 252.77,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 6,
+   "arm": "none",
+   "first_ms": 271.14,
+   "end_ms": 271.37,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 7,
+   "arm": "gpu_stop_100",
+   "first_ms": 276.8,
+   "end_ms": 276.92,
+   "cached": 0,
+   "prompt": 170
+  },
+  {
+   "idle": 30,
+   "pair": 7,
+   "arm": "gpu_stop_20",
+   "first_ms": 262.03,
+   "end_ms": 262.13,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 7,
+   "arm": "none",
+   "first_ms": 251.62,
+   "end_ms": 251.85,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 7,
+   "arm": "gpu_stop_500",
+   "first_ms": 257.87,
+   "end_ms": 258.1,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 7,
+   "arm": "gpu_mem",
+   "first_ms": 298.98,
+   "end_ms": 299.02,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 7,
+   "arm": "cpu",
+   "first_ms": 226.31,
+   "end_ms": 226.35,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 7,
+   "arm": "gpu",
+   "first_ms": 247.79,
+   "end_ms": 247.83,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 8,
+   "arm": "gpu",
+   "first_ms": 252.59,
+   "end_ms": 252.71,
+   "cached": 0,
+   "prompt": 170
+  },
+  {
+   "idle": 30,
+   "pair": 8,
+   "arm": "gpu_stop_100",
+   "first_ms": 257.07,
+   "end_ms": 257.17,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 8,
+   "arm": "cpu",
+   "first_ms": 224.31,
+   "end_ms": 224.35,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 8,
+   "arm": "gpu_mem",
+   "first_ms": 287.73,
+   "end_ms": 287.84,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 8,
+   "arm": "gpu_stop_20",
+   "first_ms": 240.12,
+   "end_ms": 240.22,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 8,
+   "arm": "none",
+   "first_ms": 236.71,
+   "end_ms": 236.75,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 8,
+   "arm": "gpu_stop_500",
+   "first_ms": 251.19,
+   "end_ms": 251.29,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 9,
+   "arm": "gpu",
+   "first_ms": 243.43,
+   "end_ms": 243.66,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 9,
+   "arm": "gpu_stop_100",
+   "first_ms": 249.24,
+   "end_ms": 249.48,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 9,
+   "arm": "none",
+   "first_ms": 252.44,
+   "end_ms": 252.64,
+   "cached": 0,
+   "prompt": 170
+  },
+  {
+   "idle": 30,
+   "pair": 9,
+   "arm": "gpu_mem",
+   "first_ms": 300.2,
+   "end_ms": 300.34,
+   "cached": 0,
+   "prompt": 168
+  },
+  {
+   "idle": 30,
+   "pair": 9,
+   "arm": "gpu_stop_20",
+   "first_ms": 236.33,
+   "end_ms": 236.43,
+   "cached": 0,
+   "prompt": 169
+  },
+  {
+   "idle": 30,
+   "pair": 9,
+   "arm": "cpu",
+   "first_ms": 229.71,
+   "end_ms": 229.75,
+   "cached": 0,
+   "prompt": 172
+  },
+  {
+   "idle": 30,
+   "pair": 9,
+   "arm": "gpu_stop_500",
+   "first_ms": 243.46,
+   "end_ms": 243.69,
+   "cached": 0,
+   "prompt": 168
+  }
+ ],
+ "summary": {
+  "3s/none": {
+   "n": 10,
+   "median": 252.74,
+   "min": 240.03,
+   "max": 270.23
+  },
+  "3s/gpu_mem": {
+   "n": 10,
+   "median": 303.76,
+   "min": 292.08,
+   "max": 319.64
+  },
+  "3s/cpu": {
+   "n": 10,
+   "median": 224.22,
+   "min": 219.14,
+   "max": 228.46
+  },
+  "3s/gpu_stop_500": {
+   "n": 10,
+   "median": 260.04,
+   "min": 241.3,
+   "max": 274.65
+  },
+  "3s/gpu_stop_100": {
+   "n": 10,
+   "median": 248.79,
+   "min": 236.48,
+   "max": 263.74
+  },
+  "3s/gpu_stop_20": {
+   "n": 10,
+   "median": 250.57,
+   "min": 244.94,
+   "max": 273.42
+  },
+  "3s/gpu": {
+   "n": 10,
+   "median": 251.56,
+   "min": 238.73,
+   "max": 276.83
+  },
+  "30s/gpu": {
+   "n": 10,
+   "median": 259.41,
+   "min": 243.43,
+   "max": 284.66
+  },
+  "30s/cpu": {
+   "n": 10,
+   "median": 227.25,
+   "min": 219.96,
+   "max": 230.3
+  },
+  "30s/gpu_stop_100": {
+   "n": 10,
+   "median": 259.54,
+   "min": 249.0,
+   "max": 276.8
+  },
+  "30s/none": {
+   "n": 10,
+   "median": 262.39,
+   "min": 236.71,
+   "max": 276.58
+  },
+  "30s/gpu_stop_500": {
+   "n": 10,
+   "median": 256.21,
+   "min": 243.46,
+   "max": 289.93
+  },
+  "30s/gpu_mem": {
+   "n": 10,
+   "median": 300.4,
+   "min": 287.73,
+   "max": 309.39
+  },
+  "30s/gpu_stop_20": {
+   "n": 10,
+   "median": 253.65,
+   "min": 236.33,
+   "max": 267.04
+  }
+ },
+ "energy": [],
+ "args": {
+  "bin": "/Users/mattmireles/.borg/worktrees.noindex/lunatic-local/m2-air-dflash-exact/tmp/bin-stock3/lunatic-local",
+  "model": "/Users/mattmireles/GitHub/lunatic-local/tmp/models/Qwen3.5-0.8B-Q4_K_M.gguf",
+  "out": "/Users/mattmireles/GitHub/lunatic-local/tmp/m2air/idlewake-m2air.json",
+  "pairs": 10,
+  "idles": "3,30",
+  "arms": "none,gpu,gpu_mem,cpu,gpu_stop_20,gpu_stop_100,gpu_stop_500",
+  "keepwarm": "/Users/mattmireles/GitHub/lunatic-local/tmp/idlewake/keepwarm",
+  "interval_ms": 20,
+  "port": 18931,
+  "energy": false
+ }
+}

@@ -444,6 +444,31 @@ A gap lowers the rate of wall time by its share of idle time and also lowers the
 
 ---
 
+## Issue: Does a GPU keep-warm remove the first-request-after-idle penalty — Resolved (negative on this chip)
+
+**First spotted:** 2027-01-01
+**Status:** Resolved. Measured once for the plan lead's causality test; no engine change.
+
+The question from the plan lead: when a server has been idle, is the slower first token a GPU power state that a small keep-warm could prevent? The harness (`scripts/idlewake` on branch `plan/001-agree-01a2`, commit `66e7a660`) starts the stock server on Qwen3.5-0.8B Q4_K_M, waits an idle of 3 s or 30 s, and times the first token of a request of about 170 tokens. Between requests it runs one of seven arms: nothing, a tiny GPU keep-warm, a GPU keep-warm that streams 512 MB per tick, a CPU busy loop in its own process, or the GPU keep-warm stopped 20, 100 or 500 ms before the request. Arms alternate within each of ten pairs. Stock build of upstream `main` `596a56ed` (binary SHA-256 `2034e298a82e098a`), the GPU lock held.
+
+| Arm | Idle 3 s: median (min to max) | Idle 30 s: median (min to max) | Penalty, 30 s minus 3 s |
+| --- | ---: | ---: | ---: |
+| Nothing | 252.7 ms (240.0 to 270.2) | 262.4 ms (236.7 to 276.6) | 9.6 ms |
+| GPU keep-warm | 251.6 ms (238.7 to 276.8) | 259.4 ms (243.4 to 284.7) | 7.9 ms |
+| GPU keep-warm, streaming 512 MB per tick | 303.8 ms (292.1 to 319.6) | 300.4 ms (287.7 to 309.4) | -3.4 ms |
+| CPU busy loop | 224.2 ms (219.1 to 228.5) | 227.3 ms (220.0 to 230.3) | 3.0 ms |
+| GPU keep-warm stopped 20 ms before | 250.6 ms (244.9 to 273.4) | 253.7 ms (236.3 to 267.0) | 3.1 ms |
+| stopped 100 ms before | 248.8 ms (236.5 to 263.7) | 259.5 ms (249.0 to 276.8) | 10.8 ms |
+| stopped 500 ms before | 260.0 ms (241.3 to 274.7) | 256.2 ms (243.5 to 289.9) | -3.8 ms |
+
+On this chip the penalty after idle is small, under 4 percent of the first-token time, and the GPU keep-warm does not remove it: it stays within 1 percent of doing nothing at both idles. The GPU keep-warm that also streams memory makes the request 14 to 20 percent slower. The CPU busy loop is the fastest arm at both idles, 11 to 13 percent quicker than doing nothing, and it is as quick after 3 s as after 30 s, so what it shows is that the first token depends on the state of the CPU when the request arrives, not on how long the GPU was idle. By the rule set for the test (a GPU keep-warm must remove at least half of the penalty) this is not a GPU power state, and a keep-warm is not worth building for this chip.
+
+Two limits of this run. Every one of the 140 requests reported `cached_tokens` 0, so the timed request was a full prefill of about 170 tokens, not the extension of a cached prefix that the harness was written for; the arms are still compared on the same request, but the times are not the cached-extension latency. Energy use was not measured; this Mac has no sudoers line for `powermetrics`.
+
+Rows: [idlewake-m2-air.json](receipts/plan-001/m2-air/idlewake-m2-air.json) and [the log](receipts/plan-001/m2-air/idlewake-m2-air.txt).
+
+---
+
 ## Measurement rules for this machine
 
 1. Before an absolute number, leave the GPU and the CPU idle for at least 8 minutes and check for `ScreensharingAgent`, Botnet jobs (`engine-scratch` under `~/Library/Application Support/Botnet/Supervisor`) and builds. `borg locks` shows Botnet's GPU lock; `heavy.sh --quiet` does not.
