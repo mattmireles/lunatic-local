@@ -43,7 +43,12 @@ fn q35_split_parity() -> Result<()> {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(32);
-    let force = std::env::var("Q35_FORCE_S").unwrap_or_else(|_| "16".into());
+    let auto = std::env::var("Q35_AUTO").is_ok();
+    let force = if auto {
+        String::new()
+    } else {
+        std::env::var("Q35_FORCE_S").unwrap_or_else(|_| "16".into())
+    };
     let gpu = Gpu::new()?;
     let g = Gguf::open(std::path::Path::new(&model))?;
     let cfg = Config::from_gguf(&g)?;
@@ -76,7 +81,14 @@ fn q35_split_parity() -> Result<()> {
         Some(at) => {
             println!("DIVERGED at generated token {at} (stock {stock_tok}, split {split_tok})")
         }
-        None => println!("identical: {new_tokens} greedy tokens at N={n} (forced S={force})"),
+        None => println!(
+            "identical: {new_tokens} greedy tokens at N={n} ({})",
+            if auto {
+                "auto policy".to_string()
+            } else {
+                format!("forced S={force}")
+            }
+        ),
     }
     Ok(())
 }
