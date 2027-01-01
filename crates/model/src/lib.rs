@@ -134,24 +134,31 @@ pub use prefix_cache::{KV_SNAPSHOT_ENV, kv_snapshot_disabled, kv_snapshot_file};
 /// Returns the callback result and the number of bytes in the published file.
 pub fn write_file_atomic_streaming<R, F>(path: &std::path::Path, write_fn: F) -> anyhow::Result<(R, u64)>
 where
-    F: FnOnce(&mut std::io::BufWriter<std::fs::File>) -> anyhow::Result<R>,
+    F: FnOnce(&mut std::io::BufWriter<&mut std::fs::File>) -> anyhow::Result<R>,
 {
+    use anyhow::Context;
     use std::io::Write;
 
     let dir = match path.parent().filter(|d| !d.as_os_str().is_empty()) {
         Some(dir) => {
-            std::fs::create_dir_all(dir)?;
+            std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
             dir
         }
         None => std::path::Path::new("."),
     };
-    let tmp = tempfile::NamedTempFile::new_in(dir)?;
-    let mut out = std::io::BufWriter::new(tmp.as_file().try_clone()?);
-    let result = write_fn(&mut out)?;
-    out.flush()?;
-    drop(out);
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)
+        .with_context(|| format!("create temporary file in {}", dir.display()))?;
+    let result = {
+        let mut out = std::io::BufWriter::new(tmp.as_file_mut());
+        let result = write_fn(&mut out)?;
+        out.flush()?;
+        result
+    };
     let size = tmp.as_file().metadata()?.len();
-    tmp.persist(path).map_err(|e| e.error)?;
+    tmp.persist(path).map_err(|e| {
+        let context = format!("rename {} -> {}", e.file.path().display(), path.display());
+        anyhow::Error::new(e.error).context(context)
+    })?;
     Ok((result, size))
 }
 
