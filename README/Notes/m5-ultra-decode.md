@@ -45,15 +45,18 @@ online-softmax / V load chain per KV position. It reads about 30 GB/s of KV.
   second dispatch reduces the partials in FP32, applies the sigmoid gate and
   writes the same F32 attention row and Q8_0 row/scales as the stock fused
   tail. No approximate attention, no requantization, no KV compression.
-- `S =
-  clamp(ceil((pos+1)/chunk), 1, S_MAX)`. Current candidate defaults on the
-  M5 Ultra: `chunk = 512`, `S_MAX = 64` (under test; 32 is the fallback).
-  `LUNATIC_ATTN_SPLIT_CHUNK`, `LUNATIC_ATTN_SPLIT` (force 1..S_MAX) and
-  `LUNATIC_ATTN_SPLIT=0` (stock fused only) are the A/B controls.
+- `S = clamp(ceil((pos+1)/chunk), 1, S_MAX)` with `chunk = 512` and
+  `S_MAX = 32`. `attn_split_for` then enforces that every split, including the
+  remainder split, has at least eight positions (one per warp): if the
+  candidate cannot satisfy that it is reduced, and counts below eight map to
+  the fused schedule. This avoids empty/idle-warp partials, which were wrong
+  in the recorded-command path. `LUNATIC_ATTN_SPLIT_CHUNK`,
+  `LUNATIC_ATTN_SPLIT` (force 1..S_MAX) and `LUNATIC_ATTN_SPLIT=0` (stock
+  fused only) are the A/B controls.
 - `pos_buf` is `[pos, split_count, 0, 0]`. The split count is dynamic per
   token, so a 32K prompt does not pay the 100K split count.
 - Scratch is `n_heads * S_MAX * 8 * (2 + 2*KV_STRIDE) * 4` bytes, about
-  10 MiB at S_MAX=64 for the 4B (5 MiB at 32). The prefix-bank budget is the
+  4 MiB at S_MAX=32 for the 4B. The prefix-bank budget is the
   separate `history_bank_budget` fix (`min(free/3, 8 GiB)`), cherry-picked
   from `cf50efd7`.
 
@@ -64,16 +67,16 @@ online-softmax / V load chain per KV position. It reads about 30 GB/s of KV.
 
 | position | stock fused | split (S) |
 | ---: | ---: | ---: |
-| 50 | 5.14-5.75 | 5.15-6.08 (auto S=1, stock schedule) |
-| 2,048 | 9.96-9.98 | 7.56 (auto S=3 with chunk 512) |
-| 32,768 | 85.4-85.7 | 9.30 (S=32) |
-| 65,536 | 165.7-165.8 | 12.4 (S=32) |
-| 102,400 | 256.0-256.2 | 15.9-16.0 (S=32) |
+| 2,048 | 9.96-9.98 | 5.8-6.0 (auto S=8) |
+| 8,192 | 11.98-12.44 | 6.8 (auto S=16) |
+| 32,768 | 85.4-85.7 | 9.24 (auto S=32) |
+| 65,536 | 165.7-165.8 | 12.39 (auto S=32) |
+| 102,400 | 256.0-256.2 | 15.89 (auto S=32) |
 
-With S_MAX=32, 32K improves 8.2x, 64K 13.4x and 100K 16.0x. The S=64
-result is pending; `S=32` is the current default until the cap sweep is
-recorded. Forced `S=32` at 2K is 6.31 ms, but auto uses the stock schedule
-below `chunk`.
+32K improves 8.2x, 64K 13.4x and 100K 16.1x. At pos=50 the auto policy is
+S=1 and uses the stock fused command, so there is no short-context split
+overhead; the fast harness's short rows are clock/warm-up sensitive, so they
+are not quoted as a regression number.
 
 ### Correctness boundary
 
@@ -82,10 +85,15 @@ below `chunk`.
   softmax and the reduce combines them. This is exact attention over the
   full KV, but it is not bitwise equal to the stock 8-warp accumulation.
   `LUNATIC_ATTN_SPLIT=0` is the stock escape hatch.
-- The first sweep of forced S values exposed a stale-partial bug when a
-  split began past the KV end. `attn_split.metal` now clamps the reduce to
-  the non-empty splits and zeroes `l` on the early-out. Forced `S=16` at
-  `kv_len=100` is the regression case (chunk 7, split 15 starts at 105).
+- The split policy keeps at least eight positions per split, including the
+  remainder split. Forced-S edge cases that previously read empty/idle
+  partials now match stock. `attn_split.metal` also clamps the reduce to
+  non-empty splits and zeroes `l` on the early-out.
+- Greedy parity (`q35_split_parity`, two engines, real prefill KV): auto
+  policy is identical for 8 generated tokens at N=100, 1000, 2048 and
+  32768. Forced S=4/8/15/16 at N=100, and S=4/8/12/15/16 at N=1000/2048,
+  are also identical. These are short greedy checks, not a proof of bitwise
+  equality at every position.
 
 ### Verification
 
@@ -106,12 +114,11 @@ python3 scripts/m5_longctx_bench.py --families qwen35-4b --targets 32768,65536,1
 
 ### Open
 
-- Record S_MAX=32 vs 64 at 32K/64K/100K and choose the cap.
 - Server rows at 32K/64K/100K with the split default (TTFT, decode tok/s,
   peak RSS), plus 0.8B/9B (same head_dim 256) coverage.
-- Output-parity runs: short prompt should be bit-identical (stock command
-  buffer); long prompts need free-running greedy comparison against
-  `LUNATIC_ATTN_SPLIT=0`, with first divergence and task outcome recorded.
+- Longer free-running greedy comparisons at 32K+ and task-level coding
+  outcomes. S>1 changes FP32 reduction order; the short parity runs are a
+  smoke test, not a bit-exactness proof.
 - Prefill attention is still O(n^2) at 32K/64K; that lane is the M5
   prefill-attention work in `lunatic-local-affidavit-saffron`.
 - Extend the same treatment to MTP/DFlash verify only after measuring its

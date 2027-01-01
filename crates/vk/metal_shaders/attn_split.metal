@@ -84,41 +84,7 @@ kernel void main0(
     }
     float m_w = -3.4e38f;
     float l_w = 0.0f;
-    uint p = p0 + warp;
-    // Two independent KV positions per iteration: both loads issue before the
-    // dependent online-softmax updates, preserving the exact per-warp order.
-    for (; p + KV_WARPS < p1; p += 2u * KV_WARPS) {
-        float2 kb[2][4];
-        float2 vb[2][4];
-        #pragma unroll
-        for (uint b = 0u; b < 2u; ++b) {
-            const uint row_u = (p + b * KV_WARPS) * kvw2 + kvh2;
-            #pragma unroll
-            for (uint c = 0u; c < n_pairs; ++c) {
-                kb[b][c] = float2(as_type<half2>(K[row_u + c * 32u + lane]));
-                vb[b][c] = float2(as_type<half2>(V[row_u + c * 32u + lane]));
-            }
-        }
-        #pragma unroll
-        for (uint b = 0u; b < 2u; ++b) {
-            float dot_p = 0.0f;
-            #pragma unroll
-            for (uint c = 0u; c < n_pairs; ++c) {
-                dot_p = fma(q2[c].x, kb[b][c].x, fma(q2[c].y, kb[b][c].y, dot_p));
-            }
-            const float score = simd_sum(dot_p);
-            const float m_new = max(m_w, score);
-            const float alpha = exp(m_w - m_new);
-            const float w = exp(score - m_new);
-            l_w = l_w * alpha + w;
-            m_w = m_new;
-            #pragma unroll
-            for (uint c = 0u; c < n_pairs; ++c) {
-                acc2[c] = fma(float2(w), vb[b][c], acc2[c] * alpha);
-            }
-        }
-    }
-    for (; p < p1; p += KV_WARPS) {
+    for (uint p = p0 + warp; p < p1; p += KV_WARPS) {
         const uint row_u = p * kvw2 + kvh2;
         float dot_p = 0.0f;
         for (uint c = 0u; c < n_pairs; ++c) {

@@ -2,11 +2,11 @@
 //! Greedy output parity between the stock fused attention schedule and split-KV.
 //!
 //! Prefills the same real token sequence into two copies of the model (one with
-//! `LUNATIC_ATTN_SPLIT=0`, one with `LUNATIC_ATTN_SPLIT=Q35_FORCE_S`), then
-//! free-runs both from the last logits. Repeating with `Q35_N=100` and
-//! `Q35_FORCE_S=16` covers the forced split that starts past the KV end.
+//! `LUNATIC_ATTN_SPLIT=0`, one with the policy under test), then free-runs both
+//! from the last logits. `Q35_AUTO=1` exercises the automatic policy; otherwise
+//! `Q35_FORCE_S` forces a split count (default 16).
 //!
-//! Q35_MODEL=<gguf> Q35_QSC=<qsc> [Q35_N=2048] [Q35_NEW=32] [Q35_FORCE_S=16] \
+//! Q35_MODEL=<gguf> Q35_QSC=<qsc> [Q35_N=2048] [Q35_NEW=32] [Q35_AUTO=1] \
 //!   cargo test --release --locked --features metal -p model --test q35_split_parity -- --ignored --nocapture
 use anyhow::Result;
 use gguf::Gguf;

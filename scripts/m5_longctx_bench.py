@@ -57,8 +57,10 @@ sandstone shadow shore sierra silver slate sparrow spring spruce stone summit th
 tundra valley velvet violet walnut willow winter zephyr""".split()
 
 def random_words(n, seed=1234):
+    # Unique suffix per position: no repeated n-grams, so prompt-lookup
+    # drafting cannot fire during a decode-rate measurement.
     rng = random.Random(seed)
-    return " ".join(rng.choice(VOCAB) for _ in range(n))
+    return " ".join(f"{rng.choice(VOCAB)}{i}" for i in range(n))
 
 def prompt_for(port, target, random_prompt=False):
     # Calibrate words -> tokens on a short sample, then build the target prompt.
