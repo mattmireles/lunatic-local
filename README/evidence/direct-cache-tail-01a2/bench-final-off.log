@@ -1,0 +1,12 @@
+GROUPED_BENCH mode=off prefix=16366 suffix=16 median_ms=84.1169 min_ms=80.3033 max_ms=88.7536 checksum=-1127591.000000 times=[80.30325, 83.942625, 84.116917, 86.068167, 88.753625]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 32.60s
+GROUPED_BENCH mode=off prefix=16366 suffix=24 median_ms=88.9426 min_ms=83.6961 max_ms=91.9315 checksum=-1152632.750000 times=[83.696083, 86.725375, 88.94258400000001, 91.34358300000001, 91.93154100000001]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 33.02s
+GROUPED_BENCH mode=off prefix=16366 suffix=32 median_ms=87.2945 min_ms=83.1493 max_ms=89.3301 checksum=-1172124.250000 times=[83.149292, 84.650875, 87.29454100000001, 88.230583, 89.330083]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 32.28s
+GROUPED_BENCH mode=off prefix=16366 suffix=64 median_ms=109.7866 min_ms=108.5524 max_ms=114.0230 checksum=-1357402.750000 times=[108.55241699999999, 108.57775, 109.786583, 110.30354200000001, 114.023042]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 33.65s
+GROUPED_BENCH mode=off prefix=16366 suffix=114 median_ms=109.9920 min_ms=103.6062 max_ms=158.6845 checksum=-1384139.750000 times=[103.60620800000001, 106.136583, 109.992041, 110.738583, 158.68454100000002]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 35.65s
+GROUPED_BENCH mode=off prefix=16366 suffix=511 median_ms=290.7780 min_ms=280.1709 max_ms=294.2706 checksum=-1633049.750000 times=[280.17087499999997, 287.261667, 290.77799999999996, 293.082625, 294.270583]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 32.98s

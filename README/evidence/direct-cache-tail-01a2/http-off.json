@@ -1,0 +1,25 @@
+{
+  "mode": "off",
+  "cold_ms": 7651.009,
+  "short_extension_ms": 106.884,
+  "repeat_extension_ms": 6.349,
+  "first_usage": {
+    "prompt_tokens": 19691,
+    "cached_tokens": 0,
+    "completion_tokens": 1
+  },
+  "extension_usage": {
+    "prompt_tokens": 19702,
+    "cached_tokens": 19691,
+    "completion_tokens": 1
+  },
+  "repeat_usage": {
+    "prompt_tokens": 19702,
+    "cached_tokens": 19702,
+    "completion_tokens": 1
+  },
+  "peak_rss_kib": 1406432,
+  "first_text": "1",
+  "extension_text": " blue",
+  "repeat_text": " blue"
+}

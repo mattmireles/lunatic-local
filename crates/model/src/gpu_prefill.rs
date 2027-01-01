@@ -88,6 +88,7 @@ enum PfLayer {
         p_q_prep: usize,
         p_k_prep: usize,
         p_attend: usize,
+        p_attend_tail: [Option<usize>; 2],
         mm_out: MmOp,
         p_post_norm: usize,
         mm_ffn_gate: MmOp,
@@ -187,6 +188,25 @@ fn dequant_1d(g: &Gguf, name: &str) -> Result<Vec<f32>> {
 
 fn mm_fmt(c: Canonical) -> Result<u32> {
     Ok(kernels::qwen4::canonical_mm_fmt(c))
+}
+
+/// Resolve `LUNATIC_Q35_GROUPED_ATTN` into (staged, direct) tail-pipeline
+/// requests. NAX defaults to the measured-faster staged kernel; explicit
+/// off/unknown values keep the stock path.
+#[cfg(target_os = "macos")]
+fn grouped_attn_modes(raw: Option<&str>, eligible: bool, has_nax: bool) -> (bool, bool) {
+    if !eligible {
+        return (false, false);
+    }
+    let mode = raw.map(|v| v.trim().to_ascii_lowercase());
+    let staged = match mode.as_deref() {
+        Some("0" | "off" | "none" | "false" | "direct") => false,
+        Some("1" | "true" | "auto" | "staged" | "on") => true,
+        None => has_nax,
+        Some(_) => false,
+    };
+    let direct = matches!(mode.as_deref(), Some("direct"));
+    (staged, direct)
 }
 
 impl GpuPrefill {
@@ -549,6 +569,55 @@ impl GpuPrefill {
                             attn_pipe(gpu, &keep[i_qg], &keep[i_v], &dec.keep[ikv], &dec.keep[ivv], &keep[i_mid16], &keep[i_frame])?
                         },
                     );
+                    let p_attend_tail = {
+                        #[cfg(target_os = "macos")]
+                        {
+                            let mode = std::env::var("LUNATIC_Q35_GROUPED_ATTN").ok();
+                            let eligible = !cfg.hunyuan && hd == 256 && nh == 4 * nkv;
+                            // The staged tail is the fast path on eligible
+                            // NAX devices: direct re-reads K/V once per query
+                            // head, while staging shares each cache line
+                            // across all four. Keep direct as a diagnostic.
+                            let (want_staged, want_direct) =
+                                grouped_attn_modes(mode.as_deref(), eligible, gpu.has_nax());
+                            let mut tails = [None, None];
+                            if want_staged {
+                                tails[0] = Some(push_pipe(
+                                    &mut pipes,
+                                    kernels::attn_tail_pipe(
+                                        gpu,
+                                        &keep[i_qg],
+                                        &keep[i_v],
+                                        &dec.keep[ikv],
+                                        &dec.keep[ivv],
+                                        &keep[i_mid16],
+                                        &keep[i_frame],
+                                        false,
+                                    )?,
+                                ));
+                            }
+                            if want_direct {
+                                tails[1] = Some(push_pipe(
+                                    &mut pipes,
+                                    kernels::attn_tail_pipe(
+                                        gpu,
+                                        &keep[i_qg],
+                                        &keep[i_v],
+                                        &dec.keep[ikv],
+                                        &dec.keep[ivv],
+                                        &keep[i_mid16],
+                                        &keep[i_frame],
+                                        true,
+                                    )?,
+                                ));
+                            }
+                            tails
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            [None, None]
+                        }
+                    };
                     let mm_out = make_mm_opt(&mut pipes, &keep, &format!("blk.{il}.attn_output.weight"), i_mid16, i_y, true, false)?;
 
                     let (mm_fg_s, mm_fu_s) = if let Some(gu_t) = fused_fg_tiers {
@@ -577,6 +646,7 @@ impl GpuPrefill {
                         p_q_prep,
                         p_k_prep,
                         p_attend,
+                        p_attend_tail,
                         mm_out,
                         p_post_norm,
                         mm_ffn_gate,
@@ -830,6 +900,7 @@ impl GpuPrefill {
                         p_q_prep,
                         p_k_prep,
                         p_attend,
+                        p_attend_tail,
                         mm_out,
                         p_post_norm,
                         mm_ffn_gate,
@@ -883,8 +954,19 @@ impl GpuPrefill {
                             scale: dec.scale,
                             meta: n_tok,
                         };
-                        let att_gx = if hd == 256 || cfg.hunyuan { n_tok.div_ceil(32) * nh } else { n_tok * nh };
-                        add_pf(*p_attend, bytemuck::bytes_of(&ap).to_vec(), att_gx, 1, true);
+                        // Shared staging reads each K/V tile once per KV head;
+                        // the direct variant re-reads it for every query head and
+                        // is only kept as an explicit diagnostic mode.
+                        let tail = p_attend_tail[0].or(p_attend_tail[1]);
+                        let use_tail = relocated == 0 && tail.is_some();
+                        let (p_att, att_gx) = if use_tail {
+                            (tail.unwrap(), n_tok.div_ceil(8) * nkv)
+                        } else if hd == 256 || cfg.hunyuan {
+                            (*p_attend, n_tok.div_ceil(32) * nh)
+                        } else {
+                            (*p_attend, n_tok * nh)
+                        };
+                        add_pf(p_att, bytemuck::bytes_of(&ap).to_vec(), att_gx, 1, true);
                         project(mm_out, spec_mm.mm_out_s, true, &mut add_pf);
 
                         add_pf(*p_post_norm, elementwise::push(elementwise::PF_RMS_NORM_F16, e as u32, eps, 0.0, 1, 1, 0), n_tok, 1, true);
@@ -1410,6 +1492,7 @@ impl GpuPrefill {
                     p_q_prep,
                     p_k_prep,
                     p_attend,
+                    p_attend_tail: _,
                     mm_out,
                     p_post_norm,
                     mm_ffn_gate,
@@ -1803,5 +1886,27 @@ impl GpuPrefill {
             }
         }
         Ok(secs)
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod grouped_attn_tests {
+    use super::grouped_attn_modes;
+
+    #[test]
+    fn env_defaults_and_overrides() {
+        assert_eq!(grouped_attn_modes(None, true, true), (true, false));
+        assert_eq!(grouped_attn_modes(None, true, false), (false, false));
+        assert_eq!(grouped_attn_modes(None, false, true), (false, false));
+
+        for off in ["0", "off", "OFF", " none ", "FALSE", "direct", "DIRECT"] {
+            let want = (false, off.eq_ignore_ascii_case("direct"));
+            assert_eq!(grouped_attn_modes(Some(off), true, true), want, "{off}");
+        }
+        for on in ["1", "true", "TRUE", "auto", "Auto", "staged", "STAGED", "on", " On "] {
+            assert_eq!(grouped_attn_modes(Some(on), true, false), (true, false), "{on}");
+        }
+        assert_eq!(grouped_attn_modes(Some("unknown"), true, true), (false, false));
+        assert_eq!(grouped_attn_modes(Some("staged"), false, true), (false, false));
     }
 }
