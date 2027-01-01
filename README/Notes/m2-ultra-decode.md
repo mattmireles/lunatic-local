@@ -203,3 +203,12 @@ Both on PR 462's staged loop for the fused gated decode attention (op 3), measur
 - **Rejected:** 16 percent less at 32,768 tokens, none at 16,384, for outputs that differ.
 - **Where this leaves long-context decode on this chip:** PR 462's staged loop is the lever (4.99 times at 32,768 tokens); neither an exact nor an order-changing reorganisation of the loop beyond it paid.
 
+## Qwen4-35B-A3B decode on this chip: a quarter of the weight-read bound
+
+**First spotted:** 2027-01-01
+**Status:** Measured once through the server; not split into phases.
+
+- **Row:** UD-IQ4_XS with its Engram table mapped zero-copy, served at an 8,192-token context, greedy, a 190-token reply twice: 92 and 96 tokens a second after the first token (about 10.7 ms a token); the first token 0.21 s on a cold graph and 0.007 s on a warm one. Qwen3.5-4B Q4_K_M in the same run: 103 tokens a second.
+- **The bound:** about 3.5 billion of the model's weights take part in a token, 8.6 percent of the 20.5 GB trunk shard (about 1.8 GB) plus the rows of the 11.5 GB table; at 757 GB/s that is 2.4 to 2.6 ms a token, 385 to 400 tokens a second. The model decodes at about a quarter of it.
+- **Not yet done:** the step's cost split (the breakdown tool speaks the Qwen3.5 graph only); the decode-roofline lane's cross-chip roofline has no row for this model on this chip.
+
