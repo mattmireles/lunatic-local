@@ -210,10 +210,14 @@ Real-KV server rows (`Q4_K_M`, `--ctx 131072`, no draft/mmproj):
 | 4B, 32K synthetic, 32 tokens | 47.64 s | 9.00 s | 105.7 tok/s | identical |
 | 4B, 64K synthetic, 32 tokens | 178.75 s | 23.21 s | 43.8 tok/s | identical through 32 tokens |
 | 4B, 90,467-token `AGENTS.md`, 512 tokens | 326.34 s | 37.82 s | — | identical |
+| 0.8B, 64K filler, 512 tokens | not rerun | 8.18 s | 54.8 tok/s | NAX-only row |
+| 4B, 90K filler, 512 tokens | not rerun | 38.08 s | 41.7 tok/s | NAX-only row |
+| 4B, 100K synthetic, 32 tokens | not rerun | 46.80 s | 33.6 tok/s | NAX-only row |
 
-The 100K row is NAX-only; the other rows are same-session A/B runs. The
-64K and 32K synthetic prompts and the full 90K `AGENTS.md` prompt are exact
-text matches for every generated token, not just the first divergence.
+The NAX-only rows are current-kernel timings without a stock A/B. The 32K
+0.8B/4B rows and the full 90K `AGENTS.md` row are same-session A/B runs whose
+generated text matches for every token. The 4B 64K server row matches stock
+through 32 tokens; the separate 512-token repeated-text caveat is below.
 
 Frozen real-text parity (`q35_prefill_nax_parity`, `AGENTS.md` tokenized to
 32K): prefill logits `cos=0.999997052`, `max_abs=0.042427`,
