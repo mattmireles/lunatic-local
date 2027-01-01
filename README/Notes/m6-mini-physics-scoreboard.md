@@ -210,7 +210,18 @@ post-scaling added to `qwen4_mm`. Inkling prefill spends 58% in the grouped expe
   end to end (nine stock requests, about 184 s each, then nine kernel requests, about 122 s each).
   The PR 452 paragraph further up records the older head `42ff7762` and is kept as history, not as a
   current row. Three questions in one 16K request are now measured (see the correction above the
-  PR 452 paragraph). Eight-question runs above 8K are still unrun.
+  PR 452 paragraph).
+- **Eight questions in one 16K request, on near-threshold cases (2027-01-01).** The gate's search
+  stage ran 72 candidates with all eight questions at an 8K state on the stock path and froze 26
+  cases chosen for a small margin on at least one question (the smallest: 0.003 on urgency, 0.008
+  on needs-engineering, 0.012 on priority). Those 26 cases at a 16,035-token state with the
+  shared-state layout, on the same PR 452 binary, give 208 answers: none differs between the stock
+  path and `LUNATIC_DEC_ATTN=1`, and the largest probability change is 0.0018. Of four answers
+  within 0.02 of a threshold, the closest (case 44, priority, margin 0.0076) moves by 0.0012 and
+  keeps its answer. Median request time is 60.4 s stock against 41.9 s kernel (1.44x), with
+  about 6 GB resident and zero new swap-outs. This is the hardest M6 test of the kernel so far,
+  and it is still one run per case at one length: a shift of 0.0012 is real, so a case with a
+  margin smaller than that could change its answer, and the path stays opt-in.
 - Coding tier: Qwen4-35B-A3B beyond 30K does not fit this Mac. Qwen3.5-27B IQ4_XS at 30K is now
   measured (table above): 221.2 s to first token and 9.4-9.8 tok/s decode, which is 0.98-1.02x this
   model's memory floor, so plain decode has nothing left to gain on it and only a draft model can.
