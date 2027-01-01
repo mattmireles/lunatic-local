@@ -1,8 +1,9 @@
 //! hyper wiring: routing, the two dialects, SSE bodies.
 
 use crate::decisions::{
-    evaluate_decisions, format_openai_response, format_systemone_response,
-    parse_openai_decision_gated, parse_systemone_request, DecisionErr,
+    evaluate_decisions, evaluate_pplx_decisions_batch, format_openai_response,
+    format_systemone_response, parse_openai_decision_gated, parse_systemone_batch_if_array,
+    parse_systemone_request, DecisionErr, DecisionInput, DecisionQuestion, EvalMetrics,
 };
 use crate::{drain_generation_queue, GenReq, ModelDialect, QueuedGenReq, SharedEngine};
 use bytes::Bytes;
@@ -189,6 +190,13 @@ fn sse_channel(cancel: Arc<AtomicBool>) -> (SseSender, Response<Body>) {
     (sender, resp)
 }
 
+struct QueuedPplxDecision {
+    input: DecisionInput,
+    questions: Vec<DecisionQuestion>,
+    is_systemone: bool,
+    tx: tokio::sync::oneshot::Sender<Result<EvalMetrics, DecisionErr>>,
+}
+
 struct SrvCtx {
     engine: SharedEngine,
     tok: Arc<tokenizer::Tokenizer>,
@@ -199,6 +207,7 @@ struct SrvCtx {
     num_slots: usize,
     dialect: ModelDialect,
     supports_vision: bool,
+    supports_locate: bool,
     supports_tools: bool,
     supports_presence_penalty: bool,
     decision_only: bool,
@@ -212,6 +221,9 @@ struct SrvCtx {
     /// `--default-temperature 0` keeps the previous greedy behaviour.
     default_temperature: f32,
     queue: Mutex<VecDeque<QueuedGenReq>>,
+    /// Concurrent HTTP micro-batching queue for `PplxDeciderV4` (`/v1/systemone` & `/v1/decisions`).
+    pplx_queue: Mutex<VecDeque<QueuedPplxDecision>>,
+    pplx_active: AtomicBool,
     /// Server-lifetime request counters, reported by `/status`.
     status: Arc<crate::status::StatusCounters>,
     worker_active: AtomicBool,
@@ -232,6 +244,7 @@ impl SrvCtx {
             num_slots,
             dialect,
             supports_vision,
+            supports_locate,
             supports_presence_penalty,
             decision_only,
             is_qwen4,
@@ -248,6 +261,7 @@ impl SrvCtx {
                 eng.num_slots().max(eng.lanes()).max(1),
                 eng.model_dialect(),
                 eng.supports_vision(),
+                eng.supports_locate(),
                 eng.supports_presence_penalty(),
                 eng.is_decision_only(),
                 eng.is_qwen4(),
@@ -272,6 +286,7 @@ impl SrvCtx {
             num_slots,
             dialect,
             supports_vision,
+            supports_locate,
             supports_tools,
             supports_presence_penalty,
             decision_only,
@@ -282,6 +297,8 @@ impl SrvCtx {
             default_effort,
             default_temperature,
             queue: Mutex::new(VecDeque::new()),
+            pplx_queue: Mutex::new(VecDeque::new()),
+            pplx_active: AtomicBool::new(false),
             status: Arc::new(crate::status::StatusCounters::default()),
             worker_active: AtomicBool::new(false),
             worker_panicked: AtomicBool::new(false),
@@ -312,6 +329,7 @@ impl SrvCtx {
             dialect: self.dialect,
             is_qwen4: self.is_qwen4,
             supports_vision: self.supports_vision,
+            supports_locate: self.supports_locate,
             supports_tools: self.supports_tools,
             supports_presence_penalty: self.supports_presence_penalty,
             decision_only: self.decision_only,
@@ -527,6 +545,7 @@ pub struct ModelMetadata<'a> {
     pub dialect: ModelDialect,
     pub is_qwen4: bool,
     pub supports_vision: bool,
+    pub supports_locate: bool,
     pub supports_tools: bool,
     pub supports_presence_penalty: bool,
     pub decision_only: bool,
@@ -564,7 +583,7 @@ pub fn reasoning_effort_levels_for(dialect: ModelDialect, is_qwen4: bool, decisi
         ModelDialect::Mistral => &["none", "low", "high", "max"],
         ModelDialect::Glimmer => &["none", "low", "medium", "high", "xhigh", "max"],
         ModelDialect::Qwen | ModelDialect::Flint => &["none", "medium", "high"],
-        ModelDialect::Hunyuan | ModelDialect::NemotronDecision => &[],
+        ModelDialect::Hunyuan | ModelDialect::NemotronDecision | ModelDialect::PplxDeciderV4 => &[],
         // `none` turns thinking off; `low`/`medium` set the template's `medium_effort` flag.
         ModelDialect::Dory2 => &["none", "low", "medium", "high"],
         ModelDialect::Glm5 => &["none", "low", "medium", "high", "max"],
@@ -715,6 +734,7 @@ pub fn format_model_entry(meta: ModelMetadata<'_>) -> Value {
     let capabilities_val = json!({
         "chat": { "supported": !meta.decision_only },
         "decisions": { "supported": true },
+        "locate": { "supported": meta.supports_locate },
         "vision": { "supported": meta.supports_vision },
         "image_input": { "supported": meta.supports_vision },
         "pdf_input": { "supported": false },
@@ -832,6 +852,7 @@ pub fn format_models_list_with_surfaces(
         dialect,
         is_qwen4: !decision_only,
         supports_vision,
+        supports_locate: false,
         supports_tools: !decision_only,
         supports_presence_penalty: !decision_only && cfg!(any(feature = "vulkan", feature = "cuda")),
         decision_only,
@@ -1526,6 +1547,12 @@ impl ChatPhase {
         // (Qwen3.5/3.6/3.8 and Qwen4) may enter the streaming tool parser.
         let (id_tc_o, id_tc_c) = match tok.qwen_tool_call_ids() {
             Some((open, close)) => (Some(open), Some(close)),
+            None if tok.special_id("[gMASK]").is_some() => {
+                match (tok.special_id("<tool_call>"), tok.special_id("</tool_call>")) {
+                    (Some(open), Some(close)) => (Some(open), Some(close)),
+                    _ => (None, None),
+                }
+            }
             None => (None, None),
         };
         Self {
@@ -1674,6 +1701,7 @@ pub(crate) fn dialect_supports_tools(
                     | ModelDialect::Mistral
                     | ModelDialect::Dory2
                     | ModelDialect::Glimmer
+                    | ModelDialect::Glm5
             )
             || (dialect == ModelDialect::Qwen
                 && tok.is_qwen35()
@@ -2133,7 +2161,7 @@ pub fn prepare_prompt(
         }),
         _ => false,
     };
-    if dialect != ModelDialect::NemotronDecision && tool_forced && !qwen35_tool_family {
+    if !matches!(dialect, ModelDialect::NemotronDecision | ModelDialect::PplxDeciderV4) && tool_forced && !qwen35_tool_family {
         return Err((
             StatusCode::BAD_REQUEST,
             "forced tool_choice is not supported for this model architecture; use a Qwen3.5/3.6/3.8, Qwen4, Inkling, or Mistral model for tool calling".to_string(),
@@ -2157,7 +2185,7 @@ pub fn prepare_prompt(
         );
     let prompt = match dialect {
         ModelDialect::Inkling | ModelDialect::Mistral | ModelDialect::Dory2 | ModelDialect::Glimmer => unreachable!(),
-        ModelDialect::NemotronDecision => {
+        ModelDialect::NemotronDecision | ModelDialect::PplxDeciderV4 => {
             return Err((
                 StatusCode::BAD_REQUEST,
                 "this model is a decision-only model; use /v1/decisions or /v1/systemone".into(),
@@ -2167,6 +2195,10 @@ pub fn prepare_prompt(
         ModelDialect::Flint => crate::Engine::render_chat_flint_effort(req.system.as_deref(), &req.messages, effort),
         ModelDialect::Qwen => crate::Engine::render_chat_effort(req.system.as_deref(), &req.messages, effort),
         ModelDialect::Glm5 => {
+            let tools_slice = raw_body
+                .and_then(|v| v.get("tools"))
+                .and_then(|v| v.as_array())
+                .map(|a| a.as_slice());
             let mut msgs: Vec<crate::glm5_chat::Glm5Message> = Vec::with_capacity(req.messages.len() + 1);
             if let Some(sys) = req.system.as_deref() {
                 msgs.push(crate::glm5_chat::Glm5Message {
@@ -2176,15 +2208,51 @@ pub fn prepare_prompt(
                     tool_calls: Vec::new(),
                 });
             }
-            for (role, content) in &req.messages {
-                msgs.push(crate::glm5_chat::Glm5Message {
-                    role: role.clone(),
-                    content: content.clone(),
-                    reasoning: None,
-                    tool_calls: Vec::new(),
-                });
+            if images.is_empty() {
+                if let Some(raw_msgs) = raw_body.and_then(|v| v.get("messages")).and_then(|v| v.as_array()) {
+                    for m in raw_msgs {
+                        let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("user").to_string();
+                        let content = m.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let mut tcs = Vec::new();
+                        if let Some(arr) = m.get("tool_calls").and_then(|v| v.as_array()) {
+                            for tc in arr {
+                                if let Some(f) = tc.get("function") {
+                                    let name = f.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    let args = f.get("arguments").and_then(|v| v.as_str()).unwrap_or("{}").to_string();
+                                    if !name.is_empty() {
+                                        tcs.push(crate::glm5_chat::Glm5ToolCall { name, arguments_json: args });
+                                    }
+                                }
+                            }
+                        }
+                        msgs.push(crate::glm5_chat::Glm5Message {
+                            role,
+                            content,
+                            reasoning: m.get("reasoning_content").and_then(|v| v.as_str()).map(str::to_string),
+                            tool_calls: tcs,
+                        });
+                    }
+                } else {
+                    for (role, content) in &req.messages {
+                        msgs.push(crate::glm5_chat::Glm5Message {
+                            role: role.clone(),
+                            content: content.clone(),
+                            reasoning: None,
+                            tool_calls: Vec::new(),
+                        });
+                    }
+                }
+            } else {
+                for (role, content) in &req.messages {
+                    msgs.push(crate::glm5_chat::Glm5Message {
+                        role: role.clone(),
+                        content: content.clone(),
+                        reasoning: None,
+                        tool_calls: Vec::new(),
+                    });
+                }
             }
-            crate::glm5_chat::render_chat_prompt(&msgs, None, effort, true)
+            crate::glm5_chat::render_chat_prompt(&msgs, tools_slice, effort, true)
         }
     };
     let (ids, mm) = if images.is_empty() {
@@ -3007,10 +3075,47 @@ async fn drive_openai_chat_stream_core(
     use crate::glimmer_chat::{GlimmerEvent, GlimmerSpecialIds};
     use crate::inkling_chat::{InklingBlock, InklingPhase, InklingStep};
     use crate::mistral_chat::{MistralBlock, MistralPhase, MistralStep};
+    let is_glm5 = tok.special_id("[gMASK]").is_some();
+    let glm5_filter = std::sync::Mutex::new(is_glm5.then(crate::glm5_chat::Glm5ToolStreamFilter::default));
+    let glm5_tc_count = std::sync::atomic::AtomicUsize::new(0);
+    let mut wrapped_emit = |delta: OpenAiDelta| -> bool {
+        if let OpenAiDelta::Content(ref s) = delta {
+            if is_glm5 {
+                let events = {
+                    let mut guard = glm5_filter.lock().unwrap();
+                    guard.as_mut().unwrap().push(s)
+                };
+                for ev in events {
+                    match ev {
+                        crate::glm5_chat::Glm5StreamOut::Text(t) => {
+                            if !emit(OpenAiDelta::Content(t)) {
+                                return false;
+                            }
+                        }
+                        crate::glm5_chat::Glm5StreamOut::ToolCall(tc) => {
+                            let idx = glm5_tc_count.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                            if !emit(OpenAiDelta::ToolCall {
+                                index: idx,
+                                name: tc.name,
+                                arguments: tc.arguments_json,
+                            }) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+        emit(delta)
+    };
+    let emit = &mut wrapped_emit;
     // Dory 2.0's tokenizer is Tekken too, but it speaks the Qwen-style tool protocol.
     let is_mistral = tok.is_tekken() && !tok.is_dory2();
     let parse_tool_call: fn(&str) -> Option<(String, serde_json::Map<String, Value>)> = if tok.is_dory2() {
         crate::dory2_chat::parse_dory2_tool_call
+    } else if tok.special_id("[gMASK]").is_some() {
+        crate::glm5_chat::parse_glm5_tool_call_inner
     } else {
         crate::qwen4_chat::parse_tool_call_markup
     };
@@ -3794,6 +3899,21 @@ async fn drive_openai_chat_stream_core(
             }
         }
     }
+    if is_glm5 {
+        let tail_events = {
+            let mut guard = glm5_filter.lock().unwrap();
+            guard.as_mut().map_or_else(Vec::new, |f| f.finish())
+        };
+        for ev in tail_events {
+            if let crate::glm5_chat::Glm5StreamOut::Text(t) = ev {
+                let _ = emit(OpenAiDelta::Content(t));
+            }
+        }
+        if let Some(sx) = sx_opt {
+            let _ = sx.flush().await;
+        }
+        tc_count += glm5_tc_count.load(std::sync::atomic::Ordering::Acquire);
+    }
     // `matched` outranks `tc_count`, which outranks the budget: a matched client stop is the
     // turn's own end, and `tool_calls` describes a turn that produced calls — the surfaces that
     // carry a truncation signal independent of the content shape (/v1/responses
@@ -4103,7 +4223,23 @@ async fn collect_chat_text(
         },
     )
     .await;
-    let tool_calls = assembler.finish();
+    let mut tool_calls = assembler.finish();
+    if tool_calls.is_empty()
+        && job.tok.special_id("[gMASK]").is_some()
+        && text.contains("<tool_call>")
+    {
+        let (vis, parsed) = crate::glm5_chat::parse_tool_calls(&text);
+        if !parsed.is_empty() {
+            text = vis;
+            for (idx, tc) in parsed.into_iter().enumerate() {
+                let args: Value = serde_json::from_str(&tc.arguments_json).unwrap_or_else(|_| json!({}));
+                tool_calls.push((idx, tc.name, args));
+            }
+            if matched.is_none() {
+                finish = "tool_calls";
+            }
+        }
+    }
     if tool_calls.is_empty() && finish == "tool_calls" {
         finish = if matched.is_some() {
             "stop"
@@ -5771,6 +5907,65 @@ fn decision_err_resp(e: DecisionErr) -> Response<Body> {
         .unwrap()
 }
 
+async fn submit_pplx_coalesced(
+    ctx: &Arc<SrvCtx>,
+    input: DecisionInput,
+    questions: Vec<DecisionQuestion>,
+    is_systemone: bool,
+) -> Result<EvalMetrics, DecisionErr> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        let mut q = ctx.pplx_queue.lock().unwrap_or_else(|p| p.into_inner());
+        q.push_back(QueuedPplxDecision { input, questions, is_systemone, tx });
+    }
+    if ctx
+        .pplx_active
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        let ctx_w = Arc::clone(ctx);
+        tokio::task::spawn_blocking(move || {
+            loop {
+                let batch: Vec<QueuedPplxDecision> = {
+                    let mut q = ctx_w.pplx_queue.lock().unwrap_or_else(|p| p.into_inner());
+                    if q.is_empty() {
+                        ctx_w.pplx_active.store(false, Ordering::Release);
+                        if q.is_empty() {
+                            break;
+                        }
+                        if ctx_w
+                            .pplx_active
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    q.drain(..).collect()
+                };
+                if batch.is_empty() {
+                    continue;
+                }
+                let refs: Vec<(&DecisionInput, &[DecisionQuestion], bool)> = batch
+                    .iter()
+                    .map(|r| (&r.input, r.questions.as_slice(), r.is_systemone))
+                    .collect();
+                let outs = evaluate_pplx_decisions_batch(&ctx_w.engine, &refs);
+                for (req, res) in batch.into_iter().zip(outs.into_iter()) {
+                    let _ = req.tx.send(res);
+                }
+            }
+        });
+    }
+    rx.await.unwrap_or_else(|_| {
+        Err(if is_systemone {
+            DecisionErr::systemone_bad(StatusCode::INTERNAL_SERVER_ERROR, "decision worker dropped")
+        } else {
+            DecisionErr::openai(StatusCode::INTERNAL_SERVER_ERROR, "decision worker dropped")
+        })
+    })
+}
+
 async fn decisions_openai(
     ctx: Arc<SrvCtx>,
     danger_zone_images: bool,
@@ -5780,16 +5975,23 @@ async fn decisions_openai(
         Ok(p) => p,
         Err(e) => return Ok(decision_err_resp(e)),
     };
-    let engine = ctx.engine.clone();
-    let res = tokio::task::spawn_blocking(move || {
-        evaluate_decisions(&engine, &parsed.input, &parsed.questions, false).map(|m| (parsed, m))
-    })
-    .await?;
+    let res = if ctx.dialect == ModelDialect::PplxDeciderV4 {
+        let qs_clone = parsed.questions.clone();
+        submit_pplx_coalesced(&ctx, parsed.input, parsed.questions, false)
+            .await
+            .map(|m| (qs_clone, m))
+    } else {
+        let engine = ctx.engine.clone();
+        tokio::task::spawn_blocking(move || {
+            evaluate_decisions(&engine, &parsed.input, &parsed.questions, false).map(|m| (parsed.questions, m))
+        })
+        .await?
+    };
     match res {
-        Ok((parsed, m)) => {
+        Ok((questions, m)) => {
             let payload = format_openai_response(
                 &m.model_name,
-                &parsed.questions,
+                &questions,
                 &m.answers,
                 m.input_tokens,
                 m.cached_tokens,
@@ -5813,21 +6015,64 @@ async fn decisions_systemone(
     body: &[u8],
 ) -> anyhow::Result<Response<Body>> {
     let t_req = std::time::Instant::now();
+    if ctx.dialect == ModelDialect::PplxDeciderV4 {
+        match parse_systemone_batch_if_array(content_type, danger_zone_images, body) {
+            Ok(Some(batch_reqs)) => {
+                let engine = ctx.engine.clone();
+                let outs = tokio::task::spawn_blocking(move || {
+                    let refs: Vec<(&DecisionInput, &[DecisionQuestion], bool)> = batch_reqs
+                        .iter()
+                        .map(|r| (&r.input, r.questions.as_slice(), true))
+                        .collect();
+                    let res = evaluate_pplx_decisions_batch(&engine, &refs);
+                    (batch_reqs, res)
+                })
+                .await?;
+                let mut payloads = Vec::with_capacity(outs.0.len());
+                for (parsed, r) in outs.0.into_iter().zip(outs.1.into_iter()) {
+                    match r {
+                        Ok(m) => payloads.push(format_systemone_response(
+                            &m.model_name,
+                            &parsed.questions,
+                            &m.answers,
+                            m.input_tokens,
+                            0,
+                        )),
+                        Err(e) => return Ok(decision_err_resp(e)),
+                    }
+                }
+                return Ok(Response::builder()
+                    .header("content-type", "application/json")
+                    .header("server-timing", format!("total;dur={:.1}", t_req.elapsed().as_secs_f64() * 1e3))
+                    .body(full_body(Bytes::from(Value::Array(payloads).to_string())))
+                    .unwrap());
+            }
+            Ok(None) => {}
+            Err(e) => return Ok(decision_err_resp(e)),
+        }
+    }
     let parsed = match parse_systemone_request(content_type, danger_zone_images, body) {
         Ok(p) => p,
         Err(e) => return Ok(decision_err_resp(e)),
     };
-    let engine = ctx.engine.clone();
-    let res = tokio::task::spawn_blocking(move || {
-        evaluate_decisions(&engine, &parsed.input, &parsed.questions, true).map(|m| (parsed, m))
-    })
-    .await?;
+    let res = if ctx.dialect == ModelDialect::PplxDeciderV4 {
+        let qs_clone = parsed.questions.clone();
+        submit_pplx_coalesced(&ctx, parsed.input, parsed.questions, true)
+            .await
+            .map(|m| (qs_clone, m))
+    } else {
+        let engine = ctx.engine.clone();
+        tokio::task::spawn_blocking(move || {
+            evaluate_decisions(&engine, &parsed.input, &parsed.questions, true).map(|m| (parsed.questions, m))
+        })
+        .await?
+    };
     let total_ms = t_req.elapsed().as_secs_f64() * 1e3;
     match res {
-        Ok((parsed, m)) => {
+        Ok((questions, m)) => {
             let payload = format_systemone_response(
                 &m.model_name,
-                &parsed.questions,
+                &questions,
                 &m.answers,
                 m.input_tokens,
                 0,
@@ -9095,6 +9340,7 @@ mod glimmer_tool_wiring_tests {
             dialect: ModelDialect::Glimmer,
             is_qwen4: false,
             supports_vision: true,
+            supports_locate: false,
             supports_tools: dialect_supports_tools(ModelDialect::Glimmer, false, false, &tok),
             supports_presence_penalty: true,
             decision_only: false,
