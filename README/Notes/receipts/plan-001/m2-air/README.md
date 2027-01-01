@@ -32,7 +32,7 @@ Models: `Qwen3.5-0.8B-Q4_K_M.gguf` (SHA-256 `bd258782e35f7f45…`), `Qwen3.5-4B-
 | `seq12.txt`, `decode_at_position.py`, `run_seq12.sh` | A local build with the bank budget and the staged decode attention: Qwen3.5-4B at a 103,796-token prompt (context 131072: cold 2,197.4 s, second turn 103,792 cached in 6.11 s, a reply at position 103,900, memory) and Qwen3.6-35B-A3B UD-IQ2_M at 32K (context 32768) |
 | `seq8o.txt` | Batch 8 against batch 4 for the staged decode attention at 2K and 16K |
 | `seq11.txt`, `attn_parity.py`, `run_seq11.sh` | The frozen-prompt parity set through the server: plain and staged, without and with the DFlash drafter, six prompts answered greedy and seeded, SHA-256 of each reply |
-| `seq13.txt`, `run_seq13.sh` | The parity set again with `reasoning_content` hashed and 512 tokens for thinking replies: 45 of 48 reply hashes identical between plain and staged; the three that differ are thinking replies of the plain build without the drafter |
+| `seq13.txt`, `run_seq13.sh` | The parity set again with `reasoning_content` hashed and 512 tokens for thinking replies: 45 of 48 reply hashes identical between plain and staged; the three that differ are thinking replies without the drafter (prompt 1: the plain build alone differs; prompts 2 and 3: the staged build differs from all others) |
 | `seq10.txt`, `run_seq10.sh` | The staged build through the server: replies of 128 tokens at positions with short replies on either side, once staged and once with `LUNATIC_ATTN_STAGE=0` |
 
 Sources of the microbenchmarks, which compile with `xcrun clang++ -O2 -std=c++17 -framework Metal -framework Foundation <file>.mm`:
