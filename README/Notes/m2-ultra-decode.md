@@ -32,7 +32,7 @@ Prefill with the stock binary, 512 tokens: 1,186 tok/s for the 4B (1,181 wall) a
 
 ### Summary
 
-The two-row Q4_K decode matvec spends about half its time converting nibbles to floats and extracting 6-bit scales and mins, not reading weights. [PR 443](https://github.com/lunaroute/lunatic-local/pull/443) converts two weights per instruction and, for the two-row tile, unpacks the scales and mins once per threadgroup. Qwen3.5-9B Q4_K_M decodes 16.7 percent faster on this chip with identical text; Qwen3.5-4B, which uses one row per simdgroup here, is unchanged within noise.
+The two-row Q4_K decode matvec spends about half its time converting nibbles to floats and extracting 6-bit scales and mins, not reading weights. [PR 443](https://github.com/lunaroute/lunatic-local/pull/443) converts two weights per instruction and, for the two-row tile, unpacks the scales and mins once per threadgroup. Qwen3.5-9B Q4_K_M decodes 6.4 percent faster on this chip with identical text; Qwen3.5-4B, which uses one row per simdgroup here, is unchanged within noise.
 
 ### Symptom
 
@@ -76,12 +76,14 @@ The M2 Ultra asks 12.6 GB/s of each of its 60 cores to fill 757 GB/s. The stock 
 
 Each cell is five alternating pairs of the real shader file against stock, one dispatch drained, 9216 rows, faster in 5 of 5. With the weights rotated through 40 matrices so every read comes from DRAM: two rows at 4096 columns 9.6 percent faster; one row at 2560 columns unchanged (2 of 5), which is memory-bound.
 
-In the engine, stock `d29093e5` against PR 443, alternating pairs ([receipts](receipts/plan-001/m2-ultra/ab-kq8-9B.txt)):
+In the engine, stock `d29093e5` against PR 443, 8 alternating pairs ([receipts](receipts/plan-001/m2-ultra/ab-kq9-9B.txt)):
 
 | Model | Stock | PR 443 | |
 | --- | ---: | ---: | --- |
-| Qwen3.5-9B Q4_K_M | 5.935 ms (168.5 tok/s) | 4.945 ms (202.2 tok/s) | 16.7 percent, faster in 7 of 8 pairs |
-| Qwen3.5-4B Q4_K_M | 9.21 ms (108.6 tok/s) | 9.12 ms (109.6 tok/s) | 1.0 percent, faster in 4 of 5 pairs |
+| Qwen3.5-9B Q4_K_M | 15.910 ms (62.9 tok/s) | 14.895 ms (67.1 tok/s) | 6.4 percent, faster in 8 of 8 pairs |
+| Qwen3.5-4B Q4_K_M | 9.21 ms (108.6 tok/s) | 9.13 ms (109.5 tok/s) | 0.9 percent, faster in 5 of 7 pairs |
+
+The 9B's 5.66 GB of weights against 757 GB/s is a 7.5 ms floor, so its token is 2.1 times the floor before this change and 2.0 after. Q4_K is one of three K-quant formats in that model: drained one by one, its two Q4_K projections (`ffn_gate`, `ffn_up`) take 5.0 ms of the 16.5 ms of matvecs, the Q5_K `attn_qkv` and `ssm_out` 3.9 ms and the Q6_K `ffn_down` 2.9 ms.
 
 The 512-token prefill followed by greedy decode prints the same text with both builds for the 0.8B, 4B and 9B.
 
@@ -101,6 +103,7 @@ cargo test --release --locked --features metal -p model --test all_models_23_qua
 - **The scale table costs one-row kernels as much residency as it saves.** With one row per simdgroup the table made K 2560 0.5 percent slower and is built only for the two-row tile.
 - **The table needs threadgroup memory beside the staged activations.** It adds 2 to 4 KiB to the 6 to 10 KiB of staged activations; keep three threadgroups per core.
 - **The pair conversions gain nothing on short rows.** With one row per simdgroup and 1024 columns they were 0 to 8 percent slower across 256 to 8192 rows, so rows of at most five blocks keep the stock block.
+- **Check a token time against its byte floor before reporting it.** An earlier version of this note and of the pull request reported the 9B at 4.9 ms per token, 16.7 percent faster. The script that read `perf_graph`'s output kept only the last digits of `15.9` (`grep -o` followed by a greedy substitution), and 4.9 ms for 5.66 GB on a 757 GB/s machine is impossible. The raw `perf_graph` lines and `--breakdown` gave the corrected 15.9 to 14.9 ms.
 - **Two-row and one-row kernels behave differently.** The one-row kernel reads 623 GB/s from the system cache where the two-row kernel reads 344, and changes that help one can hurt the other. Measure both.
 
 ---

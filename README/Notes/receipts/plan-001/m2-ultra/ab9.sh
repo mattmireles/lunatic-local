@@ -6,7 +6,7 @@ M=../../../../../tmp/models
 for m in 9B 4B; do : > $OUT/ab-$m.txt
   for i in $(seq 1 $N); do for v in A B; do
     bin=$A; [ $v = B ] && bin=$B
-    g=$("$bin" --model $M/Qwen3.5-$m-Q4_K_M.gguf 2>&1 | grep -o 'full (gpu): [0-9.]* ms' | sed -E 's/[^0-9.].*([0-9]+\.[0-9]+).*/\1/')
+    g=$("$bin" --model $M/Qwen3.5-$m-Q4_K_M.gguf 2>&1 | grep -o 'full (gpu): [0-9.]*' | grep -o '[0-9.]*$')
     echo "pair $i $v $g" >> $OUT/ab-$m.txt
   done; done
 done
