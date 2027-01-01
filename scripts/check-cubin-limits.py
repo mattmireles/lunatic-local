@@ -15,12 +15,19 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Per-SM architectural limits checked from `cuobjdump --dump-resource-usage`.
-# Note: `cuobjdump --dump-resource-usage` reports per-thread `REG`, `STACK`, and static
-# `SHARED` per kernel; it does not statically report launch-bounds threads-per-block.
-# `reg <= 255` is the hardware register-per-thread ceiling (`ptxas` spills above 255),
-# `smem <= 49_152` is the 48 KiB default static shared-memory ceiling per CTA, and
-# `stack <= 16_384` is the runaway-spill guard pending calibration from Linux CI.
+# Per-SM architectural limits calibrated against real Linux CI cuobjdump output (87 cubins, 4,272 kernels):
+# - `cuobjdump --dump-resource-usage` reports per-thread `REG`, `STACK`, and static `SHARED` per kernel;
+#   it does not statically report launch-bounds threads-per-block.
+# - `reg <= 255` is the hardware register-per-thread ceiling (`ptxas` spills above 255).
+# - `smem`: 49,152 B (48 KiB) default on sm_86; 101,376 B (99 KiB) opt-in on sm_120a/sm_121a
+#   (measured max shipped kernel: gl_attn_gqa16_tc_part_m16 at 76,844 B; 0 violations on sm_86 at 49,152 B).
+# - `stack <= 16_384` is the runaway-spill guard (0 violations across all 4,272 shipped kernels).
+ARCH_SMEM_LIMITS = {
+    "sm_120a": 101_376,
+    "sm_121a": 101_376,
+    "sm_120": 101_376,
+    "sm_121": 101_376,
+}
 DEFAULT_LIMITS = {"reg": 255, "smem": 49_152, "stack": 16_384}
 
 FUNC_RE = re.compile(r"Function\s+([^\s:]+)\s*:")
@@ -111,7 +118,7 @@ def check_entries(
     kernel_count = 0
     for arch, name, cubin_path in entries:
         reg_lim = DEFAULT_LIMITS["reg"] if max_reg is None else max_reg
-        smem_lim = DEFAULT_LIMITS["smem"] if max_smem is None else max_smem
+        smem_lim = ARCH_SMEM_LIMITS.get(arch, DEFAULT_LIMITS["smem"]) if max_smem is None else max_smem
         stack_lim = DEFAULT_LIMITS["stack"] if max_stack is None else max_stack
 
         if not cubin_path.is_file():

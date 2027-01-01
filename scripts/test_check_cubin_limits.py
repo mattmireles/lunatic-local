@@ -30,7 +30,7 @@ Resource usage:
 SAMPLE_OVER_LIMIT = """
 Resource usage:
  Function _Z10bad_kernelPf:
-  REG:256 STACK:20000 SHARED:65536
+  REG:256 STACK:20000 SHARED:131072
 """
 
 
@@ -105,7 +105,7 @@ Resource usage:
             )
             self.assertEqual(r_bad.returncode, 1)
             self.assertIn("REG 256 > 255", r_bad.stderr)
-            self.assertIn("SHARED 65536 > 49152", r_bad.stderr)
+            self.assertIn("SHARED 131072 > 101376", r_bad.stderr)
             self.assertIn("STACK 20000 > 16384", r_bad.stderr)
 
             # Fail closed when cuobjdump exits 0 with zero parsed kernels.
