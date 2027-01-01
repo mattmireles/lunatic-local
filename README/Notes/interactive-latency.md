@@ -174,6 +174,7 @@ valid-JSON for JSON; all 11 valid JSON tasks and all eligible tool calls improve
 | M1 | 11 / 13 | -22.2% (range -28.7..-12.7) | 15–32 → 6–18 | 11 / 12 | -29.5% (min -21.6) | 23–42 → 11–29 |
 | M2 Ultra | 11 / 13 | -23.9% (range -29.4..-11.8) | 15–32 → 6–18 | 11 / 12 | -25.4% (min -19.1) | 23–42 → 11–29 |
 | M4 Max | 12 / 13 | -25.8% (range -34.7..-18.1) | 15–32 → 6–18 | 11 / 12 | -28.8% (min -23.4) | 23–42 → 11–29 |
+| M6 Mini (opt-in) | 11 / 13 | -32.2% (range -39.4..-19.4) | 15–32 → 6–18 | 11 / 12 | -36.1% (min -21.1) | 23–42 → 11–29 |
 
 All eligible tool calls/JSON tasks had identical raw greedy IDs, parsed arguments/content,
 finish reasons and usage; non-call model outputs (M2 Ultra t07/t12, both hosts j12 token-cap
@@ -191,8 +192,15 @@ SSE parser cost median 5.8–6.9 µs (max 56–60 µs); interval from first `<to
 action to parseable arguments median 28.8 ms (M4) / 41.5 ms (M2 Ultra), max 84.6 / 150.4 ms.
 M1 calibration times: p1/p2/p3 valid-call medians 631.7→492.3→467.2, 358.1→216.4→190.9,
 365.0→226.4→190.2 ms (stock→automatic→supplied prediction); M1 parser median 7.3 µs (max
-86.9 µs), first-call-token-to-parseable median 108.8 ms (max 333.2 ms). M1 Air/M6/M5 remain
-queued and M2 Air offline.
+86.9 µs), first-call-token-to-parseable median 108.8 ms (max 333.2 ms). M6 Mini opt-in gate (five repeats, candidate 97268cab with `LUNATIC_SCHEMA_DRAFT=1`): all
+structured raw IDs/content/args/finish/usage matched and every valid tool/JSON task improved
+≥19%; schema reason `tool_choice_none`/`no_tools_or_schema` recorded. M6 default (schema
+drafting off) matched stock raw IDs on all 34 gate cases (candidate 0 views,
+`schema_draft_disabled`; same passes), confirming stock-default behavior. Local M5 final
+candidate (97268cab) default-off matched stock IDs on t01/j01/open o01/o05/r03; with
+`LUNATIC_SCHEMA_DRAFT=1` it reproduced schema views and the known open-ended o01/o05
+divergences. M1 Air/M5 isolated rows remain queued/busy; M2 Air was reachable late and its
+queued rows are pending.
 
 M5 Ultra local under the GPU lock (final combined binary 3ba3004… with footprint
 skip-verify graphs, not an isolated Botnet row), five alternating repeats: tool calls
@@ -269,6 +277,15 @@ max RSS 1125→1104 MB, 4B peak 3788–3821→3574–3577 MB, max RSS 3865→383
 0.55–0.71→0.43–0.72 s (0.8B) and 0.97–1.49→0.75–0.86 s (4B), identical greedy hashes,
 first_ms unchanged. Their follow-up M6 PR #424 (separate branch) reports further sidecar and
 NAX GDN prefill gains; not part of this branch's control.
+
+## Upstream synchronization
+
+Upstream advanced from control `ae4568f` through `04483867`; merged into the branch as
+`a9db7401` (GLM-5.3-Flash serving/tools, InklingCuda KV snapshot, Hy-MT3/Vulkan Q6_K XMX,
+catalog/docs changes). The Qwen35 Metal/`gpu_prefill`/kernel paths used by these
+measurements are unchanged by that merge; `cargo check` passes and a fresh
+upstream+logging control binary was built (558efdca…), with local M5 recheck recorded as the
+final integrated control.
 
 ## Related
 
