@@ -16,7 +16,7 @@ Models: `Qwen3.5-0.8B-Q4_K_M.gguf` (SHA-256 `bd258782e35f7f45…`), `Qwen3.5-4B-
 | `loadahead.txt` | Load-ahead loop in `gemv_kq` against the stock loop |
 | `grid-curve.txt`, `kqbench.txt`, `kqbench-engine.txt`, `layoutbench.txt`, `layoutbench-slm.txt`, `occprobe.txt`, `combench.txt` | Kernel microbenchmarks: the engine pipeline's rate against grid size, the real shader from a plain encoder, row-strided against contiguous access, threadgroup memory and concurrency probes |
 | `prefill-cool.txt` | Cool-state `--pp 512` / `--pp 4096` and the FP16 `simdgroup_matrix` matmul reference |
-| `qsc-file.txt`, `pr424.txt`, `info-*.txt` | Server time to ready and footprint with and without a `.qsc` file, and on PR 424 (`bead6bf`) |
+| `qsc-file.txt`, `pr424.txt`, `info-*.txt` | Two server starts that ran with the in-memory layout although a `.qsc` file existed (see the note: file reuse is not measured), the second on PR 424 (`bead6bf`) |
 
 Sources of the microbenchmarks, which compile with `xcrun clang++ -O2 -std=c++17 -framework Metal -framework Foundation <file>.mm`:
 

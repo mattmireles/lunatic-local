@@ -45,7 +45,7 @@ Stock tool, 4B, one measurement every 10 s for 4 minutes 16 s, then idle gaps. A
 
 The streaming read was 88.4 GB/s right after the load and 90.0 GB/s after the recovery. The same binary measured 63 to 72 ms per token during the hot session, with the matvec arm at 60 to 66 ms.
 
-A server makes the same trade: 5 replies of 700 tokens ran at 18.2 to 18.7 tok/s in the hot session and 2 replies at 23.9 to 24.2 tok/s cool, same model, context and prompts ([sustained-summary.txt](receipts/plan-001/m2-air/sustained-summary.txt)).
+A stock server at the same model, context and prompts ran 18.2 to 18.7 tok/s over five 700-token replies in the hot session and 23.9 to 24.2 tok/s over two replies with the GPU cool. The two runs differ in GPU state and possibly in whether burst-lookup drafting was active, which the server log does not record ([sustained-summary.txt](receipts/plan-001/m2-air/sustained-summary.txt)).
 
 ### Root cause
 
@@ -112,12 +112,14 @@ Server rows, stock `serve --ctx 8192`, default path with burst-lookup drafting:
 
 | Model and state | Time to ready | TTFT, 57-token prompt | Footprint after load | Footprint after replies | Decode |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 4B, no `.qsc` file yet, hot | 5.96 s | 583 to 826 ms | 3,397 MB | 3,996 MB after 3,500 tokens | 18.2 to 18.7 tok/s |
-| 4B, `Qwen3.5-4B-Q4_K_M.qsc` present, cool | 2.05 s | 591 to 613 ms | 3,421 MB | 3,661 MB after 1,400 tokens | 23.9 to 24.2 tok/s |
-| 0.8B, hot | 1.11 s | 145 to 170 ms | 931 MB | not sampled | 83 to 246 tok/s per reply |
-| 4B on PR 424 (`bead6bf`), `.qsc` present | 5.16 s | not compared | 3,296 MB | 3,540 MB after 1,400 tokens | not compared |
+| 4B, stock, in-memory weights, hot | 5.96 s | 583 to 826 ms | 3,397 MB | 3,996 MB after 3,500 tokens | 18.2 to 18.7 tok/s |
+| 4B, stock, second run, in-memory weights, cool | 2.05 s | 591 to 613 ms | 3,421 MB | 3,661 MB after 1,400 tokens | 23.9 to 24.2 tok/s |
+| 4B, PR 424 (`bead6bf`), in-memory weights | 5.16 s | 599 ms on the first reply | 3,296 MB | 3,540 MB after 1,400 tokens | not compared |
+| 0.8B, stock, hot | 1.11 s | 145 to 170 ms | 931 MB | not sampled | 83 to 246 tok/s per reply |
 
-`info --ctx 8192` estimates 3.32 GiB for the 4B (weights 2.54, KV 0.25, state 0.05, fixed 0.48) and 1.08 GiB for the 0.8B. With a `.qsc` file present both stock and PR 424 load it. Stock without the file lays the weights out in memory on every start. PR 424's change is to write the file on the first run. Its time to ready with the file present was 5.16 s in one run against 2.05 s for stock, which was not investigated. Burst-lookup drafting gave the 4B server nothing over plain decode on these first replies (24.2 against 25.2 tok/s cool).
+`info --ctx 8192` estimates 3.32 GiB for the 4B (weights 2.54, KV 0.25, state 0.05, fixed 0.48) and 1.08 GiB for the 0.8B.
+
+**Not measured: loading weights from a `.qsc` file.** `sidecar build` wrote `Qwen3.5-4B-Q4_K_M.qsc` (2.73 GB, 426 tensors, align 16384) before the last two 4B rows, and that file was still there afterwards. Both of those server runs nevertheless printed `laid out 2.54 GiB of weights in memory`, the message of the in-memory layout, and their footprints (3.3 to 3.4 GB) hold the weights resident. Why the file was not reused was not established before the machine was restarted: either `LUNATIC_SIDECAR=memory` reached those runs from the shell that launched them, or the file failed the reuse check in `crates/sidecar/src/open.rs`. The two stock rows therefore show two in-memory starts (5.96 s and 2.05 s to ready), not a file against memory. Reuse on this machine is still to measure.
 
 ---
 
