@@ -186,7 +186,8 @@ post-scaling added to `qwen4_mm`. Inkling prefill spends 58% in the grouped expe
   at a 16,035-token state the kernel keeps every pick (no case crosses 0.5; the closest, case 70,
   sits at 0.488 on stock and moves by 0.0007) and the largest probability change is 0.00073. The
   gate's own `flips` field lists eight cases because it compares probabilities for exact equality;
-  none is a decision change. The 8K row in the PR 452 paragraph above was measured on the older head
+  none is a decision change. The path is not exact: any downstream threshold within about 0.0007
+  of a probability can change its pick. The 8K row in the PR 452 paragraph above was measured on the older head
   `42ff7762`, which predates two attention-path fixes, and needs a rerun on the current head before
   the two rows are cited together. The 32K gate and eight-question runs above 8K are still unrun.
 - Coding tier: Qwen4-35B-A3B beyond 30K does not fit this Mac; Qwen3.5-27B at long context is
