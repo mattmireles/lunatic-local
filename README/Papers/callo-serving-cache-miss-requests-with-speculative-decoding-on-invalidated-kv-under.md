@@ -20,6 +20,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — F · How many useful tokens does a proposal buy after all its costs?
 - [Aborted but Not Forgotten: KV-Cache Retention Breaks Rollback Consistency in Language Agents](./aborted-but-not-forgotten-kv-cache-retention-breaks-rollback-consistency-in-language.md) — Distinguish invalidating a prefix from reusing it only as draft evidence.
+- **Papers:** [Accelerating Large Language Model Decoding with Speculative Sampling](./accelerating-large-language-model-decoding-with-speculative-sampling.md) — cited in references (arXiv:2302.01318)
 
 ---
 

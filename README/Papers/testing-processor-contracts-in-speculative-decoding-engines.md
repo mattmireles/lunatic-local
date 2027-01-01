@@ -23,6 +23,13 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Correctness Forensics for Batch Speculative Decoding: Diagnosing the Ragged Tensor Problem](./correctness-forensics-for-batch-speculative-decoding-diagnosing-the-ragged-tensor.md) — Check reproducibility beyond a one-token or aggregate throughput comparison.
 - [Total Variation Distance Estimation in Autoregressive Models](./total-variation-distance-estimation-in-autoregressive-models.md) — Distinguish proof of a sampling law from a numerical test of an implementation.
 - [Accelerating Large Language Model Decoding with Speculative Sampling](./accelerating-large-language-model-decoding-with-speculative-sampling.md) — Distinguish proof of a sampling law from a numerical test of an implementation.
+- **Papers:** [Lossless but Not Free: An Empirical Anatomy of Speculative Decoding on Consumer Hardware](./lossless-but-not-free-an-empirical-anatomy-of-speculative-decoding-on-consumer.md) — cited in references (arXiv:2607.17283)
+- **Papers:** [A Calibrated Instrument for Measuring How Inference Optimizations Affect Output Quality](./2026-kaplan-calibrated-instrument-measuring-how-inference-optimizations.md) — cited in references (arXiv:2609.18005)
+- **Papers:** [DiFR: Inference Verification Despite Nondeterminism](./2025-karvonen-difr-inference-verification-despite-nondeterminism.md) — cited in references (arXiv:2511.20621)
+- **Papers:** [An Empirical Study of Speculative Decoding on Software Engineering Tasks](./an-empirical-study-of-speculative-decoding-on-software-engineering-tasks.md) — cited in references (arXiv:2604.26469)
+- **Papers:** [A First Look at Bugs in LLM Inference Engines](./2026-liu-first-look-bugs-llm-inference-engines.md) — cited in references (arXiv:2506.09713)
+- **Papers:** [Inference with Reference: Lossless Acceleration of Large Language Models](./inference-with-reference-lossless-acceleration-of-large-language-models.md) — cited in references (arXiv:2304.04487)
+- **Papers:** [Continuous Discovery of Vulnerabilities in LLM Serving Systems with Fuzzing](./2026-zhao-continuous-discovery-vulnerabilities-llm-serving-systems.md) — cited in references (arXiv:2605.11202)
 
 ---
 

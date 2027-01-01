@@ -21,6 +21,11 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — C · How does verification cost change with the row count and commit path?
 - [Plan 001](../Plans/001-inference-throughput-and-latency-plan.md) — Count newly activated expert bytes across verification rows.
 - [Efficient MoE Serving in the Memory-Bound Regime: Balance Activated Experts, Not Tokens](./efficient-moe-serving-in-the-memory-bound-regime-balance-activated-experts-not.md) — Count the union of activated experts when widening a batch or tree.
+- **Papers:** [Accelerating Large Language Model Decoding with Speculative Sampling](./accelerating-large-language-model-decoding-with-speculative-sampling.md) — cited in references (arXiv:2302.01318)
+- **Papers:** [Lossless but Not Free: An Empirical Anatomy of Speculative Decoding on Consumer Hardware](./lossless-but-not-free-an-empirical-anatomy-of-speculative-decoding-on-consumer.md) — cited in references (arXiv:2607.17283)
+- **Papers:** [MonoMoE: An Efficient Fused Mega-kernel for Quantized MoE Decoding](./monomoe-an-efficient-fused-mega-kernel-for-quantized-moe-decoding.md) — cited in references (arXiv:2609.04244)
+- **Papers:** [Opportunistic Expert Activation: Batch-Aware Expert Routing for Faster Decode Without Retraining](./opportunistic-expert-activation-batch-aware-expert-routing-for-faster-decode-without.md) — cited in references (arXiv:2511.02237)
+- **Papers:** [Utility-Driven Speculative Decoding for Mixture-of-Experts](./utility-driven-speculative-decoding-for-mixture-of-experts.md) — cited in references (arXiv:2506.20675)
 
 ---
 

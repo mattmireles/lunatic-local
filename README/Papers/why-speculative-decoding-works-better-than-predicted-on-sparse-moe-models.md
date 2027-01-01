@@ -22,6 +22,8 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — C · How does verification cost change with the row count and commit path?
 - [Efficient MoE Serving in the Memory-Bound Regime: Balance Activated Experts, Not Tokens](./efficient-moe-serving-in-the-memory-bound-regime-balance-activated-experts-not.md) — Count the union of activated experts when widening a batch or tree.
 - [AcceptMoE: Commitment-Weighted Self-Sizing Verifier Expert Sets for Efficient MoE Speculative Decoding](./acceptmoe-commitment-weighted-self-sizing-verifier-expert-sets-for-efficient-moe.md) — Count the union of activated experts when widening a batch or tree.
+- **Papers:** [SPEED-Bench: A Unified and Diverse Benchmark for Speculative Decoding](./speed-bench-a-unified-and-diverse-benchmark-for-speculative-decoding.md) — cited in references (arXiv:2604.09557)
+- **Papers:** [Accelerating Large Language Model Decoding with Speculative Sampling](./accelerating-large-language-model-decoding-with-speculative-sampling.md) — cited in references (arXiv:2302.01318)
 
 ---
 

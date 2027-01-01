@@ -22,6 +22,10 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [When Quantization Is Free: An int4 KV Cache That Outruns fp16 on Apple Silicon](./when-quantization-is-free-an-int4-kv-cache-that-outruns-fp16-on-apple-silicon.md) — Distinguish reduced KV traffic from the additional cost of reconstructing it.
 - [GAAC: Lossless KV Compression for Bandwidth-Efficient LLM Inference on Personal Devices](./gaac-lossless-kv-compression-for-bandwidth-efficient-llm-inference-on-personal.md) — Distinguish reduced KV traffic from the additional cost of reconstructing it.
+- **Papers:** [BiTonic: Unlocking NVFP4 KV Cache for Long-Context LLM Decoding on FP8 Tensor Cores](./bitonic-unlocking-nvfp4-kv-cache-for-long-context-llm-decoding-on-fp8-tensor-cores.md) — cites this paper (arXiv:2611.09722)
+- **Papers:** [Faster than FP8 Without FP4 Hardware: 4-bit KV-Cache Decoding on Hopper GPUs](./faster-than-fp8-without-fp4-hardware-4-bit-kv-cache-decoding-on-hopper-gpus.md) — cites this paper (arXiv:2611.09722)
+- **Papers:** [MARLIN: Mixed-Precision Auto-Regressive Parallel Inference on Large Language Models](./marlin-mixed-precision-auto-regressive-parallel-inference-on-large-language-models.md) — cited in references (DOI 10.1145/3710848.3710871)
+- **Papers:** [Fast Matrix Multiplications for Lookup Table-Quantized LLMs](./fast-matrix-multiplications-for-lookup-table-quantized-llms.md) — cited in references (DOI 10.18653/v1/2024.findings-emnlp.724)
 
 ---
 

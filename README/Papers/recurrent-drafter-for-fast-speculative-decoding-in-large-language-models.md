@@ -21,6 +21,11 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — C · How does verification cost change with the row count and commit path?
 - [Speculative Decoding Meets Quantization: Compatibility Evaluation and Hierarchical Framework Design](./speculative-decoding-meets-quantization-compatibility-evaluation-and-hierarchical.md) — Compare verification widths only after naming hardware, precision and timing boundary.
 - [Beneath the Tokens: A Performance Engineering Study of Multi-Token Prediction in GPU-Accelerated LLM Inference](./beneath-the-tokens-a-performance-engineering-study-of-multi-token-prediction-in-gpu.md) — Compare verification widths only after naming hardware, precision and timing boundary.
+- **Papers:** [Cross-Family Speculative Decoding for Polish Language Models on Apple Silicon: An Empirical Evaluation of Bielik 11B with UAG-Extended MLX-LM](./cross-family-speculative-decoding-for-polish-language-models-on-apple-silicon.md) — cites this paper (arXiv:2403.09919)
+- **Papers:** [EAGLE-2: Faster Inference of Language Models with Dynamic Draft Trees](./eagle-2-faster-inference-of-language-models-with-dynamic-draft-trees.md) — cites this paper (arXiv:2403.09919)
+- **Papers:** [H-Spec: Parallel Speculative Decoding Without a Drafter-Side KV Cache](./h-spec-parallel-speculative-decoding-without-a-drafter-side-kv-cache.md) — cites this paper (arXiv:2403.09919)
+- **Papers:** [Utility-Driven Speculative Decoding for Mixture-of-Experts](./utility-driven-speculative-decoding-for-mixture-of-experts.md) — cites this paper (arXiv:2403.09919)
+- **Papers:** [Where Draft Trees Lose Target Mass: Exit-Guided Speculative Decoding](./where-draft-trees-lose-target-mass-exit-guided-speculative-decoding.md) — cites this paper (arXiv:2403.09919)
 
 ---
 

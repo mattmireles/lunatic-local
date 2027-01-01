@@ -22,6 +22,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [SGLang: Efficient Execution of Structured Language Model Programs](./sglang-efficient-execution-of-structured-language-model-programs.md) — Compare prefix locality with readiness, load balance and latency constraints.
 - [MemServe: Flexible Mem Pool for Building Disaggregated LLM Serving with Caching](./memserve-flexible-mem-pool-for-building-disaggregated-llm-serving-with-caching.md) — Compare prefix locality with readiness, load balance and latency constraints.
+- **Papers:** [Runtime-Certified Bounded-Error Quantized Attention](./2026-calver-runtime-certified-bounded-error-quantized-attention.md) — cites this paper (arXiv:2602.06072)
 
 ---
 

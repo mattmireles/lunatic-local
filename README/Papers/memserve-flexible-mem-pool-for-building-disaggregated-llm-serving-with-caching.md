@@ -21,6 +21,15 @@ The arXiv record says “MemServe: Context Caching for Disaggregated LLM Serving
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [PackInfer: Compute- and I/O-Efficient Attention for Batched LLM Inference](./packinfer-compute-and-i-o-efficient-attention-for-batched-llm-inference.md) — Compare prefix locality with readiness, load balance and latency constraints.
 - [BatchLLM: Optimizing Large Batched LLM Inference with Global Prefix Sharing and Throughput-oriented Token Batching](./batchllm-optimizing-large-batched-llm-inference-with-global-prefix-sharing.md) — Compare prefix locality with readiness, load balance and latency constraints.
+- **Papers:** [Rethinking AI Cloud Infrastructure for Agentic Serving Systems with the Aries Experimentation Framework](./2026-park-rethinking-ai-cloud-infrastructure-agentic-serving.md) — cites this paper (arXiv:2406.17565)
+- **Papers:** [Preserving Provenance in Shared KV Caches for LLM Serving](./2026-song-preserving-provenance-shared-kv-caches-llm.md) — cites this paper (arXiv:2406.17565)
+- **Papers:** [CoDec: Prefix-Shared Decoding Kernel for LLMs](./codec-prefix-shared-decoding-kernel-for-llms.md) — cites this paper (arXiv:2406.17565)
+- **Papers:** [Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve](./taming-throughput-latency-tradeoff-in-llm-inference-with-sarathi-serve.md) — cited in references (arXiv:2403.02310)
+- **Papers:** [SARATHI: Efficient LLM Inference by Piggybacking Decodes with Chunked Prefills](./sarathi-efficient-llm-inference-by-piggybacking-decodes-with-chunked-prefills.md) — cited in references (arXiv:2308.16369)
+- **Papers:** [Inference without Interference: Disaggregate LLM Inference for Mixed Downstream Workloads](./inference-without-interference-disaggregate-llm-inference-for-mixed-downstream.md) — cited in references (arXiv:2401.11181)
+- **Papers:** [Splitwise: Efficient Generative LLM Inference Using Phase Splitting](./splitwise-efficient-generative-llm-inference-using-phase-splitting.md) — cited in references (arXiv:2311.18677)
+- **Papers:** [SGLang: Efficient Execution of Structured Language Model Programs](./sglang-efficient-execution-of-structured-language-model-programs.md) — cited in references (arXiv:2312.07104)
+- **Papers:** [Preble: Efficient Distributed Prompt Scheduling for LLM Serving](./preble-efficient-distributed-prompt-scheduling-for-llm-serving.md) — cites this paper (arXiv:2406.17565)
 
 ---
 

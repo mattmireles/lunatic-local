@@ -20,6 +20,8 @@ The ACM record uses a changed title, “Benchmarking and Characterization of Lar
 
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [Evaluating the Applicability of LLM Inference Optimizations on Apple Silicon](./evaluating-the-applicability-of-llm-inference-optimizations-on-apple-silicon.md) — Separate Metal matrix throughput from one-row memory and dispatch costs.
+- **Papers:** [BaseRT: Best-in-Class LLM Inference on Apple Silicon via Native Metal](./basert-best-in-class-llm-inference-on-apple-silicon-via-native-metal.md) — cites this paper (arXiv:2508.08531)
+- **Papers:** [Integer-Exact Microscaling: Accurate 4-Bit Weight Formats for INT8 Matrix Units](./integer-exact-microscaling-accurate-4-bit-weight-formats-for-int8-matrix-units.md) — cites this paper (arXiv:2508.08531)
 
 ---
 

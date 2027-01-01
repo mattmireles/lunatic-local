@@ -21,6 +21,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [Hydragen: High-Throughput LLM Inference with Shared Prefixes](./hydragen-high-throughput-llm-inference-with-shared-prefixes.md) — Compare reuse inside shared-prefix attention, distinct from prompt reuse.
+- **Papers:** [BatchLLM: Optimizing Large Batched LLM Inference with Global Prefix Sharing and Throughput-oriented Token Batching](./batchllm-optimizing-large-batched-llm-inference-with-global-prefix-sharing.md) — cited in references (arXiv:2412.03594)
 
 ---
 

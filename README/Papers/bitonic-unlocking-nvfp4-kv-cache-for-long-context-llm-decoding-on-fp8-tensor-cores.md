@@ -21,6 +21,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [Dovetail: Enabling FP4 KV Cache for Efficient LLM Serving on FP8-Capable GPUs](./dovetail-enabling-fp4-kv-cache-for-efficient-llm-serving-on-fp8-capable-gpus.md) — Distinguish reduced KV traffic from the additional cost of reconstructing it.
 - [Double KV Cache Optimization on Apple Silicon: Block-FP4, Radial Quantization, and Fused Metal Kernels](./double-kv-cache-optimization-on-apple-silicon-block-fp4-radial-quantization.md) — Distinguish reduced KV traffic from the additional cost of reconstructing it.
+- **Papers:** [FOSCAR: Accelerating Decode Attention over 2- and 4-Bit KV Caches through Affine Folding](./foscar-accelerating-decode-attention-over-2-and-4-bit-kv-caches-through-affine.md) — cited in references (arXiv:2611.09722)
 
 ---
 

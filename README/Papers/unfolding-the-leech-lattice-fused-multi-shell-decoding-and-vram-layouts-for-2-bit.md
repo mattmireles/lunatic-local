@@ -22,6 +22,16 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [XOR-Trellis: Ultra-Low-Complexity Dequantization and Curvature-Aware Hadamard-Free LLM Quantization](./xor-trellis-ultra-low-complexity-dequantization-and-curvature-aware-hadamard-free.md) — Compare reconstruction work per consumed compressed weight.
 - [PRQ: Vector Quantization with Pseudo-Random Implicit Codebooks](./prq-vector-quantization-with-pseudo-random-implicit-codebooks.md) — Compare reconstruction work per consumed compressed weight.
 - [From Memory Savings to Decoding Speedups: Lossless Compression of LLM Weights and KV Cache](./from-memory-savings-to-decoding-speedups-lossless-compression-of-llm-weights-and-kv.md) — Compare arithmetic required per compressed byte with measured reconstruction rates.
+- **Papers:** [Extreme Compression of Large Language Models via Additive Quantization](./extreme-compression-of-large-language-models-via-additive-quantization.md) — cited in references (arXiv:2401.06118)
+- **Papers:** [GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers](./gptq-accurate-post-training-quantization-for-generative-pre-trained-transformers.md) — cited in references (arXiv:2210.17323)
+- **Papers:** [MARLIN: Mixed-Precision Auto-Regressive Parallel Inference on Large Language Models](./marlin-mixed-precision-auto-regressive-parallel-inference-on-large-language-models.md) — cited in references (arXiv:2408.11743)
+- **Papers:** [Fast Matrix Multiplications for Lookup Table-Quantized LLMs](./fast-matrix-multiplications-for-lookup-table-quantized-llms.md) — cited in references (arXiv:2407.10960)
+- **Papers:** [SqueezeLLM: Dense-and-Sparse Quantization](./squeezellm-dense-and-sparse-quantization.md) — cited in references (arXiv:2306.07629)
+- **Papers:** [AWQ: Activation-aware Weight Quantization for On-Device LLM Compression and Acceleration](./awq-activation-aware-weight-quantization-for-on-device-llm-compression.md) — cited in references (arXiv:2306.00978)
+- **Papers:** [VPTQ: Extreme Low-bit Vector Post-Training Quantization for Large Language Models](./vptq-extreme-low-bit-vector-post-training-quantization-for-large-language-models.md) — cited in references (arXiv:2409.17066)
+- **Papers:** [LUT-GEMM: Quantized Matrix Multiplication based on LUTs for Efficient Inference in Large-Scale Generative Language Models](./lut-gemm-quantized-matrix-multiplication-based-on-luts-for-efficient-inference.md) — cited in references (arXiv:2206.09557)
+- **Papers:** [QuIP#: Even Better LLM Quantization with Hadamard Incoherence and Lattice Codebooks](./quip-even-better-llm-quantization-with-hadamard-incoherence-and-lattice-codebooks.md) — cited in references (arXiv:2402.04396)
+- **Papers:** [QTIP: Quantization with Trellises and Incoherence Processing](./qtip-quantization-with-trellises-and-incoherence-processing.md) — cited in references (arXiv:2406.11235)
 
 ---
 

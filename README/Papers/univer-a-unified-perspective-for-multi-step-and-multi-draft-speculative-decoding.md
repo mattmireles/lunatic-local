@@ -21,6 +21,9 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — D · What sampling or numerical contract must verification preserve?
 - [QuotaAccept: Exact and Optimal Sequential Verification for Multi-Candidate Speculative Decoding](./quotaaccept-exact-and-optimal-sequential-verification-for-multi-candidate.md) — Compare residual mass after rejecting earlier candidates.
 - [RheoSampling: Resolving the One-Hot Dilemma in Stochastic Dynamic-Tree Speculative Decoding](./rheosampling-resolving-the-one-hot-dilemma-in-stochastic-dynamic-tree-speculative.md) — Compare residual mass after rejecting earlier candidates.
+- **Papers:** [Accelerating Large Language Model Decoding with Speculative Sampling](./accelerating-large-language-model-decoding-with-speculative-sampling.md) — cited in references (arXiv:2302.01318)
+- **Papers:** [Recursive Speculative Decoding: Accelerating LLM Inference via Sampling Without Replacement](./recursive-speculative-decoding-accelerating-llm-inference-via-sampling-without.md) — cited in references (arXiv:2402.14160)
+- **Papers:** [Global Resolution: Optimal Multi-Draft Speculative Sampling via Convex Minimization](./global-resolution-optimal-multi-draft-speculative-sampling-via-convex-minimization.md) — cited in references (arXiv:2511.15898)
 
 ---
 

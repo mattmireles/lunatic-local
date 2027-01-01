@@ -21,6 +21,12 @@ The last two names on the arXiv record are in the opposite order to the proceedi
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [LUT-GEMM: Quantized Matrix Multiplication based on LUTs for Efficient Inference in Large-Scale Generative Language Models](./lut-gemm-quantized-matrix-multiplication-based-on-luts-for-efficient-inference.md) — Compare the cost of table lookup versus explicit dequantization.
 - [Fast Matrix Multiplications for Lookup Table-Quantized LLMs](./fast-matrix-multiplications-for-lookup-table-quantized-llms.md) — Compare the cost of table lookup versus explicit dequantization.
+- **Papers:** [Extracting a Bit More from Microscaling Formats](./extracting-a-bit-more-from-microscaling-formats.md) — cites this paper (arXiv:2025.00112)
+- **Papers:** [Extreme Compression of Large Language Models via Additive Quantization](./extreme-compression-of-large-language-models-via-additive-quantization.md) — cited in references (arXiv:2401.06118)
+- **Papers:** [GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers](./gptq-accurate-post-training-quantization-for-generative-pre-trained-transformers.md) — cited in references (arXiv:2210.17323)
+- **Papers:** [QServe: W4A8KV4 Quantization and System Co-design for Efficient LLM Serving](./qserve-w4a8kv4-quantization-and-system-co-design-for-efficient-llm-serving.md) — cited in references (arXiv:2405.04532)
+- **Papers:** [QuIP#: Even Better LLM Quantization with Hadamard Incoherence and Lattice Codebooks](./quip-even-better-llm-quantization-with-hadamard-incoherence-and-lattice-codebooks.md) — cited in references (arXiv:2402.04396)
+- **Papers:** [SGLang: Efficient Execution of Structured Language Model Programs](./sglang-efficient-execution-of-structured-language-model-programs.md) — cited in references (arXiv:2312.07104)
 
 ---
 

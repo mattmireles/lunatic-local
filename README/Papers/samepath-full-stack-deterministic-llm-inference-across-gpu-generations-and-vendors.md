@@ -21,6 +21,7 @@ Matching the distribution does not by itself reproduce a fixed seed. Compare the
 - [Paper index](./README.md) — D · What sampling or numerical contract must verification preserve?
 - [Zero Entropy Speculative Decoding](./zero-entropy-speculative-decoding.md) — Contrast shared random draws with equality in distribution.
 - [Watermarkable Multi-Draft Speculative Sampling via Poisson Processes](./watermarkable-multi-draft-speculative-sampling-via-poisson-processes.md) — Contrast shared random draws with equality in distribution.
+- **Papers:** [What Must Match for Reproducible Speculative Decoding? Auditing Tokens, Target State, and Draft Trees](./what-must-match-for-reproducible-speculative-decoding-auditing-tokens-target-state.md) — cites this paper (arXiv:2612.11575)
 
 ---
 

@@ -23,6 +23,14 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Search brief](../Guides/.briefs/hybrid-inference-serving-find-papers-brief.md) — Which state must survive restoration or rollback?
 - [The Mamba in the Llama: Distilling and Accelerating Hybrid Models](./the-mamba-in-the-llama-distilling-and-accelerating-hybrid-models.md) — Compare accepted-input replay with snapshot restore and deferred state writes.
 - [Fast Weight Attention for Continual Learning](./fast-weight-attention-for-continual-learning.md) — Appendix C.7 distinguishes a carried matrix from the additional input history a sliding update needs.
+- **Papers:** [Cannot Forget, Cannot Stop: Rounding to Nearest Stalls the Recurrent State of Hybrid Reasoning Models](./2026-qin-cannot-forget-cannot-stop-rounding-nearest.md) — cites this paper (arXiv:2610.13778)
+- **Papers:** [FrontierReplay: Split-Free Exact Prefix Caching for Hybrid Language Models](./frontierreplay-split-free-exact-prefix-caching-for-hybrid-language-models.md) — cites this paper (arXiv:2610.13778)
+- **Papers:** [GDNShift: Bitwise Consistency and Performance Trade-offs in Live Migration of Gated DeltaNet Requests](./gdnshift-bitwise-consistency-and-performance-trade-offs-in-live-migration-of-gated.md) — cites this paper (arXiv:2610.13778)
+- **Papers:** [PASTree: Pairwise-Scored Tree-Based Speculative Decoding for Block-Parallel Drafters](./pastree-pairwise-scored-tree-based-speculative-decoding-for-block-parallel-drafters.md) — cites this paper (arXiv:2610.13778)
+- **Papers:** [Shallow Encoding Emits Deep Memories](./shallow-encoding-emits-deep-memories.md) — cites this paper (arXiv:2610.13778)
+- **Papers:** [SinkState: On-the-Fly SVD of Recurrent States for Efficient Hybrid LLM Serving](./sinkstate-on-the-fly-svd-of-recurrent-states-for-efficient-hybrid-llm-serving.md) — cites this paper (arXiv:2610.13778)
+- **Papers:** [Spool: Low-Latency Streaming Inference for Hybrid Vision-Language Models](./spool-low-latency-streaming-inference-for-hybrid-vision-language-models.md) — cites this paper (arXiv:2610.13778)
+- **Papers:** [TurboDecode: Ultra-Wide Speculative Decoding for Hybrid Recurrent Language Models](./turbodecode-ultra-wide-speculative-decoding-for-hybrid-recurrent-language-models.md) — cites this paper (arXiv:2610.13778)
 
 ---
 

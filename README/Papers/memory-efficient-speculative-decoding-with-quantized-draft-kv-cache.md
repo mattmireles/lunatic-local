@@ -21,6 +21,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — F · How many useful tokens does a proposal buy after all its costs?
 - [QuantSpec: Self-Speculative Decoding with Hierarchical Quantized KV Cache](./quantspec-self-speculative-decoding-with-hierarchical-quantized-kv-cache.md) — Compare the cost and accuracy of compressed or bounded draft caches.
 - [Windowed-MTP: Removing the Full-Context Draft-KV Tax at Million-Token Context](./windowed-mtp-removing-the-full-context-draft-kv-tax-at-million-token-context.md) — Compare the cost and accuracy of compressed or bounded draft caches.
+- **Papers:** [Accelerating Large Language Model Decoding with Speculative Sampling](./accelerating-large-language-model-decoding-with-speculative-sampling.md) — cited in references (arXiv:2302.01318)
 
 ---
 

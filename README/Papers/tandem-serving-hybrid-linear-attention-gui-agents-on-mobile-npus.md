@@ -21,6 +21,9 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — A · Which state must survive restoration or rollback?
 - [Cost-Efficient Large Language Model Serving for Multi-turn Conversations with CachedAttention](./cost-efficient-large-language-model-serving-for-multi-turn-conversations.md) — Compare reuse value with the cost of storing or restoring a prefix.
 - [CacheFlow: Efficient LLM Serving via Automated 3D-Parallel KV Cache Restoration](./cacheflow-efficient-llm-serving-via-automated-3d-parallel-kv-cache-restoration.md) — Compare reuse value with the cost of storing or restoring a prefix.
+- **Papers:** [Obligo: Serving Hybrid LLM Agents via Recovery Obligations](./obligo-serving-hybrid-llm-agents-via-recovery-obligations.md) — cites this paper (arXiv:2610.26660)
+- **Papers:** [Sparse Prefix Caching for Hybrid and Recurrent LLM Serving](./sparse-prefix-caching-for-hybrid-and-recurrent-llm-serving.md) — cited in references (arXiv:2605.05219)
+- **Papers:** [T-MAN: Enabling End-to-End Low-Bit LLM Inference on NPUs via Unified Table Lookup](./t-man-enabling-end-to-end-low-bit-llm-inference-on-npus-via-unified.md) — cited in references (arXiv:2511.11248)
 
 ---
 

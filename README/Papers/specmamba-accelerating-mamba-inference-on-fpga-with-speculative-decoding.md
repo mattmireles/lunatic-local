@@ -20,6 +20,8 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — C · How does verification cost change with the row count and commit path?
 - [TreeStack: Bounded-State Tree Verification for Language Models with Recurrent Layers](./treestack-bounded-state-tree-verification-for-language-models-with-recurrent-layers.md) — Separate candidate state from committed recurrent updates.
+- **Papers:** [LumoTree: Path-Parallel Speculative Verification for Hybrid Language Models](./lumotree-path-parallel-speculative-verification-for-hybrid-language-models.md) — cites this paper (arXiv:2509.19873)
+- **Papers:** [Pando: Noise-Coupled Parallel Draft Trees for Efficient Edge Speculative Decoding](./pando-noise-coupled-parallel-draft-trees-for-efficient-edge-speculative-decoding.md) — cites this paper (arXiv:2509.19873)
 
 ---
 

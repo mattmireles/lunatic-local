@@ -20,6 +20,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [Bifurcated Attention: Accelerating Massively Parallel Decoding with Shared Prefixes in LLMs](./bifurcated-attention-accelerating-massively-parallel-decoding-with-shared-prefixes.md) — Compare reuse inside shared-prefix attention, distinct from prompt reuse.
+- **Papers:** [Twig: Parallel and Memory-Efficient Tree Speculative Decoding for Hybrid-Attention LLMs](./twig-parallel-and-memory-efficient-tree-speculative-decoding-for-hybrid-attention.md) — cites this paper (DOI 10.1145/3779212.3790200)
 
 ---
 

@@ -21,6 +21,15 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [T-MAN: Enabling End-to-End Low-Bit LLM Inference on NPUs via Unified Table Lookup](./t-man-enabling-end-to-end-low-bit-llm-inference-on-npus-via-unified.md) — Separate measured kernels from hardware proposals and simulation.
 - [MixPE: Quantization and Hardware Co-design for Efficient LLM Inference](./mixpe-quantization-and-hardware-co-design-for-efficient-llm-inference.md) — Separate measured kernels from hardware proposals and simulation.
+- **Papers:** [SARATHI: Efficient LLM Inference by Piggybacking Decodes with Chunked Prefills](./sarathi-efficient-llm-inference-by-piggybacking-decodes-with-chunked-prefills.md) — cited in references (arXiv:2308.16369)
+- **Papers:** [GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers](./gptq-accurate-post-training-quantization-for-generative-pre-trained-transformers.md) — cited in references (arXiv:2210.17323)
+- **Papers:** [QServe: W4A8KV4 Quantization and System Co-design for Efficient LLM Serving](./qserve-w4a8kv4-quantization-and-system-co-design-for-efficient-llm-serving.md) — cited in references (arXiv:2405.04532)
+- **Papers:** [VPTQ: Extreme Low-bit Vector Post-Training Quantization for Large Language Models](./vptq-extreme-low-bit-vector-post-training-quantization-for-large-language-models.md) — cited in references (arXiv:2409.17066)
+- **Papers:** [LUT Tensor Core: A Software-Hardware Co-Design for LUT-Based Low-Bit LLM Inference](./lut-tensor-core-a-software-hardware-co-design-for-lut-based-low-bit-llm.md) — cited in references (arXiv:2408.06003)
+- **Papers:** [CodeGEMM: A Codebook-Centric Approach to Efficient GEMM in Quantized LLMs](./codegemm-a-codebook-centric-approach-to-efficient-gemm-in-quantized-llms.md) — cited in references (arXiv:2512.17970)
+- **Papers:** [Splitwise: Efficient Generative LLM Inference Using Phase Splitting](./splitwise-efficient-generative-llm-inference-using-phase-splitting.md) — cited in references (arXiv:2024.00019)
+- **Papers:** [QuIP#: Even Better LLM Quantization with Hadamard Incoherence and Lattice Codebooks](./quip-even-better-llm-quantization-with-hadamard-incoherence-and-lattice-codebooks.md) — cited in references (arXiv:2402.04396)
+- **Papers:** [Extracting a Bit More from Microscaling Formats](./extracting-a-bit-more-from-microscaling-formats.md) — cites this paper (arXiv:2026.00102)
 
 ---
 

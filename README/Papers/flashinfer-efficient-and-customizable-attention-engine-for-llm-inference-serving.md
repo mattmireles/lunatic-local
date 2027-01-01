@@ -20,6 +20,19 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [SpecInfer: Accelerating Large Language Model Serving with Tree-based Speculative Inference and Verification](./specinfer-accelerating-large-language-model-serving-with-tree-based-speculative.md) — Identify the actual shared attention reads and isolation masks.
+- **Papers:** [FoldAttention: Declared-Reference Softmax for Fast Decode and Deterministic Backward](./2026-achanta-foldattention-declared-reference-softmax-fast-decode.md) — cites this paper (arXiv:2501.01005)
+- **Papers:** [Attention to Detail: Evaluating Energy, Performance, and Accuracy Trade-offs Across vLLM Configurations](./2026-zine-attention-detail-evaluating-energy-performance-accuracy.md) — cites this paper (arXiv:2501.01005)
+- **Papers:** [Faster than FP8 Without FP4 Hardware: 4-bit KV-Cache Decoding on Hopper GPUs](./faster-than-fp8-without-fp4-hardware-4-bit-kv-cache-decoding-on-hopper-gpus.md) — cites this paper (arXiv:2501.01005)
+- **Papers:** [Medusa: Simple LLM Inference Acceleration Framework with Multiple Decoding Heads](./medusa-simple-llm-inference-acceleration-framework-with-multiple-decoding-heads.md) — cited in references (arXiv:2401.10774)
+- **Papers:** [Sequoia: Scalable and Robust Speculative Decoding](./sequoia-scalable-and-robust-speculative-decoding.md) — cited in references (arXiv:2402.12374)
+- **Papers:** [Hydragen: High-Throughput LLM Inference with Shared Prefixes](./hydragen-high-throughput-llm-inference-with-shared-prefixes.md) — cited in references (arXiv:2402.05099)
+- **Papers:** [SGLang: Efficient Execution of Structured Language Model Programs](./sglang-efficient-execution-of-structured-language-model-programs.md) — cited in references (arXiv:2312.07104)
+- **Papers:** [ChunkAttention: Efficient Self-Attention with Prefix-Aware KV Cache and Two-Phase Partition](./chunkattention-efficient-self-attention-with-prefix-aware-kv-cache-and-two-phase.md) — cited in references (DOI 10.18653/v1/2024.acl-long.623)
+- **Papers:** [RelayAttention for Efficient Large Language Model Serving with Long System Prompts](./relayattention-for-efficient-large-language-model-serving-with-long-system-prompts.md) — cited in references (DOI 10.18653/v1/2024.acl-long.270)
+- **Papers:** [Nexus:Proactive Intra-GPU Disaggregation of Prefill and Decode in LLM Serving](./nexus-proactive-intra-gpu-disaggregation-of-prefill-and-decode-in-llm-serving.md) — cites this paper (arXiv:2501.01005)
+- **Papers:** [SonicSampler: Unified Tile-Aware Kernels for LLM Sampling and Speculative Verification](./sonicsampler-unified-tile-aware-kernels-for-llm-sampling-and-speculative.md) — cites this paper (arXiv:2501.01005)
+- **Papers:** [Speculative Speculative Decoding](./speculative-speculative-decoding.md) — cites this paper (arXiv:2501.01005)
+- **Papers:** [Tokens in the Bank: Cumulative Deadlines and Slack Reserves for Chunked-Prefill LLM Serving](./tokens-in-the-bank-cumulative-deadlines-and-slack-reserves-for-chunked-prefill-llm.md) — cites this paper (arXiv:2501.01005)
 
 ---
 

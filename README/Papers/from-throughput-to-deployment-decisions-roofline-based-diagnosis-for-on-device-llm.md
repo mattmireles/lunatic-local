@@ -22,6 +22,8 @@ Expand a figure to see its extracted plot labels. These preserve the PDF text la
 - [GGUF-Metadata Prediction of Single-Sequence llama.cpp Throughput Across Three Systems](./gguf-metadata-prediction-of-single-sequence-llama-cpp-throughput-across-three.md) — Distinguish useful-byte models, runtime effects and actual traffic measurements.
 - [Benchmarking LLM Inference on Desktop-Scale NVIDIA Grace Blackwell Clusters](./benchmarking-llm-inference-on-desktop-scale-nvidia-grace-blackwell-clusters.md) — Distinguish useful-byte models, runtime effects and actual traffic measurements.
 - [MELTing Point: Mobile Evaluation of Language Transformers](./melting-point-mobile-evaluation-of-language-transformers.md) — Relate device traces to a model of the limiting resource.
+- **Papers:** [GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers](./gptq-accurate-post-training-quantization-for-generative-pre-trained-transformers.md) — cited in references (arXiv:2210.17323)
+- **Papers:** [MLPerf Inference Benchmark](./2020-reddi-mlperf-inference-benchmark.md) — cited in references (arXiv:1911.02549)
 
 ---
 

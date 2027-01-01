@@ -20,6 +20,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — A · Which state must survive restoration or rollback?
 - [SinkState: On-the-Fly SVD of Recurrent States for Efficient Hybrid LLM Serving](./sinkstate-on-the-fly-svd-of-recurrent-states-for-efficient-hybrid-llm-serving.md) — Distinguish compressed checkpoint storage from the live state used for updates.
+- **Papers:** [DeltaLog: Deferred Materialization of Recurrent States for Linear Attention Decoding](./deltalog-deferred-materialization-of-recurrent-states-for-linear-attention-decoding.md) — cited in references (arXiv:2608.15533)
 
 ---
 

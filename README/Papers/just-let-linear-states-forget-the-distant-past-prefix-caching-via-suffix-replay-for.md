@@ -21,6 +21,15 @@ This work shares authors and a replay mechanism with Tail-Replay but has its own
 - [Paper index](./README.md) — A · Which state must survive restoration or rollback?
 - [Tail-Replay: Escaping the Curse of Linear Attention in Prefix Caching for Hybrid LLMs](./tail-replay-escaping-the-curse-of-linear-attention-in-prefix-caching-for-hybrid-llms.md) — Compare reconstructing a segment with approximating an unavailable earlier state.
 - [FrontierReplay: Split-Free Exact Prefix Caching for Hybrid Language Models](./frontierreplay-split-free-exact-prefix-caching-for-hybrid-language-models.md) — Compare reconstructing a segment with approximating an unavailable earlier state.
+- **Papers:** [Cost-Efficient Large Language Model Serving for Multi-turn Conversations with CachedAttention](./cost-efficient-large-language-model-serving-for-multi-turn-conversations.md) — cited in references (arXiv:2403.19708)
+- **Papers:** [LinearKV: One Cached State Suffices for Position-Independent Caching in Hybrid LLMs](./linearkv-one-cached-state-suffices-for-position-independent-caching-in-hybrid-llms.md) — cited in references (arXiv:2608.11231)
+- **Papers:** [HYPIC: Position-Independent Caching for Hybrid-Attention LLM Serving](./hypic-position-independent-caching-for-hybrid-attention-llm-serving.md) — cited in references (arXiv:2607.01299)
+- **Papers:** [Marconi: Prefix Caching for the Era of Hybrid LLMs](./marconi-prefix-caching-for-the-era-of-hybrid-llms.md) — cited in references (arXiv:2411.19379)
+- **Papers:** [Sparse Prefix Caching for Hybrid and Recurrent LLM Serving](./sparse-prefix-caching-for-hybrid-and-recurrent-llm-serving.md) — cited in references (arXiv:2605.05219)
+- **Papers:** [Preble: Efficient Distributed Prompt Scheduling for LLM Serving](./preble-efficient-distributed-prompt-scheduling-for-llm-serving.md) — cited in references (arXiv:2407.00023)
+- **Papers:** [SGLang: Efficient Execution of Structured Language Model Programs](./sglang-efficient-execution-of-structured-language-model-programs.md) — cited in references (arXiv:2312.07104)
+- **Papers:** [Obligo: Serving Hybrid LLM Agents via Recovery Obligations](./obligo-serving-hybrid-llm-agents-via-recovery-obligations.md) — cites this paper (arXiv:2609.33477)
+- **Papers:** [SinkState: On-the-Fly SVD of Recurrent States for Efficient Hybrid LLM Serving](./sinkstate-on-the-fly-svd-of-recurrent-states-for-efficient-hybrid-llm-serving.md) — cites this paper (arXiv:2609.33477)
 
 ---
 

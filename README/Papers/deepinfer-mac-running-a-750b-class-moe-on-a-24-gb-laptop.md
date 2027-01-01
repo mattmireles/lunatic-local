@@ -20,6 +20,8 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [JustFit: Just-in-Time State Management for Local LLM Serving](./justfit-just-in-time-state-management-for-local-llm-serving.md) — Check interference and retained state in unified-memory workloads.
+- **Papers:** [Fast Inference from Transformers via Speculative Decoding](./fast-inference-from-transformers-via-speculative-decoding.md) — cited in references (arXiv:2211.17192)
+- **Papers:** [SGLang: Efficient Execution of Structured Language Model Programs](./sglang-efficient-execution-of-structured-language-model-programs.md) — cited in references (arXiv:2312.07104)
 
 ---
 

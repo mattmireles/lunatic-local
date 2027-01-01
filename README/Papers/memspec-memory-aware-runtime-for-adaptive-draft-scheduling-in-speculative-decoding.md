@@ -21,6 +21,9 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — F · How many useful tokens does a proposal buy after all its costs?
 - [D-cut: Adaptive Verification Depth Pruning for Batched Speculative Decoding](./d-cut-adaptive-verification-depth-pruning-for-batched-speculative-decoding.md) — Compare speculation depth under changing batch pressure.
 - [AgentSpec: Speculative Decoding for Batch Inference of LLM Agents](./agentspec-speculative-decoding-for-batch-inference-of-llm-agents.md) — Compare speculation depth under changing batch pressure.
+- **Papers:** [Accelerating Large Language Model Decoding with Speculative Sampling](./accelerating-large-language-model-decoding-with-speculative-sampling.md) — cited in references (arXiv:2302.01318)
+- **Papers:** [SpecInfer: Accelerating Large Language Model Serving with Tree-based Speculative Inference and Verification](./specinfer-accelerating-large-language-model-serving-with-tree-based-speculative.md) — cited in references (DOI 10.1145/3620666.3651335)
+- **Papers:** [Decoding Speculative Decoding](./decoding-speculative-decoding.md) — cited in references (DOI 10.18653/v1/2025.naacl-long.328)
 
 ---
 

@@ -22,6 +22,13 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — A · Which state must survive restoration or rollback?
 - [Obligo: Serving Hybrid LLM Agents via Recovery Obligations](./obligo-serving-hybrid-llm-agents-via-recovery-obligations.md) — Compare reuse value with the cost of storing or restoring a prefix.
 - [Tandem: Serving Hybrid Linear-Attention GUI Agents on Mobile NPUs](./tandem-serving-hybrid-linear-attention-gui-agents-on-mobile-npus.md) — Compare reuse value with the cost of storing or restoring a prefix.
+- **Papers:** [SARATHI: Efficient LLM Inference by Piggybacking Decodes with Chunked Prefills](./sarathi-efficient-llm-inference-by-piggybacking-decodes-with-chunked-prefills.md) — cited in references (arXiv:2308.16369)
+- **Papers:** [Splitwise: Efficient Generative LLM Inference Using Phase Splitting](./splitwise-efficient-generative-llm-inference-using-phase-splitting.md) — cited in references (arXiv:2311.18677)
+- **Papers:** [ChunkAttention: Efficient Self-Attention with Prefix-Aware KV Cache and Two-Phase Partition](./chunkattention-efficient-self-attention-with-prefix-aware-kv-cache-and-two-phase.md) — cited in references (arXiv:2402.15220)
+- **Papers:** [SGLang: Efficient Execution of Structured Language Model Programs](./sglang-efficient-execution-of-structured-language-model-programs.md) — cited in references (arXiv:2312.07104)
+- **Papers:** [Just Let Linear States Forget the Distant Past: Prefix Caching via Suffix Replay for Hybrid LLMs](./just-let-linear-states-forget-the-distant-past-prefix-caching-via-suffix-replay-for.md) — cites this paper (arXiv:2403.19708)
+- **Papers:** [RadixFlow: Filling Execution Bubbles in Prefix-Cached Hybrid LLM Serving](./radixflow-filling-execution-bubbles-in-prefix-cached-hybrid-llm-serving.md) — cites this paper (arXiv:2403.19708)
+- **Papers:** [Tail-Replay: Escaping the Curse of Linear Attention in Prefix Caching for Hybrid LLMs](./tail-replay-escaping-the-curse-of-linear-attention-in-prefix-caching-for-hybrid-llms.md) — cites this paper (arXiv:2403.19708)
 
 ---
 

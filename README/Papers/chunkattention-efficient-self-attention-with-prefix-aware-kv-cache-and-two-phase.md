@@ -22,6 +22,12 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [Hydragen: High-Throughput LLM Inference with Shared Prefixes](./hydragen-high-throughput-llm-inference-with-shared-prefixes.md) — Compare reuse inside shared-prefix attention, distinct from prompt reuse.
 - [RelayAttention for Efficient Large Language Model Serving with Long System Prompts](./relayattention-for-efficient-large-language-model-serving-with-long-system-prompts.md) — Compare reuse inside shared-prefix attention, distinct from prompt reuse.
+- **Papers:** [CoDec: Prefix-Shared Decoding Kernel for LLMs](./codec-prefix-shared-decoding-kernel-for-llms.md) — cites this paper (arXiv:2402.15220)
+- **Papers:** [Cost-Efficient Large Language Model Serving for Multi-turn Conversations with CachedAttention](./cost-efficient-large-language-model-serving-for-multi-turn-conversations.md) — cites this paper (arXiv:2402.15220)
+- **Papers:** [FlashInfer: Efficient and Customizable Attention Engine for LLM Inference Serving](./flashinfer-efficient-and-customizable-attention-engine-for-llm-inference-serving.md) — cites this paper (DOI 10.18653/v1/2024.acl-long.623)
+- **Papers:** [HYPIC: Position-Independent Caching for Hybrid-Attention LLM Serving](./hypic-position-independent-caching-for-hybrid-attention-llm-serving.md) — cites this paper (DOI 10.18653/v1/2024.acl-long.623)
+- **Papers:** [SGLang: Efficient Execution of Structured Language Model Programs](./sglang-efficient-execution-of-structured-language-model-programs.md) — cites this paper (arXiv:2402.15220)
+- **Papers:** [Sparse Prefix Caching for Hybrid and Recurrent LLM Serving](./sparse-prefix-caching-for-hybrid-and-recurrent-llm-serving.md) — cites this paper (arXiv:2402.15220)
 
 ---
 

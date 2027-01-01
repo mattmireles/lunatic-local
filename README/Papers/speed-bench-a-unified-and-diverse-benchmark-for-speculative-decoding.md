@@ -22,6 +22,14 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Lossless but Not Free: An Empirical Anatomy of Speculative Decoding on Consumer Hardware](./lossless-but-not-free-an-empirical-anatomy-of-speculative-decoding-on-consumer.md) — Check whether more accepted tokens produce a wall-clock benefit under the same load.
 - [When Does Better Acceptance Pay? A Controlled Study of Speculative Decoding](./when-does-better-acceptance-pay-a-controlled-study-of-speculative-decoding.md) — Check whether more accepted tokens produce a wall-clock benefit under the same load.
 - [Speculative Decoding: Performance or Illusion?](./speculative-decoding-performance-or-illusion.md) — Separate benchmark design from an algorithmic acceptance result.
+- **Papers:** [AgentReplay: Token-Wise Trace Replay Is Essential for Fair Serving System Performance Benchmarking](./2026-pan-agentreplay-token-wise-trace-replay-is.md) — cites this paper (arXiv:2604.09557)
+- **Papers:** [Hibana: Fast Agentic Inference on Unified-Memory Devices](./hibana-fast-agentic-inference-on-unified-memory-devices.md) — cites this paper (arXiv:2604.09557)
+- **Papers:** [HybridSpec: Throughput-Aware Speculative Decoding for Hybrid GDN-MoE Models](./hybridspec-throughput-aware-speculative-decoding-for-hybrid-gdn-moe-models.md) — cites this paper (arXiv:2604.09557)
+- **Papers:** [NarrowSpec: Draft Hidden Width Need Not Match the Target in Speculative Decoding](./narrowspec-draft-hidden-width-need-not-match-the-target-in-speculative-decoding.md) — cites this paper (arXiv:2604.09557)
+- **Papers:** [Only Accepted Tokens Count: An Energy Accounting of Speculative Decoding Under Latency Targets](./only-accepted-tokens-count-an-energy-accounting-of-speculative-decoding-under.md) — cites this paper (arXiv:2604.09557)
+- **Papers:** [SGLang: Efficient Execution of Structured Language Model Programs](./sglang-efficient-execution-of-structured-language-model-programs.md) — cited in references (arXiv:2312.07104)
+- **Papers:** [REST: Retrieval-Based Speculative Decoding](./rest-retrieval-based-speculative-decoding.md) — cited in references (DOI 10.18653/v1/2024.naacl-long.88)
+- **Papers:** [Why Speculative Decoding Works Better Than Predicted on Sparse MoE Models](./why-speculative-decoding-works-better-than-predicted-on-sparse-moe-models.md) — cites this paper (arXiv:2604.09557)
 
 ---
 

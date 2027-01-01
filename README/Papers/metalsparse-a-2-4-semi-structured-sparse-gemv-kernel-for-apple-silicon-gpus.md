@@ -20,6 +20,8 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [BaseRT: Best-in-Class LLM Inference on Apple Silicon via Native Metal](./basert-best-in-class-llm-inference-on-apple-silicon-via-native-metal.md) — Separate Metal matrix throughput from one-row memory and dispatch costs.
+- **Papers:** [Rigel: Reverse-Engineering the Metal 4.1 Tensor Compute Path on the Apple M4 Max GPU](./rigel-reverse-engineering-the-metal-4-1-tensor-compute-path-on-the-apple-m4.md) — cited in references (arXiv:2606.12765)
+- **Papers:** [BaseRT: Advancing Best-in-Class LLM Inference with Apple M5 Neural Accelerators](./basert-advancing-best-in-class-llm-inference-with-apple-m5-neural-accelerators.md) — cited in references (arXiv:2607.19438)
 
 ---
 

@@ -21,6 +21,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve](./taming-throughput-latency-tradeoff-in-llm-inference-with-sarathi-serve.md) — Compare chunk admission against the worst gap of an active decoder.
 - [VelServe: Taming Decode Jitters in LLM Inference with Tail-Calibrated Scheduling](./velserve-taming-decode-jitters-in-llm-inference-with-tail-calibrated-scheduling.md) — Compare chunk admission against the worst gap of an active decoder.
+- **Papers:** [Deadline-Aware Adaptive Prefill Chunking for Efficient Large Language Model Serving](./deadline-aware-adaptive-prefill-chunking-for-efficient-large-language-model-serving.md) — cited in references (arXiv:2609.07883)
 
 ---
 

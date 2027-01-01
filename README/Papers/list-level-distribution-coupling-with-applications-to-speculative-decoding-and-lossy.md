@@ -21,6 +21,9 @@ The proceedings give Truong Buu Phan; the manuscript uses Buu Phan. Figure graph
 - [Paper index](./README.md) — D · What sampling or numerical contract must verification preserve?
 - [Fast Inference from Transformers via Speculative Decoding](./fast-inference-from-transformers-via-speculative-decoding.md) — Distinguish the candidate sampling law from the law of the emitted token.
 - [Speculative Sampling via Exponential Races](./speculative-sampling-via-exponential-races.md) — Distinguish the candidate sampling law from the law of the emitted token.
+- **Papers:** [Accelerating Large Language Model Decoding with Speculative Sampling](./accelerating-large-language-model-decoding-with-speculative-sampling.md) — cited in references (arXiv:2302.01318)
+- **Papers:** [Recursive Speculative Decoding: Accelerating LLM Inference via Sampling Without Replacement](./recursive-speculative-decoding-accelerating-llm-inference-via-sampling-without.md) — cited in references (arXiv:2402.14160)
+- **Papers:** [Zero Entropy Speculative Decoding](./zero-entropy-speculative-decoding.md) — cites this paper (arXiv:2506.05632)
 
 ---
 

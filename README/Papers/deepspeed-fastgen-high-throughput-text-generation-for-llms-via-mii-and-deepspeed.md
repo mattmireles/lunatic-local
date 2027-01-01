@@ -21,6 +21,11 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [SARATHI: Efficient LLM Inference by Piggybacking Decodes with Chunked Prefills](./sarathi-efficient-llm-inference-by-piggybacking-decodes-with-chunked-prefills.md) — Compare chunk admission against the worst gap of an active decoder.
 - [Deadline-Aware Adaptive Prefill Chunking for Efficient Large Language Model Serving](./deadline-aware-adaptive-prefill-chunking-for-efficient-large-language-model-serving.md) — Compare chunk admission against the worst gap of an active decoder.
+- **Papers:** [BALI—A Benchmark for Accelerated Language Model Inference](./2025-jurkschat-bali-benchmark-accelerated-language-model-inference.md) — cites this paper (arXiv:2401.08671)
+- **Papers:** [BatchLLM: Optimizing Large Batched LLM Inference with Global Prefix Sharing and Throughput-oriented Token Batching](./batchllm-optimizing-large-batched-llm-inference-with-global-prefix-sharing.md) — cites this paper (arXiv:2401.08671)
+- **Papers:** [Jenga: Effective Memory Management for Serving LLM with Heterogeneity](./jenga-effective-memory-management-for-serving-llm-with-heterogeneity.md) — cites this paper (arXiv:2401.08671)
+- **Papers:** [SiblingAttention: Efficient Prefill-Decode Attention Parallelism via Tensor-Vector Specialization](./siblingattention-efficient-prefill-decode-attention-parallelism-via-tensor-vector.md) — cites this paper (arXiv:2401.08671)
+- **Papers:** [Tokens in the Bank: Cumulative Deadlines and Slack Reserves for Chunked-Prefill LLM Serving](./tokens-in-the-bank-cumulative-deadlines-and-slack-reserves-for-chunked-prefill-llm.md) — cites this paper (arXiv:2401.08671)
 
 ---
 

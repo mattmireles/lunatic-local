@@ -21,6 +21,30 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — F · How many useful tokens does a proposal buy after all its costs?
 - [Medusa: Simple LLM Inference Acceleration Framework with Multiple Decoding Heads](./medusa-simple-llm-inference-acceleration-framework-with-multiple-decoding-heads.md) — Compare learned drafters at a fixed target verification budget.
 - [EAGLE-2: Faster Inference of Language Models with Dynamic Draft Trees](./eagle-2-faster-inference-of-language-models-with-dynamic-draft-trees.md) — Compare learned drafters at a fixed target verification budget.
+- **Papers:** [Text Speeding Itself Up: Recency and Restraint in Session-Local Drafting](./2026-bosch-text-speeding-itself-up-recency-restraint.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [AutoMegaKernel: A Statically-Checked Agent Harness for Self-Retargeting Megakernel Synthesis](./2026-jaber-automegakernel-statically-checked-agent-harness-self.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [Speculative Decoding at Temperature Zero: A Scoped Safety-Invariance Screen with a 48,072-Sample Expansion](./2026-kadadekar-speculative-decoding-temperature-zero-scoped-safety.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [Accepted Prefixes Are Not All You Need: A Negative Result on PEFT-Based Block-Diffusion Drafting](./accepted-prefixes-are-not-all-you-need-a-negative-result-on-peft-based-block.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [Cost-Aware Diffusion Draft Trees for Speculative Decoding](./cost-aware-diffusion-draft-trees-for-speculative-decoding.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [D-cut: Adaptive Verification Depth Pruning for Batched Speculative Decoding](./d-cut-adaptive-verification-depth-pruning-for-batched-speculative-decoding.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [DASH: Drafting from Activations and State of Hybrids](./dash-drafting-from-activations-and-state-of-hybrids.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [DSpine2: Scaling Speculative Decoding with Hybrid Linear-Sparse Context and Layer-Wise Propagation](./dspine2-scaling-speculative-decoding-with-hybrid-linear-sparse-context-and-layer.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [Dynamic Delayed Tree Expansion For Improved Multi-Path Speculative Decoding](./dynamic-delayed-tree-expansion-for-improved-multi-path-speculative-decoding.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [Evaluating Losslessness in Speculative Decoding Under Finite-Precision Inference](./evaluating-losslessness-in-speculative-decoding-under-finite-precision-inference.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [Greedy Multi-Path Block Verification for Faster Decoding in Speculative Sampling](./greedy-multi-path-block-verification-for-faster-decoding-in-speculative-sampling.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [Making Every Verified Token Count: Adaptive Verification for MoE Speculative Decoding](./making-every-verified-token-count-adaptive-verification-for-moe-speculative-decoding.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [Mixture of Attentions For Speculative Decoding](./mixture-of-attentions-for-speculative-decoding.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [MoE-Spec: Expert Budgeting for Efficient Speculative Decoding](./moe-spec-expert-budgeting-for-efficient-speculative-decoding.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [Nucleus Speculative Decoding: Plausibility-Aware Verification Beyond Exact Distribution](./nucleus-speculative-decoding-plausibility-aware-verification-beyond-exact.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [QuantSpec: Self-Speculative Decoding with Hierarchical Quantized KV Cache](./quantspec-self-speculative-decoding-with-hierarchical-quantized-kv-cache.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [Scaling LLM Speculative Decoding: Non-Autoregressive Forecasting in Large-Batch Scenarios](./scaling-llm-speculative-decoding-non-autoregressive-forecasting-in-large-batch.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [SonicSampler: Unified Tile-Aware Kernels for LLM Sampling and Speculative Verification](./sonicsampler-unified-tile-aware-kernels-for-llm-sampling-and-speculative.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [SpecHub: Provable Acceleration to Multi-Draft Speculative Decoding](./spechub-provable-acceleration-to-multi-draft-speculative-decoding.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [STree: Speculative Tree Decoding for Hybrid State-Space Models](./stree-speculative-tree-decoding-for-hybrid-state-space-models.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [The N-Grammys: Accelerating Autoregressive Inference with Learning-Free Batched Speculation](./the-n-grammys-accelerating-autoregressive-inference-with-learning-free-batched.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [Towards Optimal Multi-draft Speculative Decoding](./towards-optimal-multi-draft-speculative-decoding.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [Trees from Marginals: Autoregressive drafting with factorized priors](./trees-from-marginals-autoregressive-drafting-with-factorized-priors.md) — cites this paper (arXiv:2401.15077)
+- **Papers:** [Utility-Driven Speculative Decoding for Mixture-of-Experts](./utility-driven-speculative-decoding-for-mixture-of-experts.md) — cites this paper (arXiv:2401.15077)
 
 ---
 

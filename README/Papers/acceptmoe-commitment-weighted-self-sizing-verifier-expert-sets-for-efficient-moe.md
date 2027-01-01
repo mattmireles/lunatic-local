@@ -21,6 +21,11 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — C · How does verification cost change with the row count and commit path?
 - [Why Speculative Decoding Works Better Than Predicted on Sparse MoE Models](./why-speculative-decoding-works-better-than-predicted-on-sparse-moe-models.md) — Count the union of activated experts when widening a batch or tree.
 - [Making Every Verified Token Count: Adaptive Verification for MoE Speculative Decoding](./making-every-verified-token-count-adaptive-verification-for-moe-speculative-decoding.md) — Count the union of activated experts when widening a batch or tree.
+- **Papers:** [Medusa: Simple LLM Inference Acceleration Framework with Multiple Decoding Heads](./medusa-simple-llm-inference-acceleration-framework-with-multiple-decoding-heads.md) — cited in references (arXiv:2401.10774)
+- **Papers:** [MoE-Spec: Expert Budgeting for Efficient Speculative Decoding](./moe-spec-expert-budgeting-for-efficient-speculative-decoding.md) — cited in references (arXiv:2602.16052)
+- **Papers:** [Opportunistic Expert Activation: Batch-Aware Expert Routing for Faster Decode Without Retraining](./opportunistic-expert-activation-batch-aware-expert-routing-for-faster-decode-without.md) — cited in references (arXiv:2511.02237)
+- **Papers:** [Utility-Driven Speculative Decoding for Mixture-of-Experts](./utility-driven-speculative-decoding-for-mixture-of-experts.md) — cited in references (arXiv:2506.20675)
+- **Papers:** [XShare: Collaborative in-Batch Expert Sharing for Faster MoE Inference](./xshare-collaborative-in-batch-expert-sharing-for-faster-moe-inference.md) — cited in references (arXiv:2602.07265)
 
 ---
 

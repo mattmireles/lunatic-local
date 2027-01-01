@@ -22,6 +22,19 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — F · How many useful tokens does a proposal buy after all its costs?
 - [FASER: Fine-Grained Phase Management for Speculative Decoding in Dynamic LLM Serving](./faser-fine-grained-phase-management-for-speculative-decoding-in-dynamic-llm-serving.md) — Compare speculation depth under changing batch pressure.
 - [Speculative Verification: Exploiting Information Gain for Speculative Decoding](./speculative-verification-exploiting-information-gain-for-speculative-decoding.md) — Compare speculation depth under changing batch pressure.
+- **Papers:** [Stacking LLM Inference Optimizations: When Individual Speedups Fail to Combine](./2026-billah-stacking-llm-inference-optimizations-when-individual.md) — cites this paper (arXiv:2406.14066)
+- **Papers:** [AgentSpec: Speculative Decoding for Batch Inference of LLM Agents](./agentspec-speculative-decoding-for-batch-inference-of-llm-agents.md) — cites this paper (arXiv:2406.14066)
+- **Papers:** [Correctness Forensics for Batch Speculative Decoding: Diagnosing the Ragged Tensor Problem](./correctness-forensics-for-batch-speculative-decoding-diagnosing-the-ragged-tensor.md) — cites this paper (arXiv:2406.14066)
+- **Papers:** [GPU-Resident Speculative Decoding for In-Browser LLM Inference with WebGPU](./gpu-resident-speculative-decoding-for-in-browser-llm-inference-with-webgpu.md) — cites this paper (arXiv:2406.14066)
+- **Papers:** [Jenga: Effective Memory Management for Serving LLM with Heterogeneity](./jenga-effective-memory-management-for-serving-llm-with-heterogeneity.md) — cites this paper (arXiv:2406.14066)
+- **Papers:** [MagicDec: Breaking the Latency-Throughput Tradeoff for Long Context Generation with Speculative Decoding](./magicdec-breaking-the-latency-throughput-tradeoff-for-long-context-generation.md) — cites this paper (arXiv:2406.14066)
+- **Papers:** [Nightjar: Dynamic Adaptive Speculative Decoding for Large Language Models Serving](./nightjar-dynamic-adaptive-speculative-decoding-for-large-language-models-serving.md) — cites this paper (arXiv:2406.14066)
+- **Papers:** [Only Accepted Tokens Count: An Energy Accounting of Speculative Decoding Under Latency Targets](./only-accepted-tokens-count-an-energy-accounting-of-speculative-decoding-under.md) — cites this paper (arXiv:2406.14066)
+- **Papers:** [Padding-Aware Adaptive Speculative Decoding for Efficient Deterministic LLM Serving](./padding-aware-adaptive-speculative-decoding-for-efficient-deterministic-llm-serving.md) — cites this paper (arXiv:2406.14066)
+- **Papers:** [Speculative Decoding: Performance or Illusion?](./speculative-decoding-performance-or-illusion.md) — cites this paper (arXiv:2406.14066)
+- **Papers:** [SSSD: Simply-Scalable Speculative Decoding](./sssd-simply-scalable-speculative-decoding.md) — cites this paper (arXiv:2406.14066)
+- **Papers:** [SuffixDecoding: Extreme Speculative Decoding for Emerging AI Applications](./suffixdecoding-extreme-speculative-decoding-for-emerging-ai-applications.md) — cites this paper (arXiv:2406.14066)
+- **Papers:** [Utility-Driven Speculative Decoding for Mixture-of-Experts](./utility-driven-speculative-decoding-for-mixture-of-experts.md) — cites this paper (arXiv:2406.14066)
 
 ---
 

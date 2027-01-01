@@ -20,6 +20,10 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — A · Which state must survive restoration or rollback?
 - [Shared KV Caching for Replicated 27B Inference: Correctness Failures and Performance Boundaries](./shared-kv-caching-for-replicated-27b-inference-correctness-failures-and-performance.md) — Check what must travel with hybrid KV to resume generation.
+- **Papers:** [Aborted but Not Forgotten: KV-Cache Retention Breaks Rollback Consistency in Language Agents](./aborted-but-not-forgotten-kv-cache-retention-breaks-rollback-consistency-in-language.md) — cites this paper (arXiv:2606.20537)
+- **Papers:** [Medusa: Simple LLM Inference Acceleration Framework with Multiple Decoding Heads](./medusa-simple-llm-inference-acceleration-framework-with-multiple-decoding-heads.md) — cited in references (arXiv:2401.10774)
+- **Papers:** [Hydragen: High-Throughput LLM Inference with Shared Prefixes](./hydragen-high-throughput-llm-inference-with-shared-prefixes.md) — cited in references (arXiv:2402.05099)
+- **Papers:** [SGLang: Efficient Execution of Structured Language Model Programs](./sglang-efficient-execution-of-structured-language-model-programs.md) — cited in references (arXiv:2312.07104)
 
 ---
 

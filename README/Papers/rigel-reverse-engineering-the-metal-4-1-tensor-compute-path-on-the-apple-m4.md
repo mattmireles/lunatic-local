@@ -22,6 +22,8 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [BaseRT: Advancing Best-in-Class LLM Inference with Apple M5 Neural Accelerators](./basert-advancing-best-in-class-llm-inference-with-apple-m5-neural-accelerators.md) — Separate Metal matrix throughput from one-row memory and dispatch costs.
 - [BaseRT: Best-in-Class LLM Inference on Apple Silicon via Native Metal](./basert-best-in-class-llm-inference-on-apple-silicon-via-native-metal.md) — Separate Metal matrix throughput from one-row memory and dispatch costs.
+- **Papers:** [metalSPARSE: A 2:4 Semi-Structured Sparse GEMV Kernel for Apple Silicon GPUs](./metalsparse-a-2-4-semi-structured-sparse-gemv-kernel-for-apple-silicon-gpus.md) — cites this paper (arXiv:2606.12765)
+- **Papers:** [Dissecting Tensor Cores via Microbenchmarks: Latency, Throughput and Numeric Behaviors](./2023-sun-dissecting-tensor-cores-microbenchmarks-latency-throughput.md) — cited in references (arXiv:2206.02874)
 
 ---
 

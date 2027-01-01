@@ -20,6 +20,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — A · Which state must survive restoration or rollback?
 - [Kimi K3: Open Frontier Intelligence](./kimi-k3-open-frontier-intelligence.md) — Relate sparse recurrent checkpoints to the available attention boundaries.
+- **Papers:** [Revisiting Execution and Persistence Granularity for Hybrid LLM Prefill](./revisiting-execution-and-persistence-granularity-for-hybrid-llm-prefill.md) — cites this paper (arXiv:2611.40264)
 
 ---
 

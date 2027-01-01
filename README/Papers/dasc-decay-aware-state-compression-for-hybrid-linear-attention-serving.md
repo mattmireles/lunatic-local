@@ -21,6 +21,11 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — A · Which state must survive restoration or rollback?
 - [WEAVE: Compressing State Changes Along Native Evolution in Linear Attention LLMs](./weave-compressing-state-changes-along-native-evolution-in-linear-attention-llms.md) — Distinguish compressed checkpoint storage from the live state used for updates.
 - [Joint KV-Cache and Recurrent-State Quantization in Hybrid Linear-Attention LLMs](./joint-kv-cache-and-recurrent-state-quantization-in-hybrid-linear-attention-llms.md) — Distinguish compressed checkpoint storage from the live state used for updates.
+- **Papers:** [Baton: Cross-Model Cache Reuse for Hybrid Language Models](./baton-cross-model-cache-reuse-for-hybrid-language-models.md) — cites this paper (arXiv:2608.30386)
+- **Papers:** [Kimi K3: Open Frontier Intelligence](./kimi-k3-open-frontier-intelligence.md) — cited in references (arXiv:2607.24653)
+- **Papers:** [SGLang: Efficient Execution of Structured Language Model Programs](./sglang-efficient-execution-of-structured-language-model-programs.md) — cited in references (DOI 10.52202/079017-2000)
+- **Papers:** [FrontierReplay: Split-Free Exact Prefix Caching for Hybrid Language Models](./frontierreplay-split-free-exact-prefix-caching-for-hybrid-language-models.md) — cites this paper (arXiv:2608.30386)
+- **Papers:** [Shallow Encoding Emits Deep Memories](./shallow-encoding-emits-deep-memories.md) — cites this paper (arXiv:2608.30386)
 
 ---
 

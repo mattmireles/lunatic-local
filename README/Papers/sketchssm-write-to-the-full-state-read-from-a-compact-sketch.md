@@ -23,6 +23,8 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [HybridSpec: Throughput-Aware Speculative Decoding for Hybrid GDN-MoE Models](./hybridspec-throughput-aware-speculative-decoding-for-hybrid-gdn-moe-models.md) — Include recurrent updates and repair rows in verification cost.
 - [Fast Weight Attention for Continual Learning](./fast-weight-attention-for-continual-learning.md) — compare the state transition in Appendix E with the transposed transition applied to queries in SketchSSM Appendix C.
 - [Tree Speculative Decoding with In-Call KV Repair on a Commercial Static-Graph NPU](./tree-speculative-decoding-with-in-call-kv-repair-on-a-commercial-static-graph-npu.md) — Include recurrent updates and repair rows in verification cost.
+- **Papers:** [SinkState: On-the-Fly SVD of Recurrent States for Efficient Hybrid LLM Serving](./sinkstate-on-the-fly-svd-of-recurrent-states-for-efficient-hybrid-llm-serving.md) — cites this paper (arXiv:2609.33051)
+- **Papers:** [KVBuffer: IO-aware Serving for Linear Attention](./kvbuffer-io-aware-serving-for-linear-attention.md) — cited in references (arXiv:2605.19049)
 
 ---
 

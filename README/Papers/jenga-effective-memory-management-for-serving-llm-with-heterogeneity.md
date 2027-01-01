@@ -21,6 +21,11 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — A · Which state must survive restoration or rollback?
 - [Native Dual Pools or Shared Paging? Memory Organization for Concurrent Hybrid LLM Serving](./native-dual-pools-or-shared-paging-memory-organization-for-concurrent-hybrid-llm.md) — Compare physical pools for state with different growth and eviction rules.
+- **Papers:** [DeepSpeed-FastGen: High-throughput Text Generation for LLMs via MII and DeepSpeed-Inference](./deepspeed-fastgen-high-throughput-text-generation-for-llms-via-mii-and-deepspeed.md) — cited in references (arXiv:2401.08671)
+- **Papers:** [TurboSpec: Closed-loop Speculation Control System for Optimizing LLM Serving Goodput](./turbospec-closed-loop-speculation-control-system-for-optimizing-llm-serving-goodput.md) — cited in references (arXiv:2406.14066)
+- **Papers:** [Marconi: Prefix Caching for the Era of Hybrid LLMs](./marconi-prefix-caching-for-the-era-of-hybrid-llms.md) — cited in references (arXiv:2411.19379)
+- **Papers:** [StateCake: Compiling Versioned Recurrent State for Branched LLM Inference](./statecake-compiling-versioned-recurrent-state-for-branched-llm-inference.md) — cites this paper (arXiv:2503.18292)
+- **Papers:** [TideCache: Efficient Hybrid LLM Serving with Transparent Cache Management and Layer-Wise Streaming](./tidecache-efficient-hybrid-llm-serving-with-transparent-cache-management-and-layer.md) — cites this paper (arXiv:2503.18292)
 
 ---
 

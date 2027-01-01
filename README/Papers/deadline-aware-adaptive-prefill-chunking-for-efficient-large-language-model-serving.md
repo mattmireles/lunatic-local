@@ -21,6 +21,8 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [DeepSpeed-FastGen: High-throughput Text Generation for LLMs via MII and DeepSpeed-Inference](./deepspeed-fastgen-high-throughput-text-generation-for-llms-via-mii-and-deepspeed.md) — Compare chunk admission against the worst gap of an active decoder.
 - [Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve](./taming-throughput-latency-tradeoff-in-llm-inference-with-sarathi-serve.md) — Compare chunk admission against the worst gap of an active decoder.
+- **Papers:** [Decode-Latency Feedback Prefill: A Model-Free Controller and Its Generalization Limits](./decode-latency-feedback-prefill-a-model-free-controller-and-its-generalization.md) — cites this paper (arXiv:2609.07883)
+- **Papers:** [VelServe: Taming Decode Jitters in LLM Inference with Tail-Calibrated Scheduling](./velserve-taming-decode-jitters-in-llm-inference-with-tail-calibrated-scheduling.md) — cites this paper (arXiv:2609.07883)
 
 ---
 

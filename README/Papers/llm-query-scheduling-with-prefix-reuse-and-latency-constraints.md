@@ -22,6 +22,9 @@ The arXiv author line gives Ata Fatahi Baarzi. The proceedings registry gives At
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [Preble: Efficient Distributed Prompt Scheduling for LLM Serving](./preble-efficient-distributed-prompt-scheduling-for-llm-serving.md) — Compare prefix locality with readiness, load balance and latency constraints.
 - [Fairway: Load-Aware KV Cache Reuse for LLM Prefill Scheduling](./fairway-load-aware-kv-cache-reuse-for-llm-prefill-scheduling.md) — Compare prefix locality with readiness, load balance and latency constraints.
+- **Papers:** [Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve](./taming-throughput-latency-tradeoff-in-llm-inference-with-sarathi-serve.md) — cited in references (arXiv:2403.02310)
+- **Papers:** [SGLang: Efficient Execution of Structured Language Model Programs](./sglang-efficient-execution-of-structured-language-model-programs.md) — cited in references (arXiv:2312.07104)
+- **Papers:** [DistServe: Disaggregating Prefill and Decoding for Goodput-optimized Large Language Model Serving](./distserve-disaggregating-prefill-and-decoding-for-goodput-optimized-large-language.md) — cited in references (arXiv:2401.09670)
 
 ---
 

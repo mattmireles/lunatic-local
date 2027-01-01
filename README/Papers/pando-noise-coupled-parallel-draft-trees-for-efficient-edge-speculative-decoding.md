@@ -20,6 +20,17 @@ Treat a normalized roofline projection as a model, not timing on the local GPU. 
 
 - [Paper index](./README.md) — C · How does verification cost change with the row count and commit path?
 - [Glimpse: Exploiting Draft Attention for Bandwidth-Efficient Verification in Mobile Edge Speculative Decoding](./glimpse-exploiting-draft-attention-for-bandwidth-efficient-verification-in-mobile.md) — Compare verification cost across device partitions and shared memory.
+- **Papers:** [Accelerating Large Language Model Decoding with Speculative Sampling](./accelerating-large-language-model-decoding-with-speculative-sampling.md) — cited in references (arXiv:2302.01318)
+- **Papers:** [Sequoia: Scalable and Robust Speculative Decoding](./sequoia-scalable-and-robust-speculative-decoding.md) — cited in references (arXiv:2402.12374)
+- **Papers:** [Lossless but Not Free: An Empirical Anatomy of Speculative Decoding on Consumer Hardware](./lossless-but-not-free-an-empirical-anatomy-of-speculative-decoding-on-consumer.md) — cited in references (arXiv:2607.17283)
+- **Papers:** [Coupling without Communication and Drafter-Invariant Speculative Decoding](./coupling-without-communication-and-drafter-invariant-speculative-decoding.md) — cited in references (arXiv:2408.07978)
+- **Papers:** [An Interpretable Latency Model for Speculative Decoding in LLM Serving](./an-interpretable-latency-model-for-speculative-decoding-in-llm-serving.md) — cited in references (arXiv:2605.15051)
+- **Papers:** [SpecInfer: Accelerating Large Language Model Serving with Tree-based Speculative Inference and Verification](./specinfer-accelerating-large-language-model-serving-with-tree-based-speculative.md) — cited in references (arXiv:2305.09781)
+- **Papers:** [Twig: Parallel and Memory-Efficient Tree Speculative Decoding for Hybrid-Attention LLMs](./twig-parallel-and-memory-efficient-tree-speculative-decoding-for-hybrid-attention.md) — cited in references (arXiv:2608.01651)
+- **Papers:** [Ghidorah: Fast LLM Inference on Edge with Speculative Decoding and Hetero-Core Parallelism](./ghidorah-fast-llm-inference-on-edge-with-speculative-decoding-and-hetero-core.md) — cited in references (arXiv:2505.23219)
+- **Papers:** [Cost-Aware Diffusion Draft Trees for Speculative Decoding](./cost-aware-diffusion-draft-trees-for-speculative-decoding.md) — cited in references (arXiv:2606.01813)
+- **Papers:** [SpecMamba: Accelerating Mamba Inference on FPGA with Speculative Decoding](./specmamba-accelerating-mamba-inference-on-fpga-with-speculative-decoding.md) — cited in references (arXiv:2509.19873)
+- **Papers:** [TreeSpark: Calibrated, Load-Adaptive Draft Trees for Semi-Autoregressive Speculative Decoding](./treespark-calibrated-load-adaptive-draft-trees-for-semi-autoregressive-speculative.md) — cited in references (arXiv:2609.22098)
 
 ---
 

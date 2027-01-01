@@ -21,6 +21,9 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [Ferry: Coordinated Expert Movement in Lossless Batched MoE Offloading](./ferry-coordinated-expert-movement-in-lossless-batched-moe-offloading.md) — Separate unchanged routing from expert-selection changes when amortizing reads.
 - [XShare: Collaborative in-Batch Expert Sharing for Faster MoE Inference](./xshare-collaborative-in-batch-expert-sharing-for-faster-moe-inference.md) — Separate unchanged routing from expert-selection changes when amortizing reads.
+- **Papers:** [AcceptMoE: Commitment-Weighted Self-Sizing Verifier Expert Sets for Efficient MoE Speculative Decoding](./acceptmoe-commitment-weighted-self-sizing-verifier-expert-sets-for-efficient-moe.md) — cites this paper (arXiv:2511.02237)
+- **Papers:** [BASE: Batch-Aware Selection of Experts Using Predicted Removal Error for Efficient MoE Decoding](./base-batch-aware-selection-of-experts-using-predicted-removal-error-for-efficient.md) — cites this paper (arXiv:2511.02237)
+- **Papers:** [Speculative Decoding for Mixture-of-Experts Models: Expert Bytes, Kernel Bandwidth and the Best Draft Length](./speculative-decoding-for-mixture-of-experts-models-expert-bytes-kernel-bandwidth.md) — cites this paper (arXiv:2511.02237)
 
 ---
 

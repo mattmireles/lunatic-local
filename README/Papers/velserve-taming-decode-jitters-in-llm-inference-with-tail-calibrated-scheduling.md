@@ -22,6 +22,8 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Plan 001](../Plans/001-inference-throughput-and-latency-plan.md) — Calibrate prefill work against tail decode latency.
 - [Decode-Latency Feedback Prefill: A Model-Free Controller and Its Generalization Limits](./decode-latency-feedback-prefill-a-model-free-controller-and-its-generalization.md) — Compare chunk admission against the worst gap of an active decoder.
 - [Tokens in the Bank: Cumulative Deadlines and Slack Reserves for Chunked-Prefill LLM Serving](./tokens-in-the-bank-cumulative-deadlines-and-slack-reserves-for-chunked-prefill-llm.md) — Compare chunk admission against the worst gap of an active decoder.
+- **Papers:** [SARATHI: Efficient LLM Inference by Piggybacking Decodes with Chunked Prefills](./sarathi-efficient-llm-inference-by-piggybacking-decodes-with-chunked-prefills.md) — cited in references (arXiv:2308.16369)
+- **Papers:** [Deadline-Aware Adaptive Prefill Chunking for Efficient Large Language Model Serving](./deadline-aware-adaptive-prefill-chunking-for-efficient-large-language-model-serving.md) — cited in references (arXiv:2609.07883)
 
 ---
 

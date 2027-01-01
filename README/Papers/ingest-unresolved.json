@@ -1,0 +1,2891 @@
+[
+  {
+    "workId": "arxiv:2507.09019",
+    "slug": null,
+    "title": "On Evaluating Performance of LLM Inference Serving Systems",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2507.09019v1",
+      "openAlexId": null
+    },
+    "landingPage": "https://arxiv.org/abs/2507.09019v1",
+    "reason": "Full text unavailable (https://arxiv.org/pdf/2507.09019v1: r31 does not open with the title \"On Evaluating Performance of LLM Inference Serving Systems\".; https://arxiv.org/html/2507.09019v1: r32 does not open with the title \"On Evaluating Performance of LLM Inference Serving Systems\".)",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "arxiv:2612.08140",
+    "slug": null,
+    "title": "Checking Tensor Index Transformations with Independent Contracts",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.08140v1",
+      "openAlexId": "W7247811728"
+    },
+    "landingPage": "https://arxiv.org/abs/2612.08140v1",
+    "reason": "Full text unavailable (https://arxiv.org/pdf/2612.08140v1: r36 does not open with the title \"Checking Tensor Index Transformations with Independent Contracts\".; https://arxiv.org/html/2612.08140v1: r38 does not open with the title \"Checking Tensor Index Transformations with Independent Contracts\".)",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "arxiv:2611.33817",
+    "slug": "2026-wu-sentryward-formal-verification-warp-specialized-gpu",
+    "title": "SentryWard: Formal Verification of Warp-Specialized GPU Kernels",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2611.33817v1",
+      "openAlexId": "W7240095377"
+    },
+    "pdfPath": "pdfs/2026-wu-sentryward-formal-verification-warp-specialized-gpu.pdf",
+    "pdfRawSha256": "af6784b5d983b480f189372dcc46330a6ccc183d6f21e64fb9df7c31a1ef21ed",
+    "htmlUrl": null,
+    "htmlRawSha256": null,
+    "htmlGateFails": [],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #1 structure deleted (43/78 numbers left in Markdown tables)",
+      "unnumbered display equation dropped or corrupted: ['RMW', 'RWL']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.23724",
+    "slug": "2026-li-veritile-machine-checked-verification-triton-kernels",
+    "title": "VeriTile: Machine-Checked Verification of Triton Kernels with LLM Agents",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.23724v1",
+      "openAlexId": "W7252496021"
+    },
+    "pdfPath": "pdfs/2026-li-veritile-machine-checked-verification-triton-kernels.pdf",
+    "pdfRawSha256": "5378daab7e8e3bba349143dc8ef3d9b482e0786109f79480cbd0f07b646f91d9",
+    "htmlUrl": null,
+    "htmlRawSha256": null,
+    "htmlGateFails": [],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #1 structure deleted (5/7 numbers left in Markdown tables)",
+      "source equation labels dropped: 2/4 matched (missing ['3', '4'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1145/3808297",
+    "slug": null,
+    "title": "SIMT-Step Execution: A Flexible Operational Semantics for GPU Subgroup Behavior",
+    "canonicalIds": {
+      "doi": "10.1145/3808297",
+      "arxiv": null,
+      "openAlexId": "W7163876450"
+    },
+    "landingPage": "https://doi.org/10.1145/3808297",
+    "reason": "Full text unavailable (https://dl.acm.org/doi/pdf/10.1145/3808297: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://doi.org/10.1145/3808297: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://dl.acm.org/doi/10.1145/3808297: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.))",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "doi:10.1145/3808339",
+    "slug": null,
+    "title": "SuperCollider: Scalable and Effective Data Race Detection for CUDA",
+    "canonicalIds": {
+      "doi": "10.1145/3808339",
+      "arxiv": null,
+      "openAlexId": "W7163924955"
+    },
+    "landingPage": "https://doi.org/10.1145/3808339",
+    "reason": "Full text unavailable (https://dl.acm.org/doi/pdf/10.1145/3808339: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://doi.org/10.1145/3808339: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://dl.acm.org/doi/10.1145/3808339: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.))",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "doi:10.1145/3808280",
+    "slug": null,
+    "title": "Kuiper: Correct and Efficient GPU Programming with Dependent Types and Separation Logic",
+    "canonicalIds": {
+      "doi": "10.1145/3808280",
+      "arxiv": null,
+      "openAlexId": "W7163893003"
+    },
+    "landingPage": "https://doi.org/10.1145/3808280",
+    "reason": "Full text unavailable (https://dl.acm.org/doi/pdf/10.1145/3808280: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://doi.org/10.1145/3808280: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://dl.acm.org/doi/10.1145/3808280: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.))",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "arxiv:2611.15506v1",
+    "slug": "2026-li-kernelaudit-contract-aware-auditing-validators-llm",
+    "title": "KernelAudit: Contract-Aware Auditing of Validators for LLM-Generated GPU Kernels",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2611.15506v1",
+      "openAlexId": "W7226031139"
+    },
+    "pdfPath": "pdfs/2026-li-kernelaudit-contract-aware-auditing-validators-llm.pdf",
+    "pdfRawSha256": "e713e24e15b8a81be6190a2d5124f368351fe8ff9702933cb841bc35a6b4b95c",
+    "htmlUrl": "https://arxiv.org/html/2611.15506v1",
+    "htmlRawSha256": "448004cc42ab656af0896e4dca9dce1908946699a093e7c3d100320aea39c2ac",
+    "htmlGateFails": [
+      "source table near 'Table\u00a01.' deleted from structured Markdown tables"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "duplicate \\tag{1} reused across 3 distinct equation bodies",
+      "displaced out-of-order equation tag(s): \\tag{1} after \\tag{3}, \\tag{1} after \\tag{3}",
+      "truncated equation content (low source symbol recall): \\tag{1} (6/11)",
+      "corrupted equation operator: \\tag{1} (negated operand changed ['rli'] vs ['r'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2610.05683",
+    "slug": "2026-gargary-resolve-language-agnostic-validation-gpu-kernels",
+    "title": "RESOLVE: Language-Agnostic Validation of GPU Kernels Through Testing, Reduction, and Proof",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2610.05683v1",
+      "openAlexId": "W7220675661"
+    },
+    "pdfPath": "pdfs/2026-gargary-resolve-language-agnostic-validation-gpu-kernels.pdf",
+    "pdfRawSha256": "751506fe8ec26fdf2d25485d5e0ca65ee9ffd834c626967306804976e0eb2118",
+    "htmlUrl": "https://arxiv.org/html/2610.05683v1",
+    "htmlRawSha256": "239f03477a512dbb1f3685c9c0ee764c24b52ab2172e9f5c7b4a69cc13e60571",
+    "htmlGateFails": [
+      "PDF ending missing from trailing section (truncated?): 2 (2002), 183\u2013200. doi:10.1109/32.988498"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['1736020.1736040', '2737924.2737962']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1145/3665251",
+    "slug": null,
+    "title": "Indigo3: A Parallel Graph Analytics Benchmark Suite for Exploring Implementation Styles and Common Bugs",
+    "canonicalIds": {
+      "doi": "10.1145/3665251",
+      "arxiv": null,
+      "openAlexId": "W4396927838"
+    },
+    "landingPage": "https://doi.org/10.1145/3665251",
+    "reason": "Full text unavailable (https://dl.acm.org/doi/pdf/10.1145/3665251: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://doi.org/10.1145/3665251: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://dl.acm.org/doi/10.1145/3665251: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.))",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "arxiv:2609.19611",
+    "slug": "2026-biberstein-output-space-hypothesis-enumerative-equivalence-checking",
+    "title": "The Output-Space Hypothesis: Enumerative Equivalence Checking for Tensor Programs",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2609.19611v1",
+      "openAlexId": "W7213588009"
+    },
+    "pdfPath": "pdfs/2026-biberstein-output-space-hypothesis-enumerative-equivalence-checking.pdf",
+    "pdfRawSha256": "a1d2c903b668210a155e0be0ea9b38837b8066fc1b0485a03b4d900d894c4ed1",
+    "htmlUrl": "https://arxiv.org/html/2609.19611v1",
+    "htmlRawSha256": "0bec2b0d8f8aa4c1d2b29908534e1edfb3a5f76bb9a82a49a35028c6562ac1cb",
+    "htmlGateFails": [
+      "PDF decimal cross-check failed (unmatched decimals): ['2851613.2851830']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['2851613.2851830']",
+      "table #1 decimals dropped (0/2 = 0.00 < 0.75)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2610.38983",
+    "slug": "2026-shi-beyond-atol-rtol-sound-test-oracles",
+    "title": "Beyond atol and rtol: Sound Test Oracles for Low-Precision GPU Kernels",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2610.38983v2",
+      "openAlexId": "W7224767537"
+    },
+    "pdfPath": "pdfs/2026-shi-beyond-atol-rtol-sound-test-oracles.pdf",
+    "pdfRawSha256": "804767c6855d0c372bb9fb71f33bf55cdc862f78cdb0ed1f2ffc8be255e140ab",
+    "htmlUrl": "https://arxiv.org/html/2610.38983v2",
+    "htmlRawSha256": "b22bde217814fbdad068a83f6aab242f0de9f735986c73d4451376b6f2b5f076",
+    "htmlGateFails": [
+      "displaced equation content (low symbol overlap with source): \\tag{1}, \\tag{3}, \\tag{4}",
+      "truncated equation content (low source symbol recall): \\tag{4} (4/12)",
+      "corrupted equation operator: \\tag{4} (lost <=)",
+      "PDF decimal cross-check failed (unmatched decimals): ['3588195.3592991']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['3588195.3592991']",
+      "displaced out-of-order equation tag(s): \\tag{4} after \\tag{3}",
+      "displaced equation content (low symbol overlap with source): \\tag{4}",
+      "truncated equation content (low source symbol recall): \\tag{4} (6/26)",
+      "corrupted equation operator: \\tag{4} (1/3 additions)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1145/3485508",
+    "slug": "2021-sorensen-specifying-testing-gpu-workgroup-progress-models",
+    "title": "Specifying and Testing GPU Workgroup Progress Models",
+    "canonicalIds": {
+      "doi": "10.1145/3485508",
+      "arxiv": "2109.06132v1",
+      "openAlexId": "W3200544313"
+    },
+    "pdfPath": "pdfs/2021-sorensen-specifying-testing-gpu-workgroup-progress-models.pdf",
+    "pdfRawSha256": "1fe7292b2a902eb9c2c41333c7b4f0ebc877742d64ff9de71665f76da83e0b90",
+    "htmlUrl": "https://arxiv.org/html/2109.06132v1",
+    "htmlRawSha256": "2d42669b02d103403fc3b7f0a19b5cfe9c4ba2433673b1beb703b57ab09699b9",
+    "htmlGateFails": [
+      "display equations dropped: 0 distinct math blocks for 2 numbered equations in source.txt (min 2)",
+      "source equation labels dropped: 0/2 matched (missing ['2', '3'])"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #5 structure deleted (47/74 numbers left in Markdown tables)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1007/978-3-030-81685-8_19",
+    "slug": "2021-cogumbreiro-checking-data-race-freedom-gpu-kernels",
+    "title": "Checking Data-Race Freedom of GPU Kernels, Compositionally",
+    "canonicalIds": {
+      "doi": "10.1007/978-3-030-81685-8_19",
+      "arxiv": null,
+      "openAlexId": "W3186710384"
+    },
+    "pdfPath": "pdfs/2021-cogumbreiro-checking-data-race-freedom-gpu-kernels.pdf",
+    "pdfRawSha256": "e055f344a48cba5d2abf67589367a68ed9868203ee9564dcd6abb5c7fe806a23",
+    "htmlUrl": null,
+    "htmlRawSha256": null,
+    "htmlGateFails": [],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['1599410.1599411', '3192366.3192368']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.06798",
+    "slug": "2026-ziad-correct-but-unsafe-memory-thread-safety",
+    "title": "Correct but Unsafe: Memory- and Thread-Safety Violations in LLM-Generated CUDA Kernels",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.06798v1",
+      "openAlexId": "W7247340627"
+    },
+    "pdfPath": "pdfs/2026-ziad-correct-but-unsafe-memory-thread-safety.pdf",
+    "pdfRawSha256": "cbbb2fd55d969597cccc24c333599212da71791be2ba6e36e5da7139f7cef760",
+    "htmlUrl": "https://arxiv.org/html/2612.06798v1",
+    "htmlRawSha256": "41a0a86d5a29623097e1ce124aa2447d2cd5154878337e908d25697e9a60d861",
+    "htmlGateFails": [
+      "PDF decimal cross-check failed (unmatched decimals): ['3062341.3062342', '3192366.3192368']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['3062341.3062342', '3192366.3192368']",
+      "table #1 structure deleted (5/14 decimals left in Markdown tables)",
+      "source table near 'TABLE 1. MODELS AND WHERE EACH IS USED. PROMPT:' deleted from structured Markdown tables"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1145/3839470",
+    "slug": "2026-driscoll-equivalence-checking-ml-gpu-kernels",
+    "title": "Equivalence Checking of ML GPU Kernels",
+    "canonicalIds": {
+      "doi": "10.1145/3839470",
+      "arxiv": "2511.12638v3",
+      "openAlexId": "W4416544441"
+    },
+    "pdfPath": "pdfs/2026-driscoll-equivalence-checking-ml-gpu-kernels.pdf",
+    "pdfRawSha256": "311a56d0b537f9cfe3bf546709b4c42dc6d0a77b53d82a7ed5c59fd94ead4290",
+    "htmlUrl": "https://arxiv.org/html/2511.12638v3",
+    "htmlRawSha256": "472f846b36bcf9552d47d8cd9c6e8ebbb0989f37b19265f8485447da74e30c17",
+    "htmlGateFails": [
+      "raw HTML contains 1 LaTeXML ltx_ERROR element(s); fall back to PDF cleanup",
+      "decimals not in the PDF: ['9.1']",
+      "PDF decimal cross-check failed (unmatched decimals): ['9.1', '90.0']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['9.1']",
+      "truncated equation content (low source symbol recall): \\tag{1} (2/4)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1145/3728950",
+    "slug": "2025-rathnasuriya-investigation-numerical-bugs-gpu-programs-towards",
+    "title": "An Investigation on Numerical Bugs in GPU Programs Towards Automated Bug Detection",
+    "canonicalIds": {
+      "doi": "10.1145/3728950",
+      "arxiv": "2611.05121v1",
+      "openAlexId": "W4411522887"
+    },
+    "pdfPath": "pdfs/2025-rathnasuriya-investigation-numerical-bugs-gpu-programs-towards.pdf",
+    "pdfRawSha256": "0f6e7a499eda595017b60ece55b1002b363d0434ace898964680644974c77982",
+    "htmlUrl": "https://arxiv.org/html/2611.05121v1",
+    "htmlRawSha256": "cad06a058ba857aaa683693acc5c79d4c6eacf8b17ff497706811ed71a35b0fd",
+    "htmlGateFails": [
+      "PDF decimal cross-check failed (unmatched decimals): ['2370036.2145844']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['2370036.2145844']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2607.17979",
+    "slug": "2026-shui-harness-engineering-llm-driven-gpu-kernel",
+    "title": "Harness Engineering for LLM-Driven GPU Kernel Generation",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2607.17979v1",
+      "openAlexId": "W7169832460"
+    },
+    "pdfPath": "pdfs/2026-shui-harness-engineering-llm-driven-gpu-kernel.pdf",
+    "pdfRawSha256": "652f1817cc70cf428230a6a10348476b569ab8e97afe49d2276e4981238d98cf",
+    "htmlUrl": "https://arxiv.org/html/2607.17979v1",
+    "htmlRawSha256": "771e558c0a447e32e96f66462cde1185e710124b899b7dacb281b4b5298ba768",
+    "htmlGateFails": [
+      "PDF ending missing from trailing section (truncated?): Table 16 continued from previous page"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source table near 'Table 4. Full-Agent search trace summary. FI speedup is norm' decimals dropped (11/17 = 0.65 < 0.75)",
+      "swapped/mismatched table cells: row '2774963f-026a-4284-9189-228676fc3f70': cleaned ['8', '38', '0.01242', '3.020', '243.1'] != raw ['8', '38', '1242', '3020', '2431']; row 'f59fd3e2-a6b0-4ce7-bddd-fa47b35b9b90': cleaned ['14', '35', '0.01331', '3.887', '292.0'] != raw ['14', '35', '1331', '3887', '2920']; row 'e977c163-09a3-42aa-9d38-e629b67ee46a': cleaned ['15', '31', '0.002070', '2.818', '1361.6'] != raw ['15', '31', '2070', '2818', '13616']; row 'e26d02ef-5606-4bbf-a397-d9a75d41312b': cleaned ['15', '44', '0.01310', '4.078', '311.4'] != raw ['15', '44', '1310', '4078', '3114']; row 'ed3e595b-e3ba-4049-9ee9-a51b460ceff5': cleaned ['16', '33', '0.01234', '4.830', '391.4'] != raw ['16', '33', '1234', '4830', '3914']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2511.12294",
+    "slug": "2025-chatterjee-proofwright-towards-agentic-formal-verification-cuda",
+    "title": "ProofWright: Towards Agentic Formal Verification of CUDA",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2511.12294v2",
+      "openAlexId": "W4416462338"
+    },
+    "pdfPath": "pdfs/2025-chatterjee-proofwright-towards-agentic-formal-verification-cuda.pdf",
+    "pdfRawSha256": "d84c250f16f31f66405c97c79da658d6653ffb31c9ab1acad0c1d065bea2ee2d",
+    "htmlUrl": "https://arxiv.org/html/2511.12294v2",
+    "htmlRawSha256": "86ac29e465fbd85a2c612e269e6d880fbbb33495f653e31f90a6a6af4b2a2aa3",
+    "htmlGateFails": [
+      "PDF ending missing from trailing section (truncated?): J. ACM, Vol. 37, No. 4, Article 111. Publication date: August ."
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #1 structure deleted (10/15 numbers left in Markdown tables)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1145/3731569.3764813",
+    "slug": "2024-wei-phoenixos-concurrent-os-level-gpu-checkpoint",
+    "title": "PhoenixOS: Concurrent OS-level GPU Checkpoint and Restore with Validated Speculation",
+    "canonicalIds": {
+      "doi": "10.1145/3731569.3764813",
+      "arxiv": "2405.12079v4",
+      "openAlexId": "W4414735816"
+    },
+    "pdfPath": "pdfs/2024-wei-phoenixos-concurrent-os-level-gpu-checkpoint.pdf",
+    "pdfRawSha256": "af4ef2026bb8e733e4155d67af60c2780cac1aba9bebdf7734e136295b0af2cc",
+    "htmlUrl": "https://arxiv.org/html/2405.12079v4",
+    "htmlRawSha256": "614e172eaf19a344469084be68b4d4670fec7d60dbbe2f4cff351e6e026c25c7",
+    "htmlGateFails": [
+      "source table near 'Table 1. An overview of information required for correct con' deleted from structured Markdown tables"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source table near 'Table 2: Applications evaluated. (\u22c6) indicates a multi-GPU s' decimals dropped (2/7 = 0.29 < 0.75)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1145/3296979.3192368",
+    "slug": null,
+    "title": "CURD: a dynamic CUDA race detector",
+    "canonicalIds": {
+      "doi": "10.1145/3296979.3192368",
+      "arxiv": null,
+      "openAlexId": "W2998542920"
+    },
+    "landingPage": "https://doi.org/10.1145/3296979.3192368",
+    "reason": "Full text unavailable (https://dl.acm.org/doi/pdf/10.1145/3296979.3192368: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://doi.org/10.1145/3296979.3192368: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://dl.acm.org/doi/10.1145/3296979.3192368: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.))",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "doi:10.1145/3046678",
+    "slug": null,
+    "title": "LD: Low-Overhead GPU Race Detection Without Access Monitoring",
+    "canonicalIds": {
+      "doi": "10.1145/3046678",
+      "arxiv": null,
+      "openAlexId": "W2597739964"
+    },
+    "landingPage": "https://doi.org/10.1145/3046678",
+    "reason": "Full text unavailable (https://dl.acm.org/doi/pdf/10.1145/3046678: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://dl.acm.org/ft_gateway.cfm?id=3046678&type=pdf: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://doi.org/10.1145/3046678: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://dl.acm.org/doi/10.1145/3046678: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.))",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "doi:10.1145/3689797",
+    "slug": null,
+    "title": "Sound and Partially-Complete Static Analysis of Data-Races in GPU Programs",
+    "canonicalIds": {
+      "doi": "10.1145/3689797",
+      "arxiv": null,
+      "openAlexId": "W4403222861"
+    },
+    "landingPage": "https://doi.org/10.1145/3689797",
+    "reason": "Full text unavailable (https://dl.acm.org/doi/pdf/10.1145/3689797: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://doi.org/10.1145/3689797: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://dl.acm.org/doi/10.1145/3689797: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.))",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "arxiv:2610.28429",
+    "slug": "2026-vu-racer-hunting-gpu-kernel-bugs-symbolic",
+    "title": "Racer: Hunting GPU Kernel Bugs with Symbolic Equivalence Checking",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2610.28429v1",
+      "openAlexId": "W7223085335"
+    },
+    "pdfPath": "pdfs/2026-vu-racer-hunting-gpu-kernel-bugs-symbolic.pdf",
+    "pdfRawSha256": "4c10aaec92d8f65a7c6f878fc2e5863bc1abb71d2eeff0b6207e4df144c2d65c",
+    "htmlUrl": "https://arxiv.org/html/2610.28429v1",
+    "htmlRawSha256": "262ed4407ae77768a1cb96423fa622d23fb214a9f504ae7ac5dd7349f19a41a4",
+    "htmlGateFails": [
+      "source equation labels dropped: 0/1 matched (missing ['2'])"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #5 structure deleted (42/58 numbers left in Markdown tables)",
+      "source table near 'Table 3. Mean end-to-end time in seconds for the same 38' deleted from structured Markdown tables"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2609.13544",
+    "slug": "2026-nguyen-peat-pseudo-error-assessment-gpu-kernel",
+    "title": "PEAT: Pseudo-Error Assessment for GPU Kernel Validation in DNN Training",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2609.13544v1",
+      "openAlexId": "W7213255532"
+    },
+    "pdfPath": null,
+    "pdfRawSha256": null,
+    "htmlUrl": "https://arxiv.org/html/2609.13544v1",
+    "htmlRawSha256": "b6d0abbbce5399e730565c3f57bead6c07fe6b7a8308f60c2059c6f3f89560d9",
+    "htmlGateFails": [
+      "sign-flipped decimal(s): ['86.3', '90.3']"
+    ],
+    "pdfRc": null,
+    "pdfStatus": null,
+    "pdfGateFails": [],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1145/2980983.2908114",
+    "slug": null,
+    "title": "Exposing errors related to weak memory in GPU applications",
+    "canonicalIds": {
+      "doi": "10.1145/2980983.2908114",
+      "arxiv": null,
+      "openAlexId": "W4238579189"
+    },
+    "landingPage": "https://doi.org/10.1145/2980983.2908114",
+    "reason": "Full text unavailable (https://dl.acm.org/doi/pdf/10.1145/2980983.2908114: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://doi.org/10.1145/2980983.2908114: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://dl.acm.org/doi/10.1145/2980983.2908114: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.))",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "doi:10.1145/3798231",
+    "slug": "2026-ziad-hunting-cuda-bugs-scale-cufuzz",
+    "title": "Hunting CUDA Bugs at Scale with cuFuzz",
+    "canonicalIds": {
+      "doi": "10.1145/3798231",
+      "arxiv": "2603.12485v1",
+      "openAlexId": "W7137987555"
+    },
+    "pdfPath": "pdfs/2026-ziad-hunting-cuda-bugs-scale-cufuzz.pdf",
+    "pdfRawSha256": "a4e6213d971e8cc6496e22452830867a695fea42e790319529429680120ac323",
+    "htmlUrl": "https://arxiv.org/html/2603.12485v1",
+    "htmlRawSha256": "635c337e2c40a0cac9a04d3cccbe8172e864ab8de3352e89f3acfc3b72ab1318",
+    "htmlGateFails": [
+      "PDF ending missing from trailing section (truncated?): Proc. ACM Program. Lang., Vol. 10, No. OOPSLA1, Article 123. Publication date: April 2026."
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source word coverage 0.845 < 0.85",
+      "decimals not in the PDF: ['3477132.3483545']",
+      "dropped short section '2.16 Vanilla' (word_cov=1.00, shingle_cov=0.18)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1109/tse.2013.2297120",
+    "slug": "2014-collingbourne-symbolic-crosschecking-data-parallel-floating-point",
+    "title": "Symbolic Crosschecking of Data-Parallel Floating-Point Code",
+    "canonicalIds": {
+      "doi": "10.1109/tse.2013.2297120",
+      "arxiv": null,
+      "openAlexId": "W2120015217"
+    },
+    "pdfPath": "pdfs/2014-collingbourne-symbolic-crosschecking-data-parallel-floating-point.pdf",
+    "pdfRawSha256": "c89dfc0b39c5dafbeac96faca14d750d0d4c822185d126048f60c869ec223c73",
+    "htmlUrl": null,
+    "htmlRawSha256": null,
+    "htmlGateFails": [],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source equation labels dropped: 0/1 matched (missing ['3'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2610.07541",
+    "slug": "2026-chen-warpdrf-unwritten-contract-gpu-warp-programming",
+    "title": "WarpDRF: The Unwritten Contract of GPU Warp Programming",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2610.07541v2",
+      "openAlexId": "W7220940091"
+    },
+    "pdfPath": "pdfs/2026-chen-warpdrf-unwritten-contract-gpu-warp-programming.pdf",
+    "pdfRawSha256": "a577c5e267a9e16468d14355642238e2a2682d4fc88c6deb4af130bf3eabb7c0",
+    "htmlUrl": "https://arxiv.org/html/2610.07541v2",
+    "htmlRawSha256": "61cbfc3c41444ac52142452bf4050acaef5d37fa20226e2f68ea703c779a2d0d",
+    "htmlGateFails": [
+      "PDF ending missing from trailing section (truncated?): Association for Computing Machinery, 937\u2013948. doi:10.1145/3377811."
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['3192366.3192368', '3377811.3380358']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.14168",
+    "slug": "2026-liu-lepallas-lean-assisted-formal-verification-tpu",
+    "title": "LePallas: Lean-Assisted Formal Verification of TPU Pallas Kernels",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.14168v2",
+      "openAlexId": "W7250142294"
+    },
+    "pdfPath": "pdfs/2026-liu-lepallas-lean-assisted-formal-verification-tpu.pdf",
+    "pdfRawSha256": "445e700bd65ae28fe9d9c47a3b222c720feb0a0d45a4eddbce899a29da6e137e",
+    "htmlUrl": "https://arxiv.org/html/2612.14168v2",
+    "htmlRawSha256": "72f235a9eb2600f619252da1e58fe20402edffb2216a2052829e440df4bd5489",
+    "htmlGateFails": [
+      "raw HTML contains 1 LaTeXML ltx_ERROR element(s); fall back to PDF cleanup"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source table near 'Table 5.' deleted from structured Markdown tables"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2408.04667",
+    "slug": "2024-atil-non-determinism-deterministic-llm-settings",
+    "title": "Non-Determinism of \"Deterministic\" LLM Settings",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2408.04667v5",
+      "openAlexId": "W4402385990"
+    },
+    "pdfPath": "pdfs/2024-atil-non-determinism-deterministic-llm-settings.pdf",
+    "pdfRawSha256": "8aa6e2f2488397d0ce305e8c97461d55123f87dbaa440230424a87f59d024056",
+    "htmlUrl": "https://arxiv.org/html/2408.04667v5",
+    "htmlRawSha256": "1a54f2f3732a9d129277a68ecdc80ae9e6f6cb1642ec5746f2c543c01d14f80c",
+    "htmlGateFails": [
+      "PDF decimal cross-check failed (unmatched decimals): ['.95']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['.95']",
+      "truncated equation content (low source symbol recall): \\tag{1} (7/11)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2505.20207",
+    "slug": "2025-chakraborty-gpumc-stateless-model-checker-gpu-weak",
+    "title": "GPUMC: A Stateless Model Checker for GPU Weak Memory Concurrency",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2505.20207v1",
+      "openAlexId": "W4414588305"
+    },
+    "pdfPath": "pdfs/2025-chakraborty-gpumc-stateless-model-checker-gpu-weak.pdf",
+    "pdfRawSha256": "a8b1cac553bae36f80d7285b460033598b1241934b6b95972a84e3f5a73e9fa2",
+    "htmlUrl": "https://arxiv.org/html/2505.20207v1",
+    "htmlRawSha256": "7886177456d8c0ee3e36e0475defd9f35033afaa720dcc86146a341d69ee06a4",
+    "htmlGateFails": [
+      "PDF decimal cross-check failed (unmatched decimals): ['0.0', '1.0', '1926385.1926394', '2694344.2694391', '2837614.2837637', '2933575.2934536', '2983990.2984032', '3.83', '6.93']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['1926385.1926394', '2694344.2694391', '2837614.2837637', '2933575.2934536', '2983990.2984032']",
+      "source table near 'Table 5: Scalability of GPUMC on safe benchmark LB (Time in ' deleted from structured Markdown tables",
+      "swapped/mismatched table cells: row '2': cleaned ['84.608', '7.82'] != raw ['2', '3']; row '2': cleaned ['84.864', '0.44'] != raw ['2', '3']; row '2': cleaned ['83.584', '0.02'] != raw ['2', '3']",
+      "document ending missing from trailing section (truncated?): ||||47|<br>86.196|<br> 108.03||||"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2608.04714",
+    "slug": "2026-masoudian-what-we-observe-llm-behavior-can",
+    "title": "What We Observe as LLM Behavior Can Be a Side-effect of Inference Backend",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2608.04714v1",
+      "openAlexId": "W7196959794"
+    },
+    "pdfPath": "pdfs/2026-masoudian-what-we-observe-llm-behavior-can.pdf",
+    "pdfRawSha256": "c4f92a67a208c3097b6c25b26d5a9221f1c43f9823d408addd0e1a9e985902fa",
+    "htmlUrl": "https://arxiv.org/html/2608.04714v1",
+    "htmlRawSha256": "7ac7a960d6f093fb672606d352c1ac1b5b327cf4dd75b27897f11bc284906d6c",
+    "htmlGateFails": [
+      "decimals not in the PDF: ['0.048', '0.051', '0.061', '0.118', '0.131', '0.145', '0.149', '0.150', '0.157', '0.167', '0.190', '0.193', '0.196', '0.201', '0.203']",
+      "source table near 'Table 7: Effect size of models for each backend and generati' decimals dropped (6/26 = 0.23 < 0.75)",
+      "PDF decimal cross-check failed (unmatched decimals): ['0.048', '0.051', '0.061', '0.118', '0.131', '0.145', '0.149', '0.157', '0.167', '0.190', '0.193', '0.196', '0.201', '0.203', '0.218']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['0.048', '0.051', '0.061', '0.118', '0.131', '0.145', '0.149', '0.150', '0.157', '0.167', '0.190', '0.193', '0.196', '0.201', '0.203']",
+      "source table near 'Table 1' decimals dropped (2/6 = 0.33 < 0.75)",
+      "source table near 'Table 7: Effect size of models for each backend and' decimals dropped (12/51 = 0.24 < 0.75)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2609.32248",
+    "slug": "2026-gao-anytime-valid-llm-leaderboards-benchmark-weighted",
+    "title": "Anytime-Valid LLM Leaderboards via Benchmark-weighted and Block-Factorized $e$-Processes",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2609.32248v2",
+      "openAlexId": "W7214751503"
+    },
+    "pdfPath": "pdfs/2026-gao-anytime-valid-llm-leaderboards-benchmark-weighted.pdf",
+    "pdfRawSha256": "f325d0b44823f870095786e5fd44e45fbf73876e7dbb7a1ffc9ca64185a1fe8b",
+    "htmlUrl": null,
+    "htmlRawSha256": null,
+    "htmlGateFails": [],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "102/652 long sentences lost (max 12%)",
+      "table #3 decimals dropped (1/290 = 0.00 < 0.75)",
+      "source table near 'Table 3: Monte Carlo means and standard deviations of FWERR,' decimals dropped (0/28 = 0.00 < 0.75)",
+      "duplicate \\tag{32} reused across 2 distinct equation bodies",
+      "duplicate \\tag{33} reused across 2 distinct equation bodies",
+      "duplicate \\tag{34} reused across 2 distinct equation bodies",
+      "duplicate \\tag{35} reused across 2 distinct equation bodies",
+      "duplicate \\tag{36} reused across 2 distinct equation bodies",
+      "duplicate \\tag{37} reused across 2 distinct equation bodies",
+      "duplicate \\tag{38} reused across 2 distinct equation bodies",
+      "duplicate \\tag{39} reused across 2 distinct equation bodies",
+      "duplicate \\tag{40} reused across 2 distinct equation bodies",
+      "duplicate \\tag{41} reused across 2 distinct equation bodies",
+      "duplicate \\tag{42} reused across 2 distinct equation bodies",
+      "duplicate \\tag{43} reused across 2 distinct equation bodies",
+      "duplicate \\tag{44} reused across 2 distinct equation bodies",
+      "source equation labels dropped: 54/56 matched (missing ['10', '9'])",
+      "displaced out-of-order equation tag(s): \\tag{32} after \\tag{44}, \\tag{33} after \\tag{44}, \\tag{34} after \\tag{44}, \\tag{35} after \\tag{44}, \\tag{36} after \\tag{44}",
+      "displaced equation content (low symbol overlap with source): \\tag{29}, \\tag{30}, \\tag{32}, \\tag{33}, \\tag{34}",
+      "truncated equation content (low source symbol recall): \\tag{13} (5/8), \\tag{14} (5/8), \\tag{26} (5/8), \\tag{27} (4/9), \\tag{28} (2/9)",
+      "corrupted equation operator: \\tag{25} (lost =), \\tag{26} (lost =), \\tag{27} (0/1 subtractions), \\tag{28} (lost =), \\tag{29} (lost =)",
+      "altered equation constant(s): \\tag{35} (const ['1'] -> ['0'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2605.24213",
+    "slug": "2026-zhao-towards-evaluation-engineering-empirical-study-ml",
+    "title": "Towards Evaluation Engineering: An Empirical Study of ML Evaluation Harnesses in the Wild",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2605.24213v1",
+      "openAlexId": "W7162465549"
+    },
+    "pdfPath": "pdfs/2026-zhao-towards-evaluation-engineering-empirical-study-ml.pdf",
+    "pdfRawSha256": "efb38bc0600daef8010a8c2b06f8975640609a0e57a0ac5c270f5e149798e7fb",
+    "htmlUrl": "https://arxiv.org/html/2605.24213v1",
+    "htmlRawSha256": "32b5348dd8d7cfde0f47e9b3151668f026bd57b2add57f9548b1b80a27cb476d",
+    "htmlGateFails": [
+      "display equations dropped: 0 distinct math blocks for 2 numbered equations in source.txt (min 2)",
+      "source equation labels dropped: 0/2 matched (missing ['2', '3'])"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "display equations dropped: 0 distinct math blocks for 1 numbered equations in source.txt (min 1)",
+      "source equation labels dropped: 0/1 matched (missing ['2'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.16742",
+    "slug": "2026-xin-when-gain-is-ruler-criteria-sampling",
+    "title": "When the Gain Is in the Ruler: Criteria, Sampling, and Models: Quantifying Measurement Sensitivity in Post-Training and Agent Evaluation",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.16742v1",
+      "openAlexId": "W7250399456"
+    },
+    "pdfPath": "pdfs/2026-xin-when-gain-is-ruler-criteria-sampling.pdf",
+    "pdfRawSha256": "9fe5146a46965846b00707d428fd605a1e1aab5dff4eeb0fd56f4f738ca3a439",
+    "htmlUrl": "https://arxiv.org/html/2612.16742v1",
+    "htmlRawSha256": "36d54701ccb19738c699425e4d9684a29dd4ab1ad53e628389ceb3d1a70ebcc3",
+    "htmlGateFails": [
+      "display equations dropped: 0 distinct math blocks for 3 numbered equations in source.txt (min 3)",
+      "source equation labels dropped: 0/3 matched (missing ['131', '68', '89'])"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source table near 'Table 2: Scoring-strictness ladder on the 213-item tool-call' deleted from structured Markdown tables",
+      "source table near 'Table 6: Model attribution reversal across 13 projects when ' deleted from structured Markdown tables",
+      "source table near 'Table 19: Epoch dose-response for a 3-epoch 4B run trained o' deleted from structured Markdown tables",
+      "source table near 'Table 23: Model-side 2 \u00d7 2 factorial decomposition at 4B (n ' decimals dropped (7/21 = 0.33 < 0.75)",
+      "swapped/mismatched table cells: row 'Disagreement / Rubric version (v1 \u2192 v1.2.1)': cleaned ['760', '46.8', '319', '7.2'] != source ['213', '1', '1', '963']; row 'Prior shift / Sequential washout (v1 \u2192 v1.2.1) / Model-to-model disagreement': cleaned ['83.97', '13.74', '11'] != source ['39.4', '13.1', '12.1']",
+      "display equations dropped: 0 distinct math blocks for 15 numbered equations in source.txt (min 12)",
+      "source equation labels dropped: 0/15 matched (missing ['1', '117', '123', '131', '2', '302'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2608.26183",
+    "slug": "2026-hill-four-ways-forge-bundle-my-own",
+    "title": "Four Ways to Forge a Bundle My Own Verifier Calls Clean: Refusal-Site Mutation Testing of an Evidence-Bundle Verifier",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2608.26183v1",
+      "openAlexId": "W7203759463"
+    },
+    "pdfPath": "pdfs/2026-hill-four-ways-forge-bundle-my-own.pdf",
+    "pdfRawSha256": "534aa7b044826b66fe2a90410f72527305f40eda742594b895123c9797926e11",
+    "htmlUrl": "https://arxiv.org/html/2608.26183v1",
+    "htmlRawSha256": "82578f25e97e8068b2ef185530e1c1c85a7b76d3a97022bb8b73d6894d3ec711",
+    "htmlGateFails": [
+      "PDF decimal cross-check failed (unmatched decimals): ['2931037.2931062']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['2931037.2931062']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1145/3508035",
+    "slug": null,
+    "title": "Metamorphic Testing of Deep Learning Compilers",
+    "canonicalIds": {
+      "doi": "10.1145/3508035",
+      "arxiv": null,
+      "openAlexId": "W4214589259"
+    },
+    "landingPage": "https://doi.org/10.1145/3508035",
+    "reason": "Full text unavailable (https://dl.acm.org/doi/pdf/10.1145/3508035: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://doi.org/10.1145/3508035: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://dl.acm.org/doi/10.1145/3508035: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.))",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "doi:10.1142/s021819402450030x",
+    "slug": null,
+    "title": "A Systematic Translation Validation Framework for MLIR-Based Compilers",
+    "canonicalIds": {
+      "doi": "10.1142/s021819402450030x",
+      "arxiv": null,
+      "openAlexId": "W4399464945"
+    },
+    "landingPage": "https://doi.org/10.1142/s021819402450030x",
+    "reason": "Full text unavailable (https://www.worldscientific.com/doi/pdf/10.1142/S021819402450030X: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://doi.org/10.1142/s021819402450030x: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://www.worldscientific.com/doi/10.1142/S021819402450030X: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.))",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "arxiv:2612.34834",
+    "slug": "2026-jin-whose-gain-is-it-separating-protocol",
+    "title": "Whose Gain Is It? Separating Protocol from Method in Video Temporal Grounding",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.34834v1",
+      "openAlexId": "W7253969747"
+    },
+    "pdfPath": "pdfs/2026-jin-whose-gain-is-it-separating-protocol.pdf",
+    "pdfRawSha256": "86331dd53557e046714a638cf3b0bbe5c1408870adcffd971960eb91382ebe9b",
+    "htmlUrl": "https://arxiv.org/html/2612.34834v1",
+    "htmlRawSha256": "1492cf218312844aa346160ef5aff31701e40e32b127889b8212a707a5a5d5e6",
+    "htmlGateFails": [
+      "unnumbered display equation dropped or corrupted: ['SEP']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source table near 'Table 17: Published base and method scores with protocol cod' deleted from structured Markdown tables",
+      "swapped/mismatched table cells: row 'Qwen2.5-VL-7B': cleaned ['0.93', '0.04', '0.98', '0.94', '0.98'] != raw ['0.93', '0.04', '0.95', '0.96', '0.92']",
+      "unnumbered display equation dropped or corrupted: ['SEP']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1109/scw63240.2024.00178",
+    "slug": "2024-chitty-venkata-llm-inference-bench-inference-benchmarking-large",
+    "title": "LLM-Inference-Bench: Inference Benchmarking of Large Language Models on AI Accelerators",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2411.00136v1",
+      "openAlexId": "W4406164090"
+    },
+    "pdfPath": "pdfs/2024-chitty-venkata-llm-inference-bench-inference-benchmarking-large.pdf",
+    "pdfRawSha256": "cbaf959388321eb01488be90b15fe745be9efda9854be2281263e6029a972592",
+    "htmlUrl": "https://arxiv.org/html/2411.00136v1",
+    "htmlRawSha256": "dc60ec5b2182645d4630c9c226cd0e0f5beef642492e2b59e29f49e654505aa0",
+    "htmlGateFails": [
+      "PDF ending missing from trailing section (truncated?): \u00a9 2024 The Institute of Electrical and Electronics Engineers, Incorporated"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "dropped short section '2.5 Latency (sec)' (word_cov=0.98, shingle_cov=0.09)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.31832",
+    "slug": null,
+    "title": "Assay: Agents Propose, Code Disposes Large Gate-Guarded Autonomous Optimization of LLM Inference Throughput",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.31832v2",
+      "openAlexId": "W7253927944"
+    },
+    "landingPage": "https://arxiv.org/abs/2612.31832v2",
+    "reason": "Full text unavailable (https://arxiv.org/pdf/2612.31832v2: r1240 does not open with the title \"Assay: Agents Propose, Code Disposes Large Gate-Guarded Autonomous Optimization of LLM Inference Throughput\".; https://arxiv.org/html/2612.31832v2: r1256 does not open with the title \"Assay: Agents Propose, Code Disposes Large Gate-Guarded Autonomous Optimization of LLM Inference Throughput\".); Crossref title+author lookup returned HTTP 429",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "arxiv:2607.14431",
+    "slug": null,
+    "title": "Smarter and Cheaper at Once: Byte-Exact KV-Cache Grafting Turns a Frozen Small Model into a Verified-Knowledge Flywheel",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2607.14431v1",
+      "openAlexId": "W7169556187"
+    },
+    "landingPage": "https://arxiv.org/abs/2607.14431v1",
+    "reason": "Full text unavailable (https://arxiv.org/pdf/2607.14431v1: r1663 does not open with the title \"Smarter and Cheaper at Once: Byte-Exact KV-Cache Grafting Turns a Frozen Small Model into a Verified-Knowledge Flywheel\".; https://arxiv.org/html/2607.14431v1: r1686 does not open with the title \"Smarter and Cheaper at Once: Byte-Exact KV-Cache Grafting Turns a Frozen Small Model into a Verified-Knowledge Flywheel\".); Crossref title+author lookup returned HTTP 429",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "doi:10.2139/ssrn.7688764",
+    "slug": null,
+    "title": "Bit-Identical Machine Learning Across CPUs and GPUs, Including Training Gradients for Transformer Layers Reproducible-by-Construction f32 Transcendentals Through the Backward Pass on Twenty-Six GPU Models from Two Vendors",
+    "canonicalIds": {
+      "doi": "10.2139/ssrn.7688764",
+      "arxiv": null,
+      "openAlexId": "W7226022962"
+    },
+    "landingPage": "https://doi.org/10.2139/ssrn.7688764",
+    "reason": "Full text unavailable (https://doi.org/10.2139/ssrn.7688764: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://www.ssrn.com/abstract=7688764: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.))",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "arxiv:2609.10494",
+    "slug": null,
+    "title": "IBIB: A Protocol for Measuring Enterprise AI Systems by Serving Route, Not Model Identifier",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2609.10494v1",
+      "openAlexId": "W7212146339"
+    },
+    "landingPage": "https://arxiv.org/abs/2609.10494v1",
+    "reason": "Full text unavailable (https://arxiv.org/pdf/2609.10494v1: r1772 does not open with the title \"IBIB: A Protocol for Measuring Enterprise AI Systems by Serving Route, Not Model Identifier\".; https://arxiv.org/html/2609.10494v1: r1837 does not open with the title \"IBIB: A Protocol for Measuring Enterprise AI Systems by Serving Route, Not Model Identifier\".); Crossref title+author lookup returned HTTP 429",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "doi:10.1109/imns67862.2026.11655252",
+    "slug": null,
+    "title": "Characterizing Predictability-Latency Trade-offs of KV-Cache SSD Offloading in LMCache for LLM Serving Systems",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2610.21249v1",
+      "openAlexId": "W7204089046"
+    },
+    "landingPage": "https://arxiv.org/abs/2610.21249v1",
+    "reason": "Full text unavailable (https://arxiv.org/pdf/2610.21249v1: r1836 does not open with the title \"Characterizing Predictability-Latency Trade-offs of KV-Cache SSD Offloading in LMCache for LLM Serving Systems\".; https://arxiv.org/html/2610.21249v1: r1846 does not open with the title \"Characterizing Predictability-Latency Trade-offs of KV-Cache SSD Offloading in LMCache for LLM Serving Systems\".); Crossref: The registry record could not be read (r1759): HTTP 429; Crossref title+author lookup returned HTTP 429",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "doi:10.1145/3830409",
+    "slug": null,
+    "title": "Accurate Models of NVIDIA Tensor Cores",
+    "canonicalIds": {
+      "doi": "10.1145/3830409",
+      "arxiv": null,
+      "openAlexId": "W7168123796"
+    },
+    "landingPage": "https://doi.org/10.1145/3830409",
+    "reason": "Full text unavailable (https://dl.acm.org/doi/pdf/10.1145/3830409: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://doi.org/10.1145/3830409: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://dl.acm.org/doi/10.1145/3830409: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.))",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "doi:10.1145/3230733",
+    "slug": null,
+    "title": "Rigorous Estimation of Floating-Point Round-Off Errors with Symbolic Taylor Expansions",
+    "canonicalIds": {
+      "doi": "10.1145/3230733",
+      "arxiv": null,
+      "openAlexId": "W2904117297"
+    },
+    "landingPage": "https://doi.org/10.1145/3230733",
+    "reason": "Full text unavailable (https://dl.acm.org/doi/pdf/10.1145/3230733: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://doi.org/10.1145/3230733: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://dl.acm.org/doi/10.1145/3230733: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.))",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "doi:10.1145/3785504",
+    "slug": null,
+    "title": "Detecting Tiny Performance Regressions at Hyperscale",
+    "canonicalIds": {
+      "doi": "10.1145/3785504",
+      "arxiv": null,
+      "openAlexId": "W7117241814"
+    },
+    "landingPage": "https://doi.org/10.1145/3785504",
+    "reason": "Full text unavailable (https://dl.acm.org/doi/pdf/10.1145/3785504: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://doi.org/10.1145/3785504: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.); https://dl.acm.org/doi/10.1145/3785504: captcha-unsolved (HTTP 403, browser challenge No challenge fallback is available to this run.))",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "doi:10.1145/3650212.3680374",
+    "slug": null,
+    "title": "Analysis of Failures and Risks in Deep Learning Model Converters: A Case Study in the ONNX Ecosystem",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2303.17708v4",
+      "openAlexId": "W4402457382"
+    },
+    "landingPage": "https://arxiv.org/abs/2303.17708v4",
+    "reason": "Full text unavailable (https://arxiv.org/pdf/2303.17708v4: r3826 does not open with the title \"Analysis of Failures and Risks in Deep Learning Model Converters: A Case Study in the ONNX Ecosystem\".; https://arxiv.org/html/2303.17708v4: r3841 does not open with the title \"Analysis of Failures and Risks in Deep Learning Model Converters: A Case Study in the ONNX Ecosystem\".); Crossref: The registry record could not be read (r3703): HTTP 429; Crossref title+author lookup returned HTTP 429",
+    "source": "unresolved_core"
+  },
+  {
+    "workId": "arxiv:2601.11580",
+    "slug": "speculative-decoding-performance-or-illusion",
+    "title": "Speculative Decoding: Performance or Illusion?",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2601.11580v2",
+      "openAlexId": "W7125107794"
+    },
+    "pdfPath": "pdfs/speculative-decoding-performance-or-illusion.pdf",
+    "pdfRawSha256": "53f5b3fdf203e8aa7ea87bdbca0655140cfbe6e8f5c686ffde2b42cb1a4eac8d",
+    "htmlUrl": "https://arxiv.org/html/2601.11580v2",
+    "htmlRawSha256": "92bb51e8624791478b2c470511ade76f289bdeca70a7d7e5f428f0b3e4222af6",
+    "htmlGateFails": [
+      "unnumbered display equation dropped or corrupted: ['GREEN', 'YELLOW', 'BLACK', 'WHITE']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #3 structure deleted (3/8 numbers left in Markdown tables)",
+      "dropped short section '2.8 Speedup' (word_cov=0.91, shingle_cov=0.23)",
+      "dropped section '8.2 An Adaptive Approach to Achieve Optimal' (word_cov=0.78, shingle_cov=0.24)",
+      "dropped section 'A.1 Dataset' (word_cov=0.55, shingle_cov=0.16)",
+      "source equation labels dropped: 1/2 matched (missing ['2'])",
+      "unnumbered display equation dropped or corrupted: ['GREEN', 'YELLOW', 'BLACK', 'WHITE']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.21203/rs.3.rs-12112000/v1",
+    "slug": "2026-liu-when-output-tests-pass-selector-is",
+    "title": "When Output Tests Pass and the Selector Is Broken: Cost Attribution and Schedule Oracles for Adaptive Inference Software",
+    "canonicalIds": {
+      "doi": "10.21203/rs.3.rs-12112000/v1",
+      "arxiv": null,
+      "openAlexId": "W7252456471"
+    },
+    "pdfPath": "pdfs/2026-liu-when-output-tests-pass-selector-is.pdf",
+    "pdfRawSha256": "aeda9f006da5166c8c8ebf2b7199bcfc191ee4d0ad85811b94b1c70882beacdf",
+    "htmlUrl": null,
+    "htmlRawSha256": null,
+    "htmlGateFails": [],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "swapped/mismatched table cells: row 'CPU': cleaned ['1.8'] != source ['1']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2610.22003",
+    "slug": "2026-ge-stateful-testing-deep-learning-compilers",
+    "title": "Stateful Testing for Deep Learning Compilers",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2610.22003v1",
+      "openAlexId": "W7222757358"
+    },
+    "pdfPath": "pdfs/2026-ge-stateful-testing-deep-learning-compilers.pdf",
+    "pdfRawSha256": "882af19f6802329c3157556b81ce5fa6be93f1fb4dd61ea04f4a94ae20603bef",
+    "htmlUrl": "https://arxiv.org/html/2610.22003v1",
+    "htmlRawSha256": "7617453f4d8713f08fd4796964a34203efef64604d260af68e65cca013227326",
+    "htmlGateFails": [
+      "PDF identity cross-check failed (opening word coverage 0.67 < 0.70)"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['3597926.3598053']",
+      "truncated equation content (low source symbol recall): \\tag{10} (9/14)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2604.08720",
+    "slug": "2026-li-demystifying-silence-correctness-bugs-pytorch-compiler",
+    "title": "Demystifying the Silence of Correctness Bugs in PyTorch Compiler",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2604.08720v1",
+      "openAlexId": "W7154150252"
+    },
+    "pdfPath": "pdfs/2026-li-demystifying-silence-correctness-bugs-pytorch-compiler.pdf",
+    "pdfRawSha256": "cb1c25737aa934c5cc123d555d0aaff5d3cb4e21d3622e4cc6a77b17ceb93c97",
+    "htmlUrl": "https://arxiv.org/html/2604.08720v1",
+    "htmlRawSha256": "33dbe4e817358204471d393135bb07a313060079354eb4015f5a94c4c827bb59",
+    "htmlGateFails": [
+      "raw HTML contains 1 LaTeXML ltx_ERROR element(s); fall back to PDF cleanup"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source equation labels dropped: 0/1 matched (missing ['0'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1145/3744916.3773216",
+    "slug": "2026-shen-optimization-aware-test-generation-deep-learning",
+    "title": "Optimization-Aware Test Generation for Deep Learning Compilers",
+    "canonicalIds": {
+      "doi": "10.1145/3744916.3773216",
+      "arxiv": "2511.18918v1",
+      "openAlexId": "W7106716338"
+    },
+    "pdfPath": "pdfs/2026-shen-optimization-aware-test-generation-deep-learning.pdf",
+    "pdfRawSha256": "4f847911d3eb8250995e224059d58033d19552e4cfe5f3d785c1e0690ca9f74c",
+    "htmlUrl": "https://arxiv.org/html/2511.18918v1",
+    "htmlRawSha256": "eddb1acff72debe5c1b91046553102c976c413ab810d114189b79d527dc435dc",
+    "htmlGateFails": [
+      "source table near 'Table 1. Previously unknown Bugs found by OATest' deleted from structured Markdown tables"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #4 structure deleted (7/22 numbers left in Markdown tables)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.48839",
+    "slug": "2026-chen-invarikv-fast-bit-reproducible-inference-system",
+    "title": "InvariKV: A Fast, Bit-Reproducible Inference System for Long Reasoning Chains",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.48839v1",
+      "openAlexId": "W7255424995"
+    },
+    "pdfPath": "pdfs/2026-chen-invarikv-fast-bit-reproducible-inference-system.pdf",
+    "pdfRawSha256": "d89633ad194d2863f407ff253ca0204be73d0e5b8d4b0bc4c96655115664f2b4",
+    "htmlUrl": null,
+    "htmlRawSha256": null,
+    "htmlGateFails": [],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source table near 'Table 6. RL rollouts with Qwen3-VL-2B-Thinking, 512 samples' deleted from structured Markdown tables"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.3390/electronics15245845",
+    "slug": "2026-qamhan-crisp-spec-waste-budgeted-speculative-decoding",
+    "title": "CRISP-Spec: Waste-Budgeted Speculative Decoding with Finite-Sample Calibration",
+    "canonicalIds": {
+      "doi": "10.3390/electronics15245845",
+      "arxiv": null,
+      "openAlexId": "W7251853772"
+    },
+    "pdfPath": "pdfs/2026-qamhan-crisp-spec-waste-budgeted-speculative-decoding.pdf",
+    "pdfRawSha256": "554cec25a9cb4fc7862d4dce8a158f5a7efec78cc86816592734e29cff7afc3a",
+    "htmlUrl": null,
+    "htmlRawSha256": null,
+    "htmlGateFails": [],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #15 structure deleted (50/118 decimals left in Markdown tables)",
+      "swapped/mismatched table cells: row 'SpecDec++-style': cleaned ['0.95', '0.86', '0.79', '0.82', '0.81', '0.82'] != raw ['1.77', '1.91', '1.85', '2.03', '1.99', '1.28']; row 'SpecDec++-style': cleaned ['1.15', '1.10', '1.18', '1.19', '1.00', '1.09'] != raw ['1.77', '1.91', '1.85', '2.03', '1.99', '1.28']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2609.26621",
+    "slug": "2026-du-greedy-decoding-is-not-precision-invariant",
+    "title": "Greedy Decoding Is Not Precision-Invariant: Cross-Precision Output Divergence in LLM Inference",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2609.26621v1",
+      "openAlexId": "W7214125032"
+    },
+    "pdfPath": "pdfs/2026-du-greedy-decoding-is-not-precision-invariant.pdf",
+    "pdfRawSha256": "11cc885ff3ec28a48574f1c258402806d5e1759dd944d9f95f2da2038ee7eb12",
+    "htmlUrl": null,
+    "htmlRawSha256": null,
+    "htmlGateFails": [],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #28 decimals dropped (5/7 = 0.71 < 0.75)",
+      "truncated equation content (low source symbol recall): \\tag{4} (3/5), \\tag{8} (3/5), \\tag{11} (4/8)",
+      "corrupted equation operator: \\tag{16} (0/1 subtractions)",
+      "altered equation constant(s): \\tag{4} (const ['2.4'] -> ['4'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2608.15810",
+    "slug": "2026-wei-pricing-risk-runtime-compression-anytime-valid",
+    "title": "Pricing the Risk of Runtime Compression: Anytime-Valid Admission and a Served-Output Law for Compressed Serving State",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2608.15810v1",
+      "openAlexId": "W7203680704"
+    },
+    "pdfPath": "pdfs/2026-wei-pricing-risk-runtime-compression-anytime-valid.pdf",
+    "pdfRawSha256": "1dea2fb0d2bb93916ff216c47d45d0260e7987263f175ad22e695cd32a805c60",
+    "htmlUrl": "https://arxiv.org/html/2608.15810v1",
+    "htmlRawSha256": "9060b99181e3f2a2c5cb7c9079d305e68e1cf2ad621072a6dabf990771b193c7",
+    "htmlGateFails": [
+      "truncated equation content (low source symbol recall): \\tag{25} (4/8)"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "truncated equation content (low source symbol recall): \\tag{21} (4/9), \\tag{25} (6/10)",
+      "corrupted equation operator: \\tag{9} (negated operand changed ['x'] vs ['sum'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.35581",
+    "slug": "2026-su-fast-kernels-are-not-fast-pipelines",
+    "title": "Fast Kernels Are Not Fast Pipelines: The Kernel Adoption Problem in Small-Batch Inference, and a Verified Structural Composition Layer for On-Device and Physical AI",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.35581v1",
+      "openAlexId": "W7254015286"
+    },
+    "pdfPath": "pdfs/2026-su-fast-kernels-are-not-fast-pipelines.pdf",
+    "pdfRawSha256": "cf379d04737bf09bca192fe1e758402e7ed3664c55ef6c2d7eb1b14889c58c2a",
+    "htmlUrl": "https://arxiv.org/html/2612.35581v1",
+    "htmlRawSha256": "c3ba5870102ec66d9bdfb24bb7f50eb2fd7d90403195ddc5ef83346d805409eb",
+    "htmlGateFails": [
+      "source table near 'Table 2: How a faster kernel fails to become a faster pipeli' deleted from structured Markdown tables"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #3 decimals dropped (0/8 = 0.00 < 0.75)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2611.12634",
+    "slug": "2026-lu-how-far-does-second-order-linear",
+    "title": "How Far Does Second-Order Linear Response Predict Quantization Mismatch? Pre-Registered Measurements on Five Language Models",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2611.12634v1",
+      "openAlexId": "W7225700223"
+    },
+    "pdfPath": "pdfs/2026-lu-how-far-does-second-order-linear.pdf",
+    "pdfRawSha256": "955f3c15cc5187bfd01038cf86251988c94e77ff776e7baa7c068280e68f24b4",
+    "htmlUrl": "https://arxiv.org/html/2611.12634v1",
+    "htmlRawSha256": "cabfbdf83ed83ac436a275f12df6477b1c206bcbd7f2b7193be698dc48f52810",
+    "htmlGateFails": [
+      "display equations dropped: 0 distinct math blocks for 2 numbered equations in source.txt (min 2)",
+      "source equation labels dropped: 0/2 matched (missing ['249', '271'])"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source table near 'Table 2: Pre-registered screener test on Mistral-7B-v0.3 (un' deleted from structured Markdown tables",
+      "display equations dropped: 0 distinct math blocks for 2 numbered equations in source.txt (min 2)",
+      "source equation labels dropped: 0/2 matched (missing ['256', '512'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2608.23582",
+    "slug": "2026-shashank-transformer-accelerator-tfa-macro-op-int8",
+    "title": "Transformer Accelerator (TFA): A Macro-Op INT8 Hardware Chip for Transformer Inference and Machine Translation",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2608.23582v1",
+      "openAlexId": "W7204500101"
+    },
+    "pdfPath": "pdfs/2026-shashank-transformer-accelerator-tfa-macro-op-int8.pdf",
+    "pdfRawSha256": "2ec6b787bb6656bac4a57e06e3475309cac22a18afe0a6d47bed109d6e0e14c6",
+    "htmlUrl": "https://arxiv.org/html/2608.23582v1",
+    "htmlRawSha256": "5b94af23c91ea3ce53744ba7ba36d8db5e2dfcb8c186396364240bb06ed0ff42",
+    "htmlGateFails": [
+      "PDF ending missing from trailing section (truncated?): specification, and verification language,\u201d IEEE Std 1800-2017, 2017.",
+      "PDF global word coverage 0.028 < 0.55"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #4 structure deleted (4/7 numbers left in Markdown tables)",
+      "displaced out-of-order equation tag(s): \\tag{4} after \\tag{5}",
+      "truncated equation content (low source symbol recall): \\tag{12} (7/15)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.05286",
+    "slug": "2026-zhan-kacobench-kernel-algorithm-co-optimization-neural",
+    "title": "KACoBench: Kernel-Algorithm Co-Optimization for Neural Network Inference",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.05286v2",
+      "openAlexId": "W7242542479"
+    },
+    "pdfPath": "pdfs/2026-zhan-kacobench-kernel-algorithm-co-optimization-neural.pdf",
+    "pdfRawSha256": "63958ae08237b51c907af29f3a3fb6c33396770603f34f2b4d0b1ac5a0d1842c",
+    "htmlUrl": null,
+    "htmlRawSha256": null,
+    "htmlGateFails": [],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #7 decimals dropped (2/5 = 0.40 < 0.75)",
+      "table #8 decimals dropped (1/6 = 0.17 < 0.75)",
+      "source table near 'Table 17' deleted from structured Markdown tables"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2601.00227",
+    "slug": "2026-xing-flashinfer-bench-building-virtuous-cycle-ai",
+    "title": "FlashInfer-Bench: Building the Virtuous Cycle for AI-driven LLM Systems",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2601.00227v1",
+      "openAlexId": "W7118742113"
+    },
+    "pdfPath": "pdfs/2026-xing-flashinfer-bench-building-virtuous-cycle-ai.pdf",
+    "pdfRawSha256": "e6cab9e29fbb8091fef042e3b7369e2c9ad55b63d04378b45dc3776003a06122",
+    "htmlUrl": "https://arxiv.org/html/2601.00227v1",
+    "htmlRawSha256": "2ffdb946a6e772d9b2b4fa95d56f90c2431e4257da9041c4d0ad64cadb3d168d",
+    "htmlGateFails": [
+      "source equation labels dropped: 1/2 matched (missing ['0'])"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "refusal/omission stub: [",
+      "source equation labels dropped: 2/3 matched (missing ['0'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.22965",
+    "slug": "2026-huang-client-side-measurement-free-tier-llm",
+    "title": "Client-Side Measurement of Free-Tier LLM Inference: Server-Side TTFT Tails and Reasoning Overhead across Three Providers",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.22965v1",
+      "openAlexId": "W7214974887"
+    },
+    "pdfPath": "pdfs/2026-huang-client-side-measurement-free-tier-llm.pdf",
+    "pdfRawSha256": "14bb5373fb41fcfd87a6dfe558a8d8c4aceaa6aa82f6f73173161d105d1bc689",
+    "htmlUrl": "https://arxiv.org/html/2612.22965v1",
+    "htmlRawSha256": "47b941829db5e458f986a153f6dc3cf653c5459dccf1493931ecb0aefbb5a9d9",
+    "htmlGateFails": [
+      "source table near 'Table 1. Visible TTFT distribution (ms) over successful requ' deleted from structured Markdown tables",
+      "source table near 'Table 6. Request outcomes over all 6,604 samples. \u201cOther\u201d is' deleted from structured Markdown tables",
+      "PDF decimal cross-check failed (unmatched decimals): ['2815675.2815710']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['2815675.2815710']",
+      "source table near 'Table 1. Visible TTFT distribution (ms) over successful requ' decimals dropped (7/12 = 0.58 < 0.75)",
+      "source table near 'Table 6. Request outcomes over all 6,604 samples. \u201cOther\u201d is' deleted from structured Markdown tables"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2609.19657",
+    "slug": "2026-shewale-prefixbench-h100-characterizing-prefix-reuse-time",
+    "title": "PrefixBench-H100: Characterizing Prefix Reuse and Time-to-First-Token in H100 LLM Serving",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2609.19657v1",
+      "openAlexId": "W7213607715"
+    },
+    "pdfPath": "pdfs/2026-shewale-prefixbench-h100-characterizing-prefix-reuse-time.pdf",
+    "pdfRawSha256": "e384fd7b0efab4d64648c4c46764dd42898e35ece8a0271604d5d6402d47901e",
+    "htmlUrl": "https://arxiv.org/html/2609.19657v1",
+    "htmlRawSha256": "a47959c76308ae6edc53575a8a67d7d02e470bcfd4d5874784cbe2d39055d248",
+    "htmlGateFails": [
+      "raw HTML contains 6 LaTeXML ltx_ERROR element(s); fall back to PDF cleanup"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "display equations dropped: 0 distinct math blocks for 1 numbered equations in source.txt (min 1)",
+      "source equation labels dropped: 0/1 matched (missing ['32'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2610.36499",
+    "slug": "2026-li-procerdcl-query-efficient-black-box-probabilistic",
+    "title": "ProCerDCL: Query-Efficient Black-Box Probabilistic Verification of Deep Learning Compiler Optimization",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2610.36499v1",
+      "openAlexId": "W7224120024"
+    },
+    "pdfPath": "pdfs/2026-li-procerdcl-query-efficient-black-box-probabilistic.pdf",
+    "pdfRawSha256": "538ee8a3b5f0e9c0a02f3de54cef1334d5ea407f6f7404761413648e37ed5de3",
+    "htmlUrl": "https://arxiv.org/html/2610.36499v1",
+    "htmlRawSha256": "0050de1794950706f5a786b04e60d26421d7a886a2b8ffb942cfe8a5569c5c0d",
+    "htmlGateFails": [
+      "raw HTML contains 15 LaTeXML ltx_ERROR element(s); fall back to PDF cleanup",
+      "PDF decimal cross-check failed (unmatched decimals): ['3.9']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source table near 'Table 9. Certificates under the patch distri-' deleted from structured Markdown tables",
+      "swapped/mismatched table cells: row 'VGG-16-BN': cleaned ['356.1', '121.3', '2.94', '365.8', '125.8', '2.91'] != raw ['297.9', '99.7', '2.99', '320.6', '109.4', '2.93']",
+      "altered equation constant(s): \\tag{3} (const ['2'] -> ['3'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.21203/rs.3.rs-11529340/v1",
+    "slug": "2026-nimmathi-when-does-llm-cascade-beat-replication",
+    "title": "When Does an LLM Cascade Beat Replication? A Break-Even Condition and an Iso-Hardware Study on Commodity GPUs",
+    "canonicalIds": {
+      "doi": "10.21203/rs.3.rs-11529340/v1",
+      "arxiv": null,
+      "openAlexId": "W7253836911"
+    },
+    "pdfPath": "pdfs/2026-nimmathi-when-does-llm-cascade-beat-replication.pdf",
+    "pdfRawSha256": "dad973a4e15b16112e97a6f983c47666171293c47f3fcaa7705ab9bc46339e0d",
+    "htmlUrl": null,
+    "htmlRawSha256": null,
+    "htmlGateFails": [],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #6 decimals dropped (11/19 = 0.58 < 0.75)",
+      "truncated equation content (low source symbol recall): \\tag{1} (3/6)",
+      "corrupted equation operator: \\tag{1} (1/2 subtractions)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.14428",
+    "slug": "2026-wang-shadowsched-optimizing-llm-scheduling-continually-production",
+    "title": "ShadowSched: Optimizing LLM Scheduling Continually with In-Production Shadow Simulation",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.14428v1",
+      "openAlexId": "W7250142065"
+    },
+    "pdfPath": null,
+    "pdfRawSha256": null,
+    "htmlUrl": "https://arxiv.org/html/2612.14428v1",
+    "htmlRawSha256": "04c47affcd354e75afd5efcd2046e650285e0e58b18f1ba9af22a604048d2e61",
+    "htmlGateFails": [
+      "raw HTML contains 7 LaTeXML ltx_ERROR element(s); fall back to PDF cleanup",
+      "source table near 'Table 3: Representative production clusters. Each contains t' deleted from structured Markdown tables",
+      "display equations dropped: 0 distinct math blocks for 3 numbered equations in source.txt (min 3)",
+      "source equation labels dropped: 0/3 matched (missing ['1', '2', '3'])"
+    ],
+    "pdfRc": null,
+    "pdfStatus": null,
+    "pdfGateFails": [],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2611.32634",
+    "slug": "2026-shi-modelless-serverless-system-multi-tier-llm",
+    "title": "ModelLess: A Serverless System for Multi-Tier LLM Inference on Shared GPUs",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2611.32634v1",
+      "openAlexId": "W7239747398"
+    },
+    "pdfPath": "pdfs/2026-shi-modelless-serverless-system-multi-tier-llm.pdf",
+    "pdfRawSha256": "18e914eb7ac63f52509aa7eec754251e3be4d3a3fb48df029d4a335eee7794fb",
+    "htmlUrl": "https://arxiv.org/html/2611.32634v1",
+    "htmlRawSha256": "c4e492ff0669b3d43d4bd8ea821056b767589be5df75f19663f991c9912420de",
+    "htmlGateFails": [
+      "source table near 'Table 7: SLO gates used in the replay. A gate is evaluated p' deleted from structured Markdown tables",
+      "source table near 'Table 11: Pause cost and the cost it avoids (GLM-5.2, W4AFP8' deleted from structured Markdown tables",
+      "PDF decimal cross-check failed (unmatched decimals): ['10.18653', '3620665.3640423']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['10.18653', '3620665.3640423', '3669940.3707282', '3711896.3737413']",
+      "source table near 'Table 7. SLO gates used in the replay. A gate is evaluated p' deleted from structured Markdown tables"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.44098",
+    "slug": "2026-chen-archlean-formally-verified-multi-resolution-simulation",
+    "title": "ArchLean: Formally Verified Multi-Resolution Simulation and Auditing for Pre-RTL Computer Architecture",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.44098v1",
+      "openAlexId": "W7255039983"
+    },
+    "pdfPath": "pdfs/2026-chen-archlean-formally-verified-multi-resolution-simulation.pdf",
+    "pdfRawSha256": "e1ec4991d531a8445f6a2e19ccc6f20baa27cf73e9d0c39a2e66ac18d35751bc",
+    "htmlUrl": "https://arxiv.org/html/2612.44098v1",
+    "htmlRawSha256": "2613750fc22cfc17c4581aea2031da40acb833ef2ddbfcb121114a14346374b9",
+    "htmlGateFails": [
+      "PDF decimal cross-check failed (unmatched decimals): ['3385412.3385965', '3719276.3725170']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['3385412.3385965', '3719276.3725170']",
+      "source table near 'Table 2. Core verification kernel TCB audit, seman-' deleted from structured Markdown tables",
+      "display equations dropped: 5 distinct math blocks for 10 numbered equations in source.txt (min 8)",
+      "source equation labels dropped: 5/10 matched (missing ['24', '26', '29', '35', '40'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2611.29004",
+    "slug": "2026-zhang-consumer-time-validity-stateful-ai-runtimes",
+    "title": "Consumer-Time Validity in Stateful AI Runtimes: Verifying Recovered State and Deferred Authority",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2611.29004v1",
+      "openAlexId": "W7239391546"
+    },
+    "pdfPath": "pdfs/2026-zhang-consumer-time-validity-stateful-ai-runtimes.pdf",
+    "pdfRawSha256": "a440faabd58438b97d0943666402140c447e2f97ac1f61c6fcd728375d7d6186",
+    "htmlUrl": "https://arxiv.org/html/2611.29004v1",
+    "htmlRawSha256": "c0cb00d912cdd510d8d8c76217dcb9ccaf452e8cfb320d19af4bff59851d54f8",
+    "htmlGateFails": [
+      "PDF ending missing from trailing section (truncated?): 1/1 live, 1,502 race",
+      "PDF global word coverage 0.424 < 0.55"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #18 structure deleted (22/31 numbers left in Markdown tables)",
+      "swapped/mismatched table cells: row '2b': cleaned ['0.42'] != source ['3']",
+      "corrupted equation operator: \\tag{3} (lost =)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2610.01160",
+    "slug": "2026-zhang-serving-revisable-world-versioned-execution-interruptible",
+    "title": "Serving a Revisable World: Versioned Execution for Interruptible Agents",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2610.01160v1",
+      "openAlexId": "W7216224829"
+    },
+    "pdfPath": "pdfs/2026-zhang-serving-revisable-world-versioned-execution-interruptible.pdf",
+    "pdfRawSha256": "cc6b0eb0cd99e7f29268c1de7e9c12e333a08a0105ed262b72c62ab250e10ee1",
+    "htmlUrl": "https://arxiv.org/html/2610.01160v1",
+    "htmlRawSha256": "9e9082c65367616f439f92b8660cfccf521573997f313285d029bfecfc93ddac",
+    "htmlGateFails": [
+      "source table near 'Table 6: Repeated distributed closure. Each row reports sepa' deleted from structured Markdown tables",
+      "swapped/mismatched table cells: row '1K prefill, concurrency 1': cleaned ['0.140', '3.27', '4.76'] != source ['0.140', '-3.27', '4.76']; row 'Mixed, concurrency 8': cleaned ['0.646', '1.74', '0.381'] != source ['-0.646', '-1.74', '0.381']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source table near 'Table 5. Fast invalidation and inheritance compose. TTFT is ' deleted from structured Markdown tables"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.13943",
+    "slug": "2026-subramanian-understanding-effectiveness-limitations-resource-aware-",
+    "title": "Understanding the Effectiveness and Limitations of Resource-Aware Routing in LLM Serving",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.13943v1",
+      "openAlexId": "W7250142514"
+    },
+    "pdfPath": "pdfs/2026-subramanian-understanding-effectiveness-limitations-resource-aware-.pdf",
+    "pdfRawSha256": "10cf56a4345556e2352f670391090b362f8f0e541dab92878791f9f79ff7ebdd",
+    "htmlUrl": "https://arxiv.org/html/2612.13943v1",
+    "htmlRawSha256": "e23f6dc162d4955ca46b1604c3377be16c4b666e9357b3bbc2630b3315f2ac6c",
+    "htmlGateFails": [
+      "source table near 'Table 7. Routing response during CPU contention.' deleted from structured Markdown tables",
+      "corrupted equation operator: \\tag{34} (0/1 additions)"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source table near 'Table 2: Token cost calibration parameters.' deleted from structured Markdown tables",
+      "source table near 'Table 10: Secondary comparisons during CPU contention.' deleted from structured Markdown tables",
+      "source equation labels dropped: 39/40 matched (missing ['37'])",
+      "truncated equation content (low source symbol recall): \\tag{1} (5/8), \\tag{5} (7/11), \\tag{18} (4/9), \\tag{31} (9/16), \\tag{39} (5/8)",
+      "corrupted equation operator: \\tag{31} (0/2 subtractions)",
+      "altered equation constant(s): \\tag{40} (const ['3'] -> ['1'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2607.28699",
+    "slug": "2026-wei-witcert-sound-runtime-risk-observability-gating",
+    "title": "WitCert: Sound Runtime Risk Observability and Gating for KV-Cache Quantization",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2607.28699v3",
+      "openAlexId": "W7172347127"
+    },
+    "pdfPath": "pdfs/2026-wei-witcert-sound-runtime-risk-observability-gating.pdf",
+    "pdfRawSha256": "f14b31e562de52e5c2ac08da8937ad2e94dd4dbe183ed482f8e120516f5e1efe",
+    "htmlUrl": "https://arxiv.org/html/2607.28699v3",
+    "htmlRawSha256": "f3de76a624e2efc3cc4d2f30cc9a725e3947175fa953f17df77b8cc0c0fe8d34",
+    "htmlGateFails": [
+      "source equation labels dropped: 2/3 matched (missing ['5'])",
+      "PDF decimal cross-check failed (unmatched decimals): ['0.806']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['0.806']",
+      "table #12 decimals dropped (48/75 = 0.64 < 0.75)",
+      "source table near 'Table 12: LongBench-E by length bucket (Qwen2.5-7B, full spl' decimals dropped (26/40 = 0.65 < 0.75)",
+      "source equation labels dropped: 2/3 matched (missing ['5'])",
+      "truncated equation content (low source symbol recall): \\tag{1} (3/5)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.37815",
+    "slug": "2026-kalmamatov-short-prompts-still-trapped-metastable-prefix",
+    "title": "Short Prompts, Still Trapped: A Metastable Prefix-Cache Failure in vLLM",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.37815v2",
+      "openAlexId": "W7242114210"
+    },
+    "pdfPath": "pdfs/2026-kalmamatov-short-prompts-still-trapped-metastable-prefix.pdf",
+    "pdfRawSha256": "5c0f066ac38762bdce52c2d1b6be78224681413fa2d1992baeebba6b155bf8b1",
+    "htmlUrl": "https://arxiv.org/html/2612.37815v2",
+    "htmlRawSha256": "79249cce773f5ff42922acdee7167740714e2ab12999dbe9a7ab71bb5fd9f411",
+    "htmlGateFails": [
+      "PDF decimal cross-check failed (unmatched decimals): ['1476589.1476705', '3689031.3696086', '3772356.3772426']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['1476589.1476705', '3689031.3696086', '3772356.3772426']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2611.10611",
+    "slug": "2026-xin-detent-batch-invariant-llm-serving-rl",
+    "title": "Detent: Batch-Invariant LLM Serving and RL Rollouts at Near-Stock Speed",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2611.10611v1",
+      "openAlexId": "W7225760003"
+    },
+    "pdfPath": "pdfs/2026-xin-detent-batch-invariant-llm-serving-rl.pdf",
+    "pdfRawSha256": "55b1228409609493a3d9e39171168c4a40dbc52bd17ae28ba37652fd83009b5e",
+    "htmlUrl": "https://arxiv.org/html/2611.10611v1",
+    "htmlRawSha256": "3766f5dcc2b6a52a1ff5b4710e1176215d9e4917c4b8fbe2bcb339dfaf1d2f9c",
+    "htmlGateFails": [
+      "source table near 'Table 1: Arms (\u00a78.1). BI: batch-invariant. Stock: each engin' deleted from structured Markdown tables",
+      "swapped/mismatched table cells: row 'Added to Stock\u2019s GPU time': cleaned ['0.6', '0.3', '1.6', '2.8', '0.1', '10.3'] != source ['0.6', '-0.3', '1.6', '2.8', '0.1', '10.3']; row 'pull, Stock NCCL': cleaned ['0.94', '18', '1.01', '6'] != source ['0.94', '-18', '1.01', '6']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #1 structure deleted (14/40 numbers left in Markdown tables)",
+      "source table near 'Table 5. Seeded rollouts. 512/512: bit-identical replays, re' deleted from structured Markdown tables",
+      "source equation labels dropped: 2/3 matched (missing ['2'])",
+      "corrupted equation operator: \\tag{1} (lost =)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2610.09111",
+    "slug": "2026-kasa-same-text-different-prediction-serving-context",
+    "title": "Same Text, Different Prediction: Serving-Context Nondeterminism in Text Classifiers",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2610.09111v1",
+      "openAlexId": "W7220977403"
+    },
+    "pdfPath": "pdfs/2026-kasa-same-text-different-prediction-serving-context.pdf",
+    "pdfRawSha256": "1645f05f04425e6dd7d2d631daaf4957c2a606086b7369b0a146283c8cb72ac4",
+    "htmlUrl": "https://arxiv.org/html/2610.09111v1",
+    "htmlRawSha256": "779dbed202265485be0279aab8b82f894659aaf2e7d0ccd2148cd475ca9d08ea",
+    "htmlGateFails": [
+      "raw HTML contains 4 LaTeXML ltx_ERROR element(s); fall back to PDF cleanup",
+      "source table near 'Table 4: Comparison across model sizes, restricted to models' deleted from structured Markdown tables",
+      "source table near 'Table 5: Padding-induced class changes by position mechanism' deleted from structured Markdown tables"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source table near 'Table 3: Same-context repeatability floor. Identical inputs,' decimals dropped (3/6 = 0.50 < 0.75)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.3390/ai7120531",
+    "slug": "2026-albaghdadi-can-biomechanical-acceptance-test-detect-post",
+    "title": "Can a Biomechanical Acceptance Test Detect Post-Training Quantization Effects on Motion in a Video-Diffusion Transformer? A Null-Calibrated Evaluation",
+    "canonicalIds": {
+      "doi": "10.3390/ai7120531",
+      "arxiv": null,
+      "openAlexId": "W7252153298"
+    },
+    "pdfPath": "pdfs/2026-albaghdadi-can-biomechanical-acceptance-test-detect-post.pdf",
+    "pdfRawSha256": "4c98e752b99e9275855762d436c7c362360d5d64bc0a95e72ec607ce1590082f",
+    "htmlUrl": null,
+    "htmlRawSha256": null,
+    "htmlGateFails": [],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source table near 'Table 2. Fixed generation hyperparameters across all experim' deleted from structured Markdown tables",
+      "source table near 'Table 3. Block-group partition used by the sensitivity sweep' deleted from structured Markdown tables",
+      "source table near 'Table 16. Verdict counts on the twelve original clips under ' deleted from structured Markdown tables",
+      "swapped/mismatched table cells: row 'Wrist displacement, three frames': cleaned ['0', '0', '0.03'] != source ['13', '62', '12']; row 'Arm-motion contraction': cleaned ['10', '0', '0', '0.21'] != source ['36', '75', '5', '15']",
+      "truncated equation content (low source symbol recall): \\tag{9} (5/10)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2611.10334",
+    "slug": "2026-balusamy-reproducible-lora-inference-through-deterministic-split",
+    "title": "Reproducible LoRA Inference Through Deterministic Split-K Reduction",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2611.10334v1",
+      "openAlexId": "W7225704384"
+    },
+    "pdfPath": "pdfs/2026-balusamy-reproducible-lora-inference-through-deterministic-split.pdf",
+    "pdfRawSha256": "f9ef4a64c8917ff6d89d2057bb1ffb9e71858f5a6f34f09ac2c4047e99656f1c",
+    "htmlUrl": "https://arxiv.org/html/2611.10334v1",
+    "htmlRawSha256": "531f75497a30962b7969f510c326390927361b4b5b6f04e69d8c2084c1082c14",
+    "htmlGateFails": [
+      "source table near 'Table 2: Probability and decision stability on Civil' deleted from structured Markdown tables",
+      "source equation labels dropped: 3/4 matched (missing ['0'])"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source table near 'Table 4. End-to-end latency comparison of Deterministic Spli' deleted from structured Markdown tables",
+      "corrupted equation operator: \\tag{4} (lost =)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2608.18149",
+    "slug": "2026-niu-tokenpowersandbox-evidence-gated-cpu-first-screening",
+    "title": "TokenPowerSandbox: Evidence-Gated CPU-First Screening for Energy-Aware LLM Serving",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2608.18149v1",
+      "openAlexId": "W7203931427"
+    },
+    "pdfPath": "pdfs/2026-niu-tokenpowersandbox-evidence-gated-cpu-first-screening.pdf",
+    "pdfRawSha256": "b45ce5b0efef284506500e3923bb4ce8cd8d58cb8ff1ec57286af5199b7ac157",
+    "htmlUrl": "https://arxiv.org/html/2608.18149v1",
+    "htmlRawSha256": "22576517bf6b1e0950292ecb23a1564aae5537d577af7caf920116a936a0ea12",
+    "htmlGateFails": [
+      "source table near 'Table 3. Independent five-pair Verify confirmation after can' deleted from structured Markdown tables",
+      "PDF ending missing from trailing section (truncated?): 1\u20138. doi:10.1145/3785462.3815795"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['3757892.3757900', '3757892.3757901']",
+      "truncated equation content (low source symbol recall): \\tag{1} (7/11)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2602.10144",
+    "slug": "2026-bler-when-llms-get-significantly-worse-statistical",
+    "title": "When LLMs get significantly worse: A statistical approach to detect model degradations",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2602.10144v2",
+      "openAlexId": "W7128702410"
+    },
+    "pdfPath": null,
+    "pdfRawSha256": null,
+    "htmlUrl": "https://arxiv.org/html/2602.10144v2",
+    "htmlRawSha256": "93b545f5a49cb9941d1fd94a5a41e9d0f6cd37af06f6fea5b836e549081dcf2c",
+    "htmlGateFails": [
+      "corrupted equation operator: \\tag{8} (0/1 subtractions), \\tag{13} (0/1 subtractions)"
+    ],
+    "pdfRc": null,
+    "pdfStatus": null,
+    "pdfGateFails": [],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2611.17526",
+    "slug": "2026-reinking-user-schedulable-approximations-quantized-tensor-programs",
+    "title": "User-Schedulable Approximations for Quantized Tensor Programs",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2611.17526v1",
+      "openAlexId": "W7234366788"
+    },
+    "pdfPath": "pdfs/2026-reinking-user-schedulable-approximations-quantized-tensor-programs.pdf",
+    "pdfRawSha256": "486869da1cb334e023a815ad36bb3bf779a198439823a06eac3d46e2f4aa90ea",
+    "htmlUrl": "https://arxiv.org/html/2611.17526v1",
+    "htmlRawSha256": "43fc617b0a1f9192edeba74961883d4721d0b225df5b8ef31bff8b613afb104d",
+    "htmlGateFails": [
+      "decimals not in the PDF: ['.16', '.4']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['1.9780898718027']",
+      "table #26 decimals dropped (1/11 = 0.09 < 0.75)",
+      "swapped/mismatched table cells: row 'KScales': cleaned ['6', '12'] != source ['4', '4']",
+      "displaced equation content (low symbol overlap with source): \\tag{7}",
+      "truncated equation content (low source symbol recall): \\tag{7} (1/17)",
+      "corrupted equation operator: \\tag{7} (= replaced with inequality)",
+      "altered equation constant(s): \\tag{7} (const ['256'] -> ['1'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2611.37869",
+    "slug": "2026-zhu-different-parallelism-same-bits-bitwise-consistent",
+    "title": "Different Parallelism, Same Bits: Bitwise-Consistent LLM Reinforcement Learning with Unimatch",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2611.37869v1",
+      "openAlexId": "W7241615086"
+    },
+    "pdfPath": "pdfs/2026-zhu-different-parallelism-same-bits-bitwise-consistent.pdf",
+    "pdfRawSha256": "7018c2fc79b8415c6373a9f401227b43ed2d26d120849ce4f16cc0c1e175c589",
+    "htmlUrl": "https://arxiv.org/html/2611.37869v1",
+    "htmlRawSha256": "d832084a544ca068157422c11ee83c8ed4123e64e939762f37ed2d3dd32ca31b",
+    "htmlGateFails": [
+      "PDF decimal cross-check failed (unmatched decimals): ['13.6', '16.4']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['13.6', '16.4']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2609.12379",
+    "slug": "2026-li-forgemegakernel-general-framework-efficient-auto-regressive",
+    "title": "ForgeMegakernel: A General Framework for Efficient Auto-Regressive Model Decode Megakernels",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2609.12379v1",
+      "openAlexId": "W7212746811"
+    },
+    "pdfPath": "pdfs/2026-li-forgemegakernel-general-framework-efficient-auto-regressive.pdf",
+    "pdfRawSha256": "953cf321ca32b2a194feab0ca374139617bd8c7adc9a0b8a3dc41899f95a674c",
+    "htmlUrl": "https://arxiv.org/html/2609.12379v1",
+    "htmlRawSha256": "31ad56645ded6bf5353df7a2f054df41cf963ab4e978b0d4960191b25f7f620e",
+    "htmlGateFails": [
+      "source table near 'Table 4. Qwen3-0.6B at b1{\\times}128 , ceiling 39.87% MBU, f' deleted from structured Markdown tables"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #4 decimals dropped (1/4 = 0.25 < 0.75)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2611.36044",
+    "slug": "2026-patel-masked-future-is-not-hidden-future",
+    "title": "A Masked Future Is Not a Hidden Future: Keeping MXFP8 Attention Causal",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2611.36044v1",
+      "openAlexId": "W7241670481"
+    },
+    "pdfPath": "pdfs/2026-patel-masked-future-is-not-hidden-future.pdf",
+    "pdfRawSha256": "c999a076357927da7a27c177f0886ac48dde81d622eca17c37713860634f7f88",
+    "htmlUrl": "https://arxiv.org/html/2611.36044v1",
+    "htmlRawSha256": "8eb3907f1642a99a930827455bb8f3933735d4edadc13468e321a1b4dd3ece4e",
+    "htmlGateFails": [
+      "PDF decimal cross-check failed (unmatched decimals): ['2307.08691']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['2307.08691']",
+      "truncated equation content (low source symbol recall): \\tag{11} (7/11)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2605.29979",
+    "slug": "2026-wimbauer-fingerprinting-inference-systems-large-language-models",
+    "title": "Fingerprinting Inference Systems of Large Language Models",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2605.29979v1",
+      "openAlexId": "W7162807340"
+    },
+    "pdfPath": "pdfs/2026-wimbauer-fingerprinting-inference-systems-large-language-models.pdf",
+    "pdfRawSha256": "48c3a555591d2f98b61b0ed9c9d8d1c63fa15706bd3e2791b066224473578fe6",
+    "htmlUrl": "https://arxiv.org/html/2605.29979v1",
+    "htmlRawSha256": "d881b15896a9243934e6e646fa2d51e7dcdfe938552e7d6a9104769b95f42b1f",
+    "htmlGateFails": [
+      "source table near 'Table 3: Fingerprinting accuracy (%) per target component un' deleted from structured Markdown tables",
+      "PDF decimal cross-check failed (unmatched decimals): ['0.999999']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['3658644.3670370']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2610.05458",
+    "slug": "2026-fuadi-measuring-reducing-cross-vendor-mismatch-language",
+    "title": "Measuring and Reducing Cross-Vendor Mismatch in Language Models",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2610.05458v1",
+      "openAlexId": "W7220716618"
+    },
+    "pdfPath": "pdfs/2026-fuadi-measuring-reducing-cross-vendor-mismatch-language.pdf",
+    "pdfRawSha256": "424b1290cf8ce7c70b2dacea83cec3c54c2a9d41e952ef8e4eb01663381e5f4a",
+    "htmlUrl": "https://arxiv.org/html/2610.05458v1",
+    "htmlRawSha256": "ad8c07b67fb77f59a72bf71fc67f50ee32431cc968cf4389c880b283a65c2c05",
+    "htmlGateFails": [
+      "swapped/mismatched table cells: row 'No distillation': cleaned ['20.77', '24.79', '1.14', '26.37', '0.51'] != source ['20.77', '24.79', '-1.14', '26.37', '-0.51']; row 'NVIDIA, other seed': cleaned ['73.4', '99.15', '82.59', '25.67', '0.26', '28.50', '1.62', '0'] != source ['73.4', '99.15', '82.59', '25.67', '-0.26', '28.50', '1.62', '0']; row 'AMD FP32 upcasting': cleaned ['23.7', '99.51', '94.67', '25.64', '0.29', '26.79', '0.09', '1.87'] != source ['23.7', '99.51', '94.67', '25.64', '-0.29', '26.79', '-0.09', '1.87']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "swapped table column headings: cleaned headers ['profile', 'equal', 'mse', 'token', 'top5'] != source order ['profile', 'mse', 'token', 'top5', 'equal']",
+      "swapped/mismatched table cells: row '2: return Y': cleaned ['2', '2', '0'] != raw ['3', '1', '2']",
+      "source equation labels dropped: 9/10 matched (missing ['7'])",
+      "displaced out-of-order equation tag(s): \\tag{2} after \\tag{1}",
+      "displaced equation content (low symbol overlap with source): \\tag{2}",
+      "truncated equation content (low source symbol recall): \\tag{2} (0/9), \\tag{10} (4/7)",
+      "corrupted equation operator: \\tag{2} (0/3 additions), \\tag{8} (negated operand changed ['ril'] vs ['r'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.21203/rs.3.rs-9096283/v1",
+    "slug": "2026-rover-same-prompt-different-answer-exposing-reproducibility",
+    "title": "Same Prompt, Different Answer: Exposing the Reproducibility Illusion in Large Language Model APIs",
+    "canonicalIds": {
+      "doi": "10.21203/rs.3.rs-9096283/v1",
+      "arxiv": null,
+      "openAlexId": "W7135181399"
+    },
+    "pdfPath": "pdfs/2026-rover-same-prompt-different-answer-exposing-reproducibility.pdf",
+    "pdfRawSha256": "ad01c1ec0d2efc7c73d536d2aeabe068c2a20f9eb4dbe5b7306881c6e8bc46b7",
+    "htmlUrl": null,
+    "htmlRawSha256": null,
+    "htmlGateFails": [],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source word coverage 0.850 < 0.85",
+      "decimals not in the PDF: ['2303.08774']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2611.41077",
+    "slug": "2026-chandran-teal-verifiable-kernel-compilation-through-instruction",
+    "title": "Teal: Verifiable Kernel Compilation through Instruction-Centric Lifting",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2611.41077v2",
+      "openAlexId": "W7242003799"
+    },
+    "pdfPath": "pdfs/2026-chandran-teal-verifiable-kernel-compilation-through-instruction.pdf",
+    "pdfRawSha256": "23a8005f5b26539a76391a70336e2e3fed6884da2688f965db457545eb4a63d5",
+    "htmlUrl": "https://arxiv.org/html/2611.41077v2",
+    "htmlRawSha256": "de4075b0ed38c411ae693d03a7918a86765b4008fce34a1bed1164da47f504b7",
+    "htmlGateFails": [
+      "raw HTML contains 1 LaTeXML ltx_ERROR element(s); fall back to PDF cleanup"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #5 structure deleted (20/29 numbers left in Markdown tables)",
+      "swapped/mismatched table cells: row '\ud835\udc40:MFMA': cleaned ['32', '2', '16'] != source ['32', '32', '16']",
+      "duplicate \\tag{6} reused across 2 distinct equation bodies",
+      "duplicate \\tag{7} reused across 3 distinct equation bodies",
+      "duplicate \\tag{8} reused across 4 distinct equation bodies",
+      "duplicate \\tag{9} reused across 2 distinct equation bodies",
+      "duplicate \\tag{10} reused across 2 distinct equation bodies",
+      "unexpected equation tag(s) not in source.txt: ['11', '12']",
+      "displaced out-of-order equation tag(s): \\tag{6} after \\tag{10}, \\tag{7} after \\tag{10}, \\tag{8} after \\tag{10}, \\tag{5} after \\tag{10}, \\tag{7} after \\tag{10}",
+      "displaced equation content (low symbol overlap with source): \\tag{6}, \\tag{7}, \\tag{9}, \\tag{10}",
+      "truncated equation content (low source symbol recall): \\tag{6} (1/4), \\tag{7} (0/7), \\tag{8} (1/9), \\tag{9} (4/24), \\tag{10} (0/14)",
+      "corrupted equation operator: \\tag{7} (lost >=), \\tag{8} (lost SUBSET)",
+      "altered equation constant(s): \\tag{7} (const ['0'] -> ['1'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.06804",
+    "slug": "2026-lee-faster-mask-aware-label-assignment-yolo",
+    "title": "Faster Mask-Aware Label Assignment for YOLO Instance Segmentation without Changing a Single Bit",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.06804v1",
+      "openAlexId": "W7247340615"
+    },
+    "pdfPath": "pdfs/2026-lee-faster-mask-aware-label-assignment-yolo.pdf",
+    "pdfRawSha256": "f712518b1856063927ceebf30c8d68a6ee3611b4d010888ed1462de0bf4a2829",
+    "htmlUrl": "https://arxiv.org/html/2612.06804v1",
+    "htmlRawSha256": "03c6c8794b3e960e91e7f2b9e3010fca3a6c8159cef2946eee0e51dfdc249fd8",
+    "htmlGateFails": [
+      "PDF decimal cross-check failed (unmatched decimals): ['3600006.3613165', '3620665.3640423']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['3600006.3613165', '3620665.3640423']",
+      "source table near 'Table 2: Equality with Original on cancellation-prone synthe' deleted from structured Markdown tables"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.08372",
+    "slug": "2026-talreja-execution-fragility-llm-inference-margin-displacement",
+    "title": "Execution Fragility in LLM Inference: Margin-Displacement Geometry and Strong Baselines for Diversity-Driven Robustness Search",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.08372v1",
+      "openAlexId": "W7247812527"
+    },
+    "pdfPath": "pdfs/2026-talreja-execution-fragility-llm-inference-margin-displacement.pdf",
+    "pdfRawSha256": "2baf843c52f5cff91d036bfce0a79ba6f00d598894f25b009f934ae292102e74",
+    "htmlUrl": "https://arxiv.org/html/2612.08372v1",
+    "htmlRawSha256": "9ecd1751e6d2ddf38ca24db77acf1f862bc6bd49bfeea9101c5aa0babe187f36",
+    "htmlGateFails": [
+      "raw HTML contains 1 LaTeXML ltx_ERROR element(s); fall back to PDF cleanup"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "corrupted equation operator: \\tag{2} (lost =)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2611.19135",
+    "slug": "2026-nagisettygari-how-much-determinism-can-fine-tuning",
+    "title": "How Much Determinism Can Fine-Tuning Buy? Margin Regularisation Against Batch-Induced Token Flips",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2611.19135v1",
+      "openAlexId": "W7235017311"
+    },
+    "pdfPath": "pdfs/2026-nagisettygari-how-much-determinism-can-fine-tuning.pdf",
+    "pdfRawSha256": "6470773bc436abc18e5895bfbc2d62e7531c029734fd38fd6154cf5798b4ea72",
+    "htmlUrl": null,
+    "htmlRawSha256": null,
+    "htmlGateFails": [],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "swapped/mismatched table cells: row '0.5Q': cleaned ['177', '0.625', '0.250', '0.125', '0.375', '6.000', '12.875'] != raw ['177', '0.62', '5', '50', '125', '.375', '6.000']",
+      "displaced equation content (low symbol overlap with source): \\tag{1}, \\tag{2}"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.41466",
+    "slug": "2026-gao-detecting-stealthy-bit-flip-attacks-large",
+    "title": "Detecting Stealthy Bit-Flip Attacks in Large Language Models with Canary Prompts under Nondeterministic Inference",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.41466v1",
+      "openAlexId": "W7254922052"
+    },
+    "pdfPath": "pdfs/2026-gao-detecting-stealthy-bit-flip-attacks-large.pdf",
+    "pdfRawSha256": "5032e233402b6f97a4b359da93b9aa17258496935d106d4f1cea9ce59044f3d7",
+    "htmlUrl": null,
+    "htmlRawSha256": null,
+    "htmlGateFails": [],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "swapped/mismatched table cells: row 'Llama': cleaned ['97.80', '100.00', '84', '100', '1.733', '5'] != raw ['100.00', '100.00', '100', '100', '1.733', '5']",
+      "corrupted equation operator: \\tag{3} (lost >)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.20552",
+    "slug": "2026-zhou-stage-wise-deterministic-inference-vision-language",
+    "title": "Stage-Wise Deterministic Inference for Vision-Language-Action Models",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.20552v1",
+      "openAlexId": "W7252389565"
+    },
+    "pdfPath": "pdfs/2026-zhou-stage-wise-deterministic-inference-vision-language.pdf",
+    "pdfRawSha256": "ca982970703c7a802325477d48c424bab3c0f044a19d578ba5d96bd4bcc1a3ec",
+    "htmlUrl": "https://arxiv.org/html/2612.20552v1",
+    "htmlRawSha256": "d7b8e51ee053c82b92efe32d5f0a8b9d94cc964f2038c112b6e538c1af66262a",
+    "htmlGateFails": [
+      "duplicated equation body reused across tags ['2', '6']",
+      "PDF decimal cross-check failed (unmatched decimals): ['2604.13413']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['2604.13413']",
+      "dropped short section '25 Throughput (samples/s)' (word_cov=0.88, shingle_cov=0.15)",
+      "corrupted equation operator: \\tag{7} (lost =)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.40881",
+    "slug": "2026-gupta-ndguard-detecting-fixing-llm-inference-nondeterminism",
+    "title": "NDGuard: Detecting and Fixing LLM Inference Nondeterminism on Edge NPUs",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.40881v1",
+      "openAlexId": "W7254704035"
+    },
+    "pdfPath": "pdfs/2026-gupta-ndguard-detecting-fixing-llm-inference-nondeterminism.pdf",
+    "pdfRawSha256": "54ae6632b2cb1bfa3539fdea71444e1c58c5217b5e743ad3d946ffceba75b131",
+    "htmlUrl": "https://arxiv.org/html/2612.40881v1",
+    "htmlRawSha256": "ab1ccda60c50dcdb2ff966a9cfb616ba6a4324b1ec55cf9f4bf6bedebdf54940",
+    "htmlGateFails": [
+      "PDF decimal cross-check failed (unmatched decimals): ['0.9', '14.1', '3.0', '30.5']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "dropped section '3 With our fix (HMX multiplies on one thread)' (word_cov=0.99, shingle_cov=0.25)",
+      "corrupted equation operator: \\tag{1} (negated operand changed ['cwait'] vs ['c'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2611.34462",
+    "slug": "2026-pazienza-same-seed-different-top-ranked-sample",
+    "title": "Same Seed, Different Top-Ranked Sample: Cross-Platform Reproducibility of AlphaFold 3 Inference on TPUs, GPUs, and CPUs",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2611.34462v3",
+      "openAlexId": "W7240042050"
+    },
+    "pdfPath": "pdfs/2026-pazienza-same-seed-different-top-ranked-sample.pdf",
+    "pdfRawSha256": "1cf6a2dcbc392223a5ca7ff85ea11284f4beb9b03e2129517150e24e51aad28b",
+    "htmlUrl": "https://arxiv.org/html/2611.34462v3",
+    "htmlRawSha256": "6becee9cd4ba521baa2baef2176a0d8cc773cdb6f9735b2f3757b9cc5e88f8f0",
+    "htmlGateFails": [
+      "swapped/mismatched table cells: row '15 / Recompile, L4 Triton': cleaned ['7.7', '4.7', '11.0', '0.3', '3.0', '4.0'] != source ['7.7', '4.7', '11.0', '0.3', '-3.0', '4.0']",
+      "PDF decimal cross-check failed (unmatched decimals): ['0.05']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['0.05']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.08359",
+    "slug": "2026-sonnino-canonifier-byzantine-fault-tolerant-deterministic-llm",
+    "title": "Canonifier: Byzantine Fault-Tolerant, Deterministic LLM Inference Across Heterogeneous GPUs",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.08359v2",
+      "openAlexId": "W7247812669"
+    },
+    "pdfPath": "pdfs/2026-sonnino-canonifier-byzantine-fault-tolerant-deterministic-llm.pdf",
+    "pdfRawSha256": "38a2eee567b65693dbd51b83ebf1507fd281de7be61a1910e8e93d9ed97a1e39",
+    "htmlUrl": "https://arxiv.org/html/2612.08359v2",
+    "htmlRawSha256": "c1db79fe3997aec7454e03ac167b7d392fe0d41f4d926fc9d6afdb9e39c4c32d",
+    "htmlGateFails": [
+      "display equations dropped: 0 distinct math blocks for 1 numbered equations in source.txt (min 1)",
+      "source equation labels dropped: 0/1 matched (missing ['144'])"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['2.57']",
+      "source table near 'Table 3: Integer sums of the canonical function: accumulator' numbers dropped (3/13 = 0.23 < 0.75)",
+      "swapped table column headings: cleaned headers ['l4', 'h100'] != source order ['h100', 'l4']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1109/micro67795.2026.00018",
+    "slug": "2026-xie-bit-accurate-modeling-gpu-matrix-multiply",
+    "title": "Bit-Accurate Modeling of GPU Matrix Multiply-Accumulate Units: Demystifying Numerical Discrepancy and Accuracy",
+    "canonicalIds": {
+      "doi": "10.1109/micro67795.2026.00018",
+      "arxiv": "2511.10909v3",
+      "openAlexId": "W4416339563"
+    },
+    "pdfPath": "pdfs/2026-xie-bit-accurate-modeling-gpu-matrix-multiply.pdf",
+    "pdfRawSha256": "97d3fd4334cbde801e6babed4b1aaa1a75b916f98475f1dffbebc362500045ad",
+    "htmlUrl": "https://arxiv.org/html/2511.10909v3",
+    "htmlRawSha256": "4266b5632f49c2e0d07bead6522c33dcfc52b16d5238b08d10145141936ec9fc",
+    "htmlGateFails": [
+      "corrupted equation operator: \\tag{7} (0/1 subtractions)"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['3510003.3510163']",
+      "table #5 structure deleted (11/22 numbers left in Markdown tables)",
+      "table #8 decimals dropped (14/24 = 0.58 < 0.75)",
+      "displaced equation content (low symbol overlap with source): \\tag{3}, \\tag{4}",
+      "truncated equation content (low source symbol recall): \\tag{4} (3/5)",
+      "corrupted equation operator: \\tag{7} (0/1 subtractions)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.12468",
+    "slug": "2026-zhang-certunda-certified-rounding-bit-identical-llm",
+    "title": "Certunda: Certified Rounding for Bit-Identical LLM Inference Across Independent Implementations",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.12468v1",
+      "openAlexId": "W7248880561"
+    },
+    "pdfPath": "pdfs/2026-zhang-certunda-certified-rounding-bit-identical-llm.pdf",
+    "pdfRawSha256": "4000cb89b64ffa382352f94b3cca51f8d31d085187b02fe6a5447a10107c4f4c",
+    "htmlUrl": "https://arxiv.org/html/2612.12468v1",
+    "htmlRawSha256": "c80930a3f98c5d2e1e71f1fb17fba1ba52da96359f4cf12cfbb2f65de5d19453",
+    "htmlGateFails": [
+      "source equation labels dropped: 0/2 matched (missing ['25', '26'])"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source table near 'Table 1: FlashAttention-style arithmetic, one query and four' decimals dropped (5/13 = 0.38 < 0.75)",
+      "source table near 'Table 3: Hardware-model parameters per GPU and matrix' deleted from structured Markdown tables",
+      "duplicate \\tag{2} reused across 2 distinct equation bodies",
+      "displaced out-of-order equation tag(s): \\tag{2} after \\tag{6}"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.27534",
+    "slug": "2026-jiang-isoexec-eliminating-training-inference-mismatch-llm",
+    "title": "IsoExec: Eliminating Training-Inference Mismatch in LLM Reinforcement Learning Systems",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.27534v1",
+      "openAlexId": "W7252861727"
+    },
+    "pdfPath": "pdfs/2026-jiang-isoexec-eliminating-training-inference-mismatch-llm.pdf",
+    "pdfRawSha256": "ad5bd00c159509880d43661063daa8d56aa829b49f953b101ee1d484195d4be8",
+    "htmlUrl": "https://arxiv.org/html/2612.27534v1",
+    "htmlRawSha256": "7807e7b12618fa2b7d62b6f1f17f4b67d49743b850f53acdfcd038a0c644e10c",
+    "htmlGateFails": [
+      "source table near 'Table 1: Contracts for the execution differences in \u00a72.' deleted from structured Markdown tables"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source table near 'Table 2: Bitwise consistency across the parallelism' deleted from structured Markdown tables"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1145/3735637",
+    "slug": "2026-li-enhancing-differential-testing-llms-testing-deep",
+    "title": "Enhancing Differential Testing with LLMs for Testing Deep Learning Libraries",
+    "canonicalIds": {
+      "doi": "10.1145/3735637",
+      "arxiv": "2406.07944v2",
+      "openAlexId": "W4410361381"
+    },
+    "pdfPath": "pdfs/2026-li-enhancing-differential-testing-llms-testing-deep.pdf",
+    "pdfRawSha256": "f6f641878ba77d39845cb6f3f2ad25b1145714c72926c840975446acd855552f",
+    "htmlUrl": "https://arxiv.org/html/2406.07944v2",
+    "htmlRawSha256": "aade7b21b76f637814c539a22725472bdf65dda6dddab64b967b3d3240f6ede2",
+    "htmlGateFails": [
+      "displaced equation content (low symbol overlap with source): \\tag{1}",
+      "PDF decimal cross-check failed (unmatched decimals): ['3395363.3397380', '3597503.3623343']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['3395363.3397380', '3597503.3623343']",
+      "table #12 structure deleted (21/32 numbers left in Markdown tables)",
+      "source table near 'Table 3. DL library API argument properties and their mutati' deleted from structured Markdown tables"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2611.05150",
+    "slug": "2026-lu-what-sets-serving-speed-looped-language",
+    "title": "What Sets the Serving Speed of Looped Language Models? Measurements and Optimizations Graded by Exactness",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2611.05150v3",
+      "openAlexId": "W7225268175"
+    },
+    "pdfPath": "pdfs/2026-lu-what-sets-serving-speed-looped-language.pdf",
+    "pdfRawSha256": "0fa0a1e314e4877e4d6da53de0cfce77d5b115a24ec6d34763faf61e42c65a59",
+    "htmlUrl": "https://arxiv.org/html/2611.05150v3",
+    "htmlRawSha256": "cfe307d6369e677f5813f70b4b163de3fb2b8c7c7cc27a075f2ac95d95b9d117",
+    "htmlGateFails": [
+      "swapped/mismatched table cells: row 'r3 / packed prefill': cleaned ['37', '36', '512', '30', '2048', '0.99', '0.61'] != source ['37', '36', '512', '30', '2048', '-0.99', '-0.61']; row '44 / GH200-B / Prefill split; exact eager kernels': cleaned ['29', '32'] != source ['-29', '32']; row '54 / GH200-S / Does packed prefill hold on a second benchmark?': cleaned ['496', '0.40', '1.21', '0.20', '0.61', '496'] != source ['496', '0.40', '1.21', '-0.20', '0.61', '496']",
+      "PDF decimal cross-check failed (unmatched decimals): ['1.2']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source table near 'Table 3. Huginn-0125 agent sessions, 16 sessions, at most fo' deleted from structured Markdown tables",
+      "swapped/mismatched table cells: row '33 GH200-B': cleaned ['2', '3.3', '32', '479', '143', '3.1', '8192', '79', '13.8'] != raw ['2', '3.3', '32', '479', '143', '3.1', '8192', '79', '138']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2609.14845",
+    "slug": "2026-khattak-accurate-models-amd-matrix-cores",
+    "title": "Accurate Models of AMD Matrix Cores",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2609.14845v2",
+      "openAlexId": "W7213328157"
+    },
+    "pdfPath": "pdfs/2026-khattak-accurate-models-amd-matrix-cores.pdf",
+    "pdfRawSha256": "025f84ea6aadbff63ef765d4d9a2e3a699296f77e4adf935179248b52cff4085",
+    "htmlUrl": "https://arxiv.org/html/2609.14845v2",
+    "htmlRawSha256": "8a0234ba011c6f64e12036c45aae849825dbe65f48f38056261ca030fb23a72d",
+    "htmlGateFails": [
+      "decimals not in the PDF: ['.00000000000000000000001000000010', '.00000000000000000000001011111110']",
+      "source equation labels dropped: 1/4 matched (missing ['2', '3', '4'])",
+      "PDF decimal cross-check failed (unmatched decimals): ['.00000000000000000000001000000010', '.00000000000000000000001011111110']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #4 decimals dropped (0/16 = 0.00 < 0.75)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:1905.01833",
+    "slug": "2019-wu-characterizing-detecting-cuda-program-bugs",
+    "title": "Characterizing and Detecting CUDA Program Bugs",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "1905.01833v3",
+      "openAlexId": "W2944464415"
+    },
+    "pdfPath": "pdfs/2019-wu-characterizing-detecting-cuda-program-bugs.pdf",
+    "pdfRawSha256": "ee2fc6705bc1437678c8cce0b6d1a3087043c81d22e6bc859a02fc7557938559",
+    "htmlUrl": null,
+    "htmlRawSha256": null,
+    "htmlGateFails": [],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['1101908.1101949', '2851613.2851830', '99163.99165']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2610.29445",
+    "slug": "2026-vinayakumar-deciding-scale-placement-mxfp4-dot-products",
+    "title": "Deciding Scale Placement in MXFP4 Dot Products with Integer Arithmetic",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2610.29445v1",
+      "openAlexId": "W7223205828"
+    },
+    "pdfPath": "pdfs/2026-vinayakumar-deciding-scale-placement-mxfp4-dot-products.pdf",
+    "pdfRawSha256": "f71ebd7280de469af969deeb213f9270ac970840259cb8e17cf2e9520a14acb5",
+    "htmlUrl": "https://arxiv.org/html/2610.29445v1",
+    "htmlRawSha256": "9242bf5332d3585e951fd81b35ecc7dc54135aa3fbb4ae0b3ec7f298e15b4af3",
+    "htmlGateFails": [
+      "displaced out-of-order equation tag(s): \\tag{5} after \\tag{3}",
+      "displaced equation content (low symbol overlap with source): \\tag{3}",
+      "truncated equation content (low source symbol recall): \\tag{3} (2/6)"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "corrupted equation operator: \\tag{3} (lost =)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2412.20992",
+    "slug": "2024-zhan-verified-lifting-deep-learning-operators",
+    "title": "Verified Lifting of Deep learning Operators",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2412.20992v1",
+      "openAlexId": "W4405957598"
+    },
+    "pdfPath": "pdfs/2024-zhan-verified-lifting-deep-learning-operators.pdf",
+    "pdfRawSha256": "7789bf917051e80829b14b48172bd369bc727fe3832e28e88beec437a417f61d",
+    "htmlUrl": "https://arxiv.org/html/2412.20992v1",
+    "htmlRawSha256": "f1f43daaf43066eebec4684fab7489b5f791b4713dce55bdf06f5726dd5efeec",
+    "htmlGateFails": [
+      "displaced equation content (low symbol overlap with source): \\tag{3}"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #1 structure deleted (12/33 numbers left in Markdown tables)",
+      "displaced equation content (low symbol overlap with source): \\tag{3}, \\tag{4}, \\tag{5}",
+      "corrupted equation operator: \\tag{3} (lost =), \\tag{4} (lost =), \\tag{5} (lost =)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1007/978-3-032-32519-8_5",
+    "slug": "2026-haak-scalable-deductive-verification-data-level-parallel",
+    "title": "Scalable Deductive Verification of Data-Level Parallel Programs",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2605.13616v1",
+      "openAlexId": "W7170178406"
+    },
+    "pdfPath": "pdfs/2026-haak-scalable-deductive-verification-data-level-parallel.pdf",
+    "pdfRawSha256": "25967e0a007dbdc541701db789cfab64d029add713d89ef3f2bef8cee96993ea",
+    "htmlUrl": "https://arxiv.org/html/2605.13616v1",
+    "htmlRawSha256": "f8f312d2b09e071594e43666f0af254c6b474f1e252134a5c3b7f2f486f805ca",
+    "htmlGateFails": [
+      "raw HTML contains 473 LaTeXML ltx_ERROR element(s); fall back to PDF cleanup",
+      "stub/placeholder display-math block: =",
+      "corrupted equation operator: \\tag{2} (lost <=)",
+      "PDF decimal cross-check failed (unmatched decimals): ['3.1']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "corrupted equation operator: \\tag{2} (lost =), \\tag{4} (negated operand changed ['minj'] vs ['min']), \\tag{5} (negated operand changed ['minj'] vs ['min']), \\tag{6} (negated operand changed ['minj'] vs ['min']), \\tag{7} (negated operand changed ['mini'] vs ['min'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2606.09686",
+    "slug": "2026-vasilev-golden-ruler-numeric-format-catalog-bit",
+    "title": "Golden Ruler: A Numeric Format Catalog with Bit-Exact Conformance Vectors for FP8, BF16, MXFP4, and Microscaling Formats",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2606.09686v3",
+      "openAlexId": "W7164050112"
+    },
+    "pdfPath": "pdfs/2026-vasilev-golden-ruler-numeric-format-catalog-bit.pdf",
+    "pdfRawSha256": "25f04e6df2e484f52fc2a75df18988b9c0827b278caae2d0d6ba06cb3dabf830",
+    "htmlUrl": null,
+    "htmlRawSha256": null,
+    "htmlGateFails": [],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "degenerate/truncated equation content: \\tag{1}"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1145/3732777",
+    "slug": "2024-yu-survey-failure-analysis-fault-injection-ai",
+    "title": "A Survey on Failure Analysis and Fault Injection in AI Systems",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2407.00125v2",
+      "openAlexId": "W4410431126"
+    },
+    "pdfPath": "pdfs/2024-yu-survey-failure-analysis-fault-injection-ai.pdf",
+    "pdfRawSha256": "f443e6a4f5d2948542728bd64aca5d00875c7eefe89abe6c51fabf2d2649007c",
+    "htmlUrl": "https://arxiv.org/html/2407.00125v2",
+    "htmlRawSha256": "7c9894f6ec2a764ec4179b9090548bebd22ba755b4e599f0c32d194107e4f024",
+    "htmlGateFails": [
+      "display equations dropped: 0 distinct math blocks for 1 numbered equations in source.txt (min 1)",
+      "source equation labels dropped: 0/1 matched (missing ['3'])",
+      "PDF decimal cross-check failed (unmatched decimals): ['3411764.3445518']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['3411764.3445518']",
+      "table #1 structure deleted (4/7 numbers left in Markdown tables)",
+      "table #17 structure deleted (25/35 numbers left in Markdown tables)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2209.14921",
+    "slug": "2022-christou-ivysyn-automated-vulnerability-discovery-deep-learning",
+    "title": "IvySyn: Automated Vulnerability Discovery in Deep Learning Frameworks",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2209.14921v3",
+      "openAlexId": "W4298186935"
+    },
+    "pdfPath": "pdfs/2022-christou-ivysyn-automated-vulnerability-discovery-deep-learning.pdf",
+    "pdfRawSha256": "77dd5e0268f724b4a96b4202eefb298fb3fc09e3c228ebff487bfae5364f11f5",
+    "htmlUrl": null,
+    "htmlRawSha256": null,
+    "htmlGateFails": [],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #1 structure deleted (23/36 numbers left in Markdown tables)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1007/978-3-031-98682-6_12",
+    "slug": "2025-zhang-automatic-verification-floating-point-accumulation-networks",
+    "title": "Automatic Verification of Floating-Point Accumulation Networks",
+    "canonicalIds": {
+      "doi": "10.1007/978-3-031-98682-6_12",
+      "arxiv": "2505.18791v1",
+      "openAlexId": "W4412543544"
+    },
+    "pdfPath": "pdfs/2025-zhang-automatic-verification-floating-point-accumulation-networks.pdf",
+    "pdfRawSha256": "271659bad3d124a193b78dd22ff7054e3905c27d2593d597237db5923e80d6fd",
+    "htmlUrl": "https://arxiv.org/html/2505.18791v1",
+    "htmlRawSha256": "a7ccd0d9e8f41a8bc23e063c27beb9d7a88979bb1741cadd6dbfa340412dc283",
+    "htmlGateFails": [
+      "PDF ending missing from trailing section (truncated?): 1. ss = sx, es = ex \u22121, ex \u2212p \u2264fs \u2264ey + 1, se\u0338 = sy, fy \u2264ee \u2264ex \u2212(p + 2),",
+      "PDF decimal cross-check failed (unmatched decimals): ['1.0010011111', '1.1111111111', '6.2']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "table #1 numbers dropped (12/20 = 0.60 < 0.75)",
+      "displaced equation content (low symbol overlap with source): \\tag{11}, \\tag{12}",
+      "corrupted equation operator: \\tag{6} (3/4 subtractions), \\tag{17} (7/8 subtractions)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.27706",
+    "slug": "2026-liao-testing-compiler-library-hand-offs-bias",
+    "title": "Testing Compiler-Library Hand-offs: Bias Fusion in TorchInductor with a Two-Sided Replay Guard",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.27706v1",
+      "openAlexId": "W7252830407"
+    },
+    "pdfPath": "pdfs/2026-liao-testing-compiler-library-hand-offs-bias.pdf",
+    "pdfRawSha256": "e1bd600a472a4a93dd2a48a15933307d81aed0a19d697a26919af8f0d297876f",
+    "htmlUrl": "https://arxiv.org/html/2612.27706v1",
+    "htmlRawSha256": "d43cfc964d23492071cdb5b8bed46e848c18d7c55b43b525194e672a0f9811df",
+    "htmlGateFails": [
+      "PDF decimal cross-check failed (unmatched decimals): ['2807591.2807644', '3315508.3329973', '3341301.3359630']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['2807591.2807644', '3315508.3329973', '3341301.3359630']",
+      "dropped short section '7 Programs under test' (word_cov=0.88, shingle_cov=0.05)",
+      "displaced equation content (low symbol overlap with source): \\tag{2}",
+      "truncated equation content (low source symbol recall): \\tag{2} (1/5)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2609.30059",
+    "slug": "2026-poddar-kernelopt-dispatch-aware-agentic-search-gpu",
+    "title": "KernelOPT: Dispatch-Aware Agentic Search for GPU Kernel Optimization",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2609.30059v3",
+      "openAlexId": "W7214370008"
+    },
+    "pdfPath": "pdfs/2026-poddar-kernelopt-dispatch-aware-agentic-search-gpu.pdf",
+    "pdfRawSha256": "01d614f7efd3b45b03d0dcb5f2ea191c71c07ab0bbe7243692ef3c750c4fdbe5",
+    "htmlUrl": "https://arxiv.org/html/2609.30059v3",
+    "htmlRawSha256": "1eac9afa2075bb212c063a7024910aa0dedc8f2643eb199bb9e85168c6257840",
+    "htmlGateFails": [
+      "refusal/omission stub: [``Full``code``examples``and``fusion``patterns``omitted``for``brevity``.]",
+      "corrupted equation operator: \\tag{3} (0/1 subtractions)"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source equation labels dropped: 6/10 matched (missing ['10', '100', '20', '50'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2607.18758",
+    "slug": "2026-sao-second-moment-theory-floating-point-reduction",
+    "title": "A Second-Moment Theory for Floating-Point Reduction Trees",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2607.18758v1",
+      "openAlexId": "W7170063611"
+    },
+    "pdfPath": "pdfs/2026-sao-second-moment-theory-floating-point-reduction.pdf",
+    "pdfRawSha256": "e65420713f498cc69865b651194ab8787f0886a91dbc78345a7cf7a3cf9800ca",
+    "htmlUrl": "https://arxiv.org/html/2607.18758v1",
+    "htmlRawSha256": "33d8791ffb04e38c9771344e0fa6d32eb8564420339036f0fb05d2f8beaa45c1",
+    "htmlGateFails": [
+      "raw HTML contains 1 LaTeXML ltx_ERROR element(s); fall back to PDF cleanup",
+      "PDF ending missing from trailing section (truncated?): 24161 (visited on 07/20/2026)."
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "duplicate \\tag{4} reused across 2 distinct equation bodies",
+      "duplicate \\tag{5} reused across 2 distinct equation bodies",
+      "duplicate \\tag{6} reused across 2 distinct equation bodies",
+      "displaced out-of-order equation tag(s): \\tag{4} after \\tag{5}",
+      "displaced equation content (low symbol overlap with source): \\tag{5}",
+      "truncated equation content (low source symbol recall): \\tag{4} (2/6), \\tag{5} (4/12), \\tag{9} (7/11), \\tag{16} (10/19)",
+      "corrupted equation operator: \\tag{3} (1/2 subtractions)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.23848",
+    "slug": "2026-zhang-optimization-targeted-fuzzing-closed-source-cuda",
+    "title": "Optimization-Targeted Fuzzing of Closed-Source CUDA Compilers with Parameterized Templates",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.23848v1",
+      "openAlexId": "W7252496429"
+    },
+    "pdfPath": "pdfs/2026-zhang-optimization-targeted-fuzzing-closed-source-cuda.pdf",
+    "pdfRawSha256": "2252f1a5ffe7abfb63392cea79bf06ac119d2f9f59e0b2328f77d0196e187721",
+    "htmlUrl": "https://arxiv.org/html/2612.23848v1",
+    "htmlRawSha256": "9da59205aa3c718a79040c9b13098c721692272773c8a23ad02e0e319b1a5a04",
+    "htmlGateFails": [
+      "PDF decimal cross-check failed (unmatched decimals): ['3503222.3507744', '3597926.3598130', '3830418.3843907', '4.0']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['3503222.3507744', '3597926.3598130', '3830418.3843907']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2609.36525",
+    "slug": "2026-wang-reliability-testing-medical-model-performance-under",
+    "title": "Reliability Testing of Medical Model Performance under Distributed Deployment",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2609.36525v1",
+      "openAlexId": "W7214920273"
+    },
+    "pdfPath": null,
+    "pdfRawSha256": null,
+    "htmlUrl": "https://arxiv.org/html/2609.36525v1",
+    "htmlRawSha256": "85595c889a342a5592da85b1606b009425990d17d50929f54f2aaf95503e0f8a",
+    "htmlGateFails": [
+      "raw HTML contains 1 LaTeXML ltx_ERROR element(s); fall back to PDF cleanup"
+    ],
+    "pdfRc": null,
+    "pdfStatus": null,
+    "pdfGateFails": [],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1145/3832783.3834405",
+    "slug": "2026-zhan-verify-implementation-equivalence-large-models",
+    "title": "Verify Implementation Equivalence of Large Models",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2603.21851v1",
+      "openAlexId": "W7165392367"
+    },
+    "pdfPath": "pdfs/2026-zhan-verify-implementation-equivalence-large-models.pdf",
+    "pdfRawSha256": "35e02d61f0698ba39ab7ca16ed1154f315e2bbce71380f119695c362dfb12246",
+    "htmlUrl": "https://arxiv.org/html/2603.21851v1",
+    "htmlRawSha256": "a53ef2093383bb5e502d9e8f733445d84b8f38dd52f1e7eb0f37d4bdd3148819",
+    "htmlGateFails": [
+      "PDF ending missing from trailing section (truncated?): Computing Machinery, New York, NY, USA, 82\u201389. doi:10.1145/3721146.3721943"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "decimals not in the PDF: ['103162.103163', '3341301.3359630', '3731569.3764850']"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1145/3510003.3510112",
+    "slug": "2022-schumi-exais-executable-ai-semantics",
+    "title": "ExAIS: executable AI semantics",
+    "canonicalIds": {
+      "doi": "10.1145/3510003.3510112",
+      "arxiv": "2202.09868v1",
+      "openAlexId": "W4221027947"
+    },
+    "pdfPath": "pdfs/2022-schumi-exais-executable-ai-semantics.pdf",
+    "pdfRawSha256": "69a6fd61919402d782eb756f02b8f553a6641e78f85a041d95f1bfd58bf32bb5",
+    "htmlUrl": "https://arxiv.org/html/2202.09868v1",
+    "htmlRawSha256": "281c940d6b02e3f1845e8deb40f4b96946ea536cc497354115357278272f090a",
+    "htmlGateFails": [
+      "PDF decimal cross-check failed (unmatched decimals): ['15.00', '3510003.3510112']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "display equations dropped: 0 distinct math blocks for 1 numbered equations in source.txt (min 1)",
+      "source equation labels dropped: 0/1 matched (missing ['3'])"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2610.34817",
+    "slug": "2026-zhang-silent-costly-characterizing-detecting-prompt-caching",
+    "title": "Silent and Costly: Characterizing and Detecting Prompt-Caching Mis-Integration in LLM Agents",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2610.34817v2",
+      "openAlexId": "W7223969773"
+    },
+    "pdfPath": "pdfs/2026-zhang-silent-costly-characterizing-detecting-prompt-caching.pdf",
+    "pdfRawSha256": "4e0ed314f3aff0a187f093ba237823ac6ecca1cfc8ea75d7b9da886ab6bb43a1",
+    "htmlUrl": "https://arxiv.org/html/2610.34817v2",
+    "htmlRawSha256": "40eb36aa6130ae8ecb546c5be112060371def948ce8a19702ffb3635352f5d5e",
+    "htmlGateFails": [
+      "PDF identity cross-check failed (opening word coverage 0.61 < 0.70)"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "dropped short section '8 CACHELINT helps maintainers find real mis-integrations' (word_cov=0.93, shingle_cov=0.00)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1109/icse48619.2023.00156",
+    "slug": "2023-li-reliability-assurance-deep-neural-network-architectures",
+    "title": "Reliability Assurance for Deep Neural Network Architectures Against Numerical Defects",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2302.06086v3",
+      "openAlexId": "W4384302792"
+    },
+    "pdfPath": "pdfs/2023-li-reliability-assurance-deep-neural-network-architectures.pdf",
+    "pdfRawSha256": "71c4645acb36562db2133a08f40b503bef83e4460649fe111c50af1f3a2b3379",
+    "htmlUrl": "https://arxiv.org/html/2302.06086v3",
+    "htmlRawSha256": "d21c42fa5e233f878d46432b8d33ba2fcd18b74a1c533aa802926e8dcaee3c74",
+    "htmlGateFails": [
+      "unexpected equation tag(s) not in source.txt: ['7a']",
+      "corrupted equation operator: \\tag{1} (1/2 subtractions)"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "missing section/appendix heading(s): ['12 Const']",
+      "source equation labels dropped: 15/21 matched (missing ['10', '15', '16', '17', '19', '20'])",
+      "duplicated equation body reused across tags ['3', '4', '5']",
+      "corrupted equation operator: \\tag{2} (negated operand changed ['winfer'] vs ['w']), \\tag{3} (negated operand changed ['lvalid'] vs ['l']), \\tag{18} (0/1 subtractions)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "doi:10.1145/3838684.3846878",
+    "slug": "2026-tucker-practical-formal-verification-mlir-programs",
+    "title": "Practical Formal Verification for MLIR Programs",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2605.01124v1",
+      "openAlexId": "W7160250153"
+    },
+    "pdfPath": "pdfs/2026-tucker-practical-formal-verification-mlir-programs.pdf",
+    "pdfRawSha256": "d5316987032db48cee4070cafbb2dcd12dde78a3cba5fe7d1bac6574b42cf672",
+    "htmlUrl": null,
+    "htmlRawSha256": null,
+    "htmlGateFails": [],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "dropped short section '17 Input MLIR' (word_cov=0.94, shingle_cov=0.10)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  },
+  {
+    "workId": "arxiv:2612.21036",
+    "slug": "2026-du-dragstrip-measuring-gpu-optimization-coding-agents",
+    "title": "Dragstrip: Measuring GPU Optimization by Coding Agents as Pass Rates Approach Saturation",
+    "canonicalIds": {
+      "doi": null,
+      "arxiv": "2612.21036v1",
+      "openAlexId": "W7252485802"
+    },
+    "pdfPath": "pdfs/2026-du-dragstrip-measuring-gpu-optimization-coding-agents.pdf",
+    "pdfRawSha256": "c6e6d0eb5c01153f7080184f1a1af6b82d822c8a9cd66f751c67c182b11ee8a5",
+    "htmlUrl": "https://arxiv.org/html/2612.21036v1",
+    "htmlRawSha256": "41939ef2d262c364ad2e5f9a29976ead55f704d4d3303376b0310727e3ab7355",
+    "htmlGateFails": [
+      "swapped/mismatched table cells: row 'Opus 5.5 \u2013 Astra 6': cleaned ['0.177', '0.124', '0.227', '1.16', '4.65', '2.33'] != source ['0.177', '0.124', '0.227', '-1.16', '-4.65', '2.33']; row 'Astra 6 \u2013 Sonnet 5.5': cleaned ['0.093', '0.041', '0.148', '2.33', '0.78', '5.81'] != source ['0.093', '0.041', '0.148', '2.33', '-0.78', '5.81']; row 'Sonnet 5.5 \u2013 Haiku 5.5': cleaned ['0.231', '0.178', '0.284', '2.33', '1.94', '6.59'] != source ['0.231', '0.178', '0.284', '2.33', '-1.94', '6.59']; row 'Haiku 5.5 \u2013 Sol 6': cleaned ['0.181', '0.123', '0.238', '2.71', '2.33', '7.75'] != source ['0.181', '0.123', '0.238', '2.71', '-2.33', '7.75']; row 'Luna 6 \u2013 Kimi K2.6': cleaned ['0.038', '0.006', '0.082', '26.36', '19.37', '33.72'] != source ['0.038', '-0.006', '0.082', '26.36', '19.37', '33.72']"
+    ],
+    "pdfRc": 1,
+    "pdfStatus": "gate-failed",
+    "pdfGateFails": [
+      "source table near 'Table 13. Main metrics over all 258 tasks, over the 253 task' decimals dropped (27/50 = 0.54 < 0.75)"
+    ],
+    "sectionErrors": [],
+    "repairErrors": []
+  }
+]

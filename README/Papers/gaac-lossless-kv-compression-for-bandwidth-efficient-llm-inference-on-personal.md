@@ -21,6 +21,8 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [FOSCAR: Accelerating Decode Attention over 2- and 4-Bit KV Caches through Affine Folding](./foscar-accelerating-decode-attention-over-2-and-4-bit-kv-caches-through-affine.md) — Distinguish reduced KV traffic from the additional cost of reconstructing it.
 - [Faster than FP8 Without FP4 Hardware: 4-bit KV-Cache Decoding on Hopper GPUs](./faster-than-fp8-without-fp4-hardware-4-bit-kv-cache-decoding-on-hopper-gpus.md) — Distinguish reduced KV traffic from the additional cost of reconstructing it.
+- **Papers:** [From Memory Savings to Decoding Speedups: Lossless Compression of LLM Weights and KV Cache](./from-memory-savings-to-decoding-speedups-lossless-compression-of-llm-weights-and-kv.md) — cites this paper (arXiv:2610.38210)
+- **Papers:** [GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers](./gptq-accurate-post-training-quantization-for-generative-pre-trained-transformers.md) — cited in references (arXiv:2210.17323)
 
 ---
 

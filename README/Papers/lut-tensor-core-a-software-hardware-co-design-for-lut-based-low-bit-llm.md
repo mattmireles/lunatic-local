@@ -20,6 +20,12 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [Integer-Exact Microscaling: Accurate 4-Bit Weight Formats for INT8 Matrix Units](./integer-exact-microscaling-accurate-4-bit-weight-formats-for-int8-matrix-units.md) — Separate measured kernels from hardware proposals and simulation.
+- **Papers:** [CodeGEMM: A Codebook-Centric Approach to Efficient GEMM in Quantized LLMs](./codegemm-a-codebook-centric-approach-to-efficient-gemm-in-quantized-llms.md) — cites this paper (arXiv:2408.06003)
+- **Papers:** [EVA: Accelerating LLM Decoding via an Efficient Vector Quantization Architecture](./eva-accelerating-llm-decoding-via-an-efficient-vector-quantization-architecture.md) — cites this paper (arXiv:2408.06003)
+- **Papers:** [Extracting a Bit More from Microscaling Formats](./extracting-a-bit-more-from-microscaling-formats.md) — cites this paper (DOI 10.1145/3695053.3731057)
+- **Papers:** [MixPE: Quantization and Hardware Co-design for Efficient LLM Inference](./mixpe-quantization-and-hardware-co-design-for-efficient-llm-inference.md) — cites this paper (arXiv:2408.06003)
+- **Papers:** [T-MAN: Enabling End-to-End Low-Bit LLM Inference on NPUs via Unified Table Lookup](./t-man-enabling-end-to-end-low-bit-llm-inference-on-npus-via-unified.md) — cites this paper (DOI 10.1145/3695053.3731057)
+- **Papers:** [Vec-LUT: Vector Table Lookup for Parallel Ultra-Low-Bit LLM Inference on Edge Devices](./vec-lut-vector-table-lookup-for-parallel-ultra-low-bit-llm-inference-on-edge.md) — cites this paper (DOI 10.1145/3695053.3731057)
 
 ---
 

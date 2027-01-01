@@ -21,6 +21,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [Opportunistic Expert Activation: Batch-Aware Expert Routing for Faster Decode Without Retraining](./opportunistic-expert-activation-batch-aware-expert-routing-for-faster-decode-without.md) — Separate unchanged routing from expert-selection changes when amortizing reads.
 - [BigRabbit: Concurrent Local MoE Serving with Dynamic Right-Sized Batching](./bigrabbit-concurrent-local-moe-serving-with-dynamic-right-sized-batching.md) — Separate unchanged routing from expert-selection changes when amortizing reads.
+- **Papers:** [AcceptMoE: Commitment-Weighted Self-Sizing Verifier Expert Sets for Efficient MoE Speculative Decoding](./acceptmoe-commitment-weighted-self-sizing-verifier-expert-sets-for-efficient-moe.md) — cites this paper (arXiv:2602.07265)
 
 ---
 

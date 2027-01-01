@@ -21,6 +21,9 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — A · Which state must survive restoration or rollback?
 - [KVBuffer: IO-aware Serving for Linear Attention](./kvbuffer-io-aware-serving-for-linear-attention.md) — Compare accepted-input replay with snapshot restore and deferred state writes.
 - [Fast Weight Attention for Continual Learning](./fast-weight-attention-for-continual-learning.md) — compare when a rank-one write becomes visible to a query with when DeltaLog materializes it.
+- **Papers:** [GDNShift: Bitwise Consistency and Performance Trade-offs in Live Migration of Gated DeltaNet Requests](./gdnshift-bitwise-consistency-and-performance-trade-offs-in-live-migration-of-gated.md) — cites this paper (arXiv:2608.15533)
+- **Papers:** [Shallow Encoding Emits Deep Memories](./shallow-encoding-emits-deep-memories.md) — cites this paper (arXiv:2608.15533)
+- **Papers:** [Tracking Evolving Subspaces: Online Low-Rank Recurrent State Compression for Hybrid LLMs](./tracking-evolving-subspaces-online-low-rank-recurrent-state-compression-for-hybrid.md) — cites this paper (arXiv:2608.15533)
 
 ---
 

@@ -22,6 +22,7 @@ The ACL title uses “Sampling” and calls the method ERSS. The arXiv version u
 - [Coupling without Communication and Drafter-Invariant Speculative Decoding](./coupling-without-communication-and-drafter-invariant-speculative-decoding.md) — Contrast shared random draws with equality in distribution.
 - [List-Level Distribution Coupling with Applications to Speculative Decoding and Lossy Compression](./list-level-distribution-coupling-with-applications-to-speculative-decoding-and-lossy.md) — Distinguish the candidate sampling law from the law of the emitted token.
 - [Accelerating Large Language Model Decoding with Speculative Sampling](./accelerating-large-language-model-decoding-with-speculative-sampling.md) — Distinguish the candidate sampling law from the law of the emitted token.
+- **Papers:** [Zero Entropy Speculative Decoding](./zero-entropy-speculative-decoding.md) — cites this paper (arXiv:2504.15475)
 
 ---
 

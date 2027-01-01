@@ -22,6 +22,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [Inference without Interference: Disaggregate LLM Inference for Mixed Downstream Workloads](./inference-without-interference-disaggregate-llm-inference-for-mixed-downstream.md) — Measure contention between prompt ingestion and generation.
 - [Nexus:Proactive Intra-GPU Disaggregation of Prefill and Decode in LLM Serving](./nexus-proactive-intra-gpu-disaggregation-of-prefill-and-decode-in-llm-serving.md) — Measure contention between prompt ingestion and generation.
+- **Papers:** [Splitwise: Efficient Generative LLM Inference Using Phase Splitting](./splitwise-efficient-generative-llm-inference-using-phase-splitting.md) — cited in references (arXiv:2024.00019)
 
 ---
 

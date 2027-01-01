@@ -21,6 +21,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — A · Which state must survive restoration or rollback?
 - [Premix: Towards Optimal Caching for Hybrid LLM Serving](./premix-towards-optimal-caching-for-hybrid-llm-serving.md) — Compare the boundary required for an exact recurrent cache hit.
 - [Obligo: Serving Hybrid LLM Agents via Recovery Obligations](./obligo-serving-hybrid-llm-agents-via-recovery-obligations.md) — Compare the boundary required for an exact recurrent cache hit.
+- **Papers:** [FrontierReplay: Split-Free Exact Prefix Caching for Hybrid Language Models](./frontierreplay-split-free-exact-prefix-caching-for-hybrid-language-models.md) — cites this paper (arXiv:2610.41508)
 
 ---
 

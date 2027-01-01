@@ -21,6 +21,8 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — F · How many useful tokens does a proposal buy after all its costs?
 - [Decoding Speculative Decoding](./decoding-speculative-decoding.md) — Check whether more accepted tokens produce a wall-clock benefit under the same load.
 - [Speculative Decoding: Performance or Illusion?](./speculative-decoding-performance-or-illusion.md) — Check whether more accepted tokens produce a wall-clock benefit under the same load.
+- **Papers:** [Stacking LLM Inference Optimizations: When Individual Speedups Fail to Combine](./2026-billah-stacking-llm-inference-optimizations-when-individual.md) — cites this paper (arXiv:2605.15051)
+- **Papers:** [Pando: Noise-Coupled Parallel Draft Trees for Efficient Edge Speculative Decoding](./pando-noise-coupled-parallel-draft-trees-for-efficient-edge-speculative-decoding.md) — cites this paper (arXiv:2605.15051)
 
 ---
 

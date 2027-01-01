@@ -21,6 +21,22 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — D · What sampling or numerical contract must verification preserve?
 - [Plan 001](../Plans/001-inference-throughput-and-latency-plan.md) — Recover the target distribution after a draft rejection.
 - [List-Level Distribution Coupling with Applications to Speculative Decoding and Lossy Compression](./list-level-distribution-coupling-with-applications-to-speculative-decoding-and-lossy.md) — Distinguish the candidate sampling law from the law of the emitted token.
+- **Papers:** [Assayer: Aggressive Compilation, Conservative Release for Tool-Using LLM Agents on Edge Devices](./2026-seth-assayer-aggressive-compilation-conservative-release-tool.md) — cites this paper (arXiv:2211.17192)
+- **Papers:** [Accelerating Large Language Model Decoding with Speculative Sampling](./accelerating-large-language-model-decoding-with-speculative-sampling.md) — cites this paper (arXiv:2211.17192)
+- **Papers:** [Accepted Prefixes Are Not All You Need: A Negative Result on PEFT-Based Block-Diffusion Drafting](./accepted-prefixes-are-not-all-you-need-a-negative-result-on-peft-based-block.md) — cites this paper (arXiv:2211.17192)
+- **Papers:** [Bifurcated Attention: Accelerating Massively Parallel Decoding with Shared Prefixes in LLMs](./bifurcated-attention-accelerating-massively-parallel-decoding-with-shared-prefixes.md) — cites this paper (arXiv:2211.17192)
+- **Papers:** [Decomposing Runtime, Kernel, and Quantization Speedups via a Matched FP16 Intermediate: A Hardware-Conditioned Case Study on Four NVIDIA RTX A5000 GPUs](./decomposing-runtime-kernel-and-quantization-speedups-via-a-matched-fp16-intermediate.md) — cites this paper (arXiv:2211.17192)
+- **Papers:** [DeepInfer-Mac: Running a 750B-Class MoE on a 24 GB Laptop](./deepinfer-mac-running-a-750b-class-moe-on-a-24-gb-laptop.md) — cites this paper (arXiv:2211.17192)
+- **Papers:** [DSpine2: Scaling Speculative Decoding with Hybrid Linear-Sparse Context and Layer-Wise Propagation](./dspine2-scaling-speculative-decoding-with-hybrid-linear-sparse-context-and-layer.md) — cites this paper (arXiv:2211.17192)
+- **Papers:** [EfficientEdit: Accelerating Code Editing via Edit-Oriented Speculative Decoding](./efficientedit-accelerating-code-editing-via-edit-oriented-speculative-decoding.md) — cites this paper (arXiv:2211.17192)
+- **Papers:** [Hibana: Fast Agentic Inference on Unified-Memory Devices](./hibana-fast-agentic-inference-on-unified-memory-devices.md) — cites this paper (arXiv:2211.17192)
+- **Papers:** [Lossless but Not Free: An Empirical Anatomy of Speculative Decoding on Consumer Hardware](./lossless-but-not-free-an-empirical-anatomy-of-speculative-decoding-on-consumer.md) — cites this paper (arXiv:2211.17192)
+- **Papers:** [Medusa: Simple LLM Inference Acceleration Framework with Multiple Decoding Heads](./medusa-simple-llm-inference-acceleration-framework-with-multiple-decoding-heads.md) — cites this paper (arXiv:2211.17192)
+- **Papers:** [Nucleus Speculative Decoding: Plausibility-Aware Verification Beyond Exact Distribution](./nucleus-speculative-decoding-plausibility-aware-verification-beyond-exact.md) — cites this paper (arXiv:2211.17192)
+- **Papers:** [SonicSampler: Unified Tile-Aware Kernels for LLM Sampling and Speculative Verification](./sonicsampler-unified-tile-aware-kernels-for-llm-sampling-and-speculative.md) — cites this paper (arXiv:2211.17192)
+- **Papers:** [Speculative Speculative Decoding](./speculative-speculative-decoding.md) — cites this paper (arXiv:2211.17192)
+- **Papers:** [STree: Speculative Tree Decoding for Hybrid State-Space Models](./stree-speculative-tree-decoding-for-hybrid-state-space-models.md) — cites this paper (arXiv:2211.17192)
+- **Papers:** [Vega-Fafnir: Is Greedy Decoding the Same Decoding? Where Rounding Noise in Speculative Verification Comes From and What Removing It Costs](./vega-fafnir-is-greedy-decoding-the-same-decoding-where-rounding-noise-in-speculative.md) — cites this paper (arXiv:2211.17192)
 
 ---
 

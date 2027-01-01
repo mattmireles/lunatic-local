@@ -21,6 +21,24 @@ The two throughput comparisons use different budget constraints and concern mult
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [DistServe: Disaggregating Prefill and Decoding for Goodput-optimized Large Language Model Serving](./distserve-disaggregating-prefill-and-decoding-for-goodput-optimized-large-language.md) — Measure contention between prompt ingestion and generation.
 - [Inference without Interference: Disaggregate LLM Inference for Mixed Downstream Workloads](./inference-without-interference-disaggregate-llm-inference-for-mixed-downstream.md) — Measure contention between prompt ingestion and generation.
+- **Papers:** [A Controlled Experimental Evaluation of Configuration and Cache Architecture in LLM Serving Engines](./2026-anwar-controlled-experimental-evaluation-configuration-cache-archit.md) — cites this paper (arXiv:2024.00019)
+- **Papers:** [How Are Multi-Adapter LLM Serving Systems Evaluated? An Empirical Study of Baselines, Workloads and Artifacts in 62 Multi-LoRA Serving Papers](./2026-kliukovkin-how-are-multi-adapter-llm-serving.md) — cites this paper (arXiv:2311.18677)
+- **Papers:** [Same Weights, Different Words: Measuring Inter-Provider Divergence and Temperature-Zero Non-Determinism in Open-Weight LLM Inference](./2026-reddy-same-weights-different-words-measuring-inter.md) — cites this paper (arXiv:2024.00019)
+- **Papers:** [Hydra: Phase-Aware Workload Characterization of LLM Inference across Edge SoC Generations, Backends, and Quantization Levels](./2026-taherin-hydra-phase-aware-workload-characterization-llm.md) — cites this paper (arXiv:2311.18677)
+- **Papers:** [Cost-Efficient Large Language Model Serving for Multi-turn Conversations with CachedAttention](./cost-efficient-large-language-model-serving-for-multi-turn-conversations.md) — cites this paper (arXiv:2311.18677)
+- **Papers:** [Decomposing Runtime, Kernel, and Quantization Speedups via a Matched FP16 Intermediate: A Hardware-Conditioned Case Study on Four NVIDIA RTX A5000 GPUs](./decomposing-runtime-kernel-and-quantization-speedups-via-a-matched-fp16-intermediate.md) — cites this paper (arXiv:2311.18677)
+- **Papers:** [EVA: Accelerating LLM Decoding via an Efficient Vector Quantization Architecture](./eva-accelerating-llm-decoding-via-an-efficient-vector-quantization-architecture.md) — cites this paper (arXiv:2024.00019)
+- **Papers:** [Fairway: Load-Aware KV Cache Reuse for LLM Prefill Scheduling](./fairway-load-aware-kv-cache-reuse-for-llm-prefill-scheduling.md) — cites this paper (arXiv:2024.00019)
+- **Papers:** [FrontierReplay: Split-Free Exact Prefix Caching for Hybrid Language Models](./frontierreplay-split-free-exact-prefix-caching-for-hybrid-language-models.md) — cites this paper (arXiv:2024.00019)
+- **Papers:** [HYPIC: Position-Independent Caching for Hybrid-Attention LLM Serving](./hypic-position-independent-caching-for-hybrid-attention-llm-serving.md) — cites this paper (arXiv:2024.00019)
+- **Papers:** [MemServe: Flexible Mem Pool for Building Disaggregated LLM Serving with Caching](./memserve-flexible-mem-pool-for-building-disaggregated-llm-serving-with-caching.md) — cites this paper (arXiv:2311.18677)
+- **Papers:** [Nexus:Proactive Intra-GPU Disaggregation of Prefill and Decode in LLM Serving](./nexus-proactive-intra-gpu-disaggregation-of-prefill-and-decode-in-llm-serving.md) — cites this paper (arXiv:2024.00019)
+- **Papers:** [Prefill-Decode Aggregation or Disaggregation? Unifying Both for Goodput-Optimized LLM Serving](./prefill-decode-aggregation-or-disaggregation-unifying-both-for-goodput-optimized-llm.md) — cites this paper (arXiv:2024.00019)
+- **Papers:** [RadixFlow: Filling Execution Bubbles in Prefix-Cached Hybrid LLM Serving](./radixflow-filling-execution-bubbles-in-prefix-cached-hybrid-llm-serving.md) — cites this paper (arXiv:2311.18677)
+- **Papers:** [Shared Context, Separate Engines: Stateful Streaming Inference for Multimodal LLMs on Edge SoCs](./shared-context-separate-engines-stateful-streaming-inference-for-multimodal-llms.md) — cites this paper (arXiv:2024.00019)
+- **Papers:** [SiblingAttention: Efficient Prefill-Decode Attention Parallelism via Tensor-Vector Specialization](./siblingattention-efficient-prefill-decode-attention-parallelism-via-tensor-vector.md) — cites this paper (arXiv:2024.00019)
+- **Papers:** [Sparse Prefix Caching for Hybrid and Recurrent LLM Serving](./sparse-prefix-caching-for-hybrid-and-recurrent-llm-serving.md) — cites this paper (arXiv:2311.18677)
+- **Papers:** [Twig: Parallel and Memory-Efficient Tree Speculative Decoding for Hybrid-Attention LLMs](./twig-parallel-and-memory-efficient-tree-speculative-decoding-for-hybrid-attention.md) — cites this paper (arXiv:2024.00019)
 
 ---
 

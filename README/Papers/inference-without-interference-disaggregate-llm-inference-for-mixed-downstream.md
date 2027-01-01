@@ -21,6 +21,12 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [Splitwise: Efficient Generative LLM Inference Using Phase Splitting](./splitwise-efficient-generative-llm-inference-using-phase-splitting.md) — Measure contention between prompt ingestion and generation.
 - [Prefill-Decode Aggregation or Disaggregation? Unifying Both for Goodput-Optimized LLM Serving](./prefill-decode-aggregation-or-disaggregation-unifying-both-for-goodput-optimized-llm.md) — Measure contention between prompt ingestion and generation.
+- **Papers:** [Etalon: Holistic Performance Evaluation Framework for LLM Inference Systems](./2024-agrawal-etalon-holistic-performance-evaluation-framework-llm.md) — cites this paper (arXiv:2401.11181)
+- **Papers:** [Preserving Provenance in Shared KV Caches for LLM Serving](./2026-song-preserving-provenance-shared-kv-caches-llm.md) — cites this paper (arXiv:2401.11181)
+- **Papers:** [SARATHI: Efficient LLM Inference by Piggybacking Decodes with Chunked Prefills](./sarathi-efficient-llm-inference-by-piggybacking-decodes-with-chunked-prefills.md) — cited in references (arXiv:2308.16369)
+- **Papers:** [MemServe: Flexible Mem Pool for Building Disaggregated LLM Serving with Caching](./memserve-flexible-mem-pool-for-building-disaggregated-llm-serving-with-caching.md) — cites this paper (arXiv:2401.11181)
+- **Papers:** [Nexus:Proactive Intra-GPU Disaggregation of Prefill and Decode in LLM Serving](./nexus-proactive-intra-gpu-disaggregation-of-prefill-and-decode-in-llm-serving.md) — cites this paper (arXiv:2401.11181)
+- **Papers:** [Revisiting Execution and Persistence Granularity for Hybrid LLM Prefill](./revisiting-execution-and-persistence-granularity-for-hybrid-llm-prefill.md) — cites this paper (arXiv:2401.11181)
 
 ---
 

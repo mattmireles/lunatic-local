@@ -21,6 +21,16 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — A · Which state must survive restoration or rollback?
 - [Prefix cache debugging](../Notes/prefix-cache.md) — compare cache identity and restored state against a cold continuation.
 - [Stage-Replay Divergence Follows the KV Cache: Fixed-Prefix Precision Controls and Bidirectional Cache Transplantation](./stage-replay-divergence-follows-the-kv-cache-fixed-prefix-precision-controls.md) — Check numerical agreement between retained KV and fresh prefill.
+- **Papers:** [The Noise Floor of a Quantization Comparison: Engine, restart, batch and kernel drift, measured against 8-bit and 4-bit effects in two decision models](./2026-blagojevich-noise-floor-quantization-comparison-engine-restart.md) — cites this paper (arXiv:2609.04748)
+- **Papers:** [Where Greedy Evaluation Noise Comes From: Request Order, Compile Cache, Device, and Server State in vLLM on Blackwell GPUs](./2026-md-where-greedy-evaluation-noise-comes-request.md) — cites this paper (arXiv:2609.04748)
+- **Papers:** [The Calibration Forward Is Part of the Artifact: Build Nondeterminism and Calibration-Execution Sensitivity in Weight-Only LLM Quantization](./2026-zhao-calibration-forward-is-part-artifact-build.md) — cites this paper (arXiv:2609.04748)
+- **Papers:** [Padding-Aware Adaptive Speculative Decoding for Efficient Deterministic LLM Serving](./padding-aware-adaptive-speculative-decoding-for-efficient-deterministic-llm-serving.md) — cites this paper (arXiv:2609.04748)
+- **Papers:** [SGLang: Efficient Execution of Structured Language Model Programs](./sglang-efficient-execution-of-structured-language-model-programs.md) — cited in references (arXiv:2312.07104)
+- **Papers:** [The Illusion of Equivalence: Systematic FP16 Divergence in KV-Cached Autoregressive Inference](./2026-chodavarapu-illusion-equivalence-systematic-fp16-divergence-kv.md) — cited in references (arXiv:2604.15409)
+- **Papers:** [The Silent Hyperparameter: Quantifying the Impact of Inference Backends on LLM Reproducibility](./2026-pape-silent-hyperparameter-quantifying-impact-inference-backends.md) — cited in references (arXiv:2605.19537)
+- **Papers:** [LLM-42: Enabling Determinism in LLM Inference with Verified Speculation](./llm-42-enabling-determinism-in-llm-inference-with-verified-speculation.md) — cited in references (arXiv:2601.17768)
+- **Papers:** [Understanding and Mitigating Numerical Sources of Nondeterminism in LLM Inference](./understanding-and-mitigating-numerical-sources-of-nondeterminism-in-llm-inference.md) — cited in references (arXiv:2506.09501)
+- **Papers:** [MarginGate: Sparse Margin-Triggered Verification for Batch-Invariant LLM Inference](./2026-chu-margingate-sparse-margin-triggered-verification-batch.md) — cited in references (arXiv:2605.30218)
 
 ---
 

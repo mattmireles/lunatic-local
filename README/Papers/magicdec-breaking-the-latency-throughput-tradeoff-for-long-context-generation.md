@@ -22,6 +22,16 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — F · How many useful tokens does a proposal buy after all its costs?
 - [Scaling LLM Speculative Decoding: Non-Autoregressive Forecasting in Large-Batch Scenarios](./scaling-llm-speculative-decoding-non-autoregressive-forecasting-in-large-batch.md) — Identify the execution slack being spent on additional candidate tokens.
 - [SpecExec: Massively Parallel Speculative Decoding for Interactive LLM Inference on Consumer Devices](./specexec-massively-parallel-speculative-decoding-for-interactive-llm-inference.md) — Identify the execution slack being spent on additional candidate tokens.
+- **Papers:** [D-cut: Adaptive Verification Depth Pruning for Batched Speculative Decoding](./d-cut-adaptive-verification-depth-pruning-for-batched-speculative-decoding.md) — cites this paper (arXiv:2408.11049)
+- **Papers:** [Decoding Speculative Decoding](./decoding-speculative-decoding.md) — cites this paper (arXiv:2408.11049)
+- **Papers:** [Hybrid Spark: Adaptive Speculative Decoding That Lets the Content Choose the Drafter](./hybrid-spark-adaptive-speculative-decoding-that-lets-the-content-choose-the-drafter.md) — cites this paper (arXiv:2408.11049)
+- **Papers:** [Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve](./taming-throughput-latency-tradeoff-in-llm-inference-with-sarathi-serve.md) — cited in references (arXiv:2403.02310)
+- **Papers:** [GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers](./gptq-accurate-post-training-quantization-for-generative-pre-trained-transformers.md) — cited in references (arXiv:2210.17323)
+- **Papers:** [TurboSpec: Closed-loop Speculation Control System for Optimizing LLM Serving Goodput](./turbospec-closed-loop-speculation-control-system-for-optimizing-llm-serving-goodput.md) — cited in references (arXiv:2406.14066)
+- **Papers:** [The Synergy of Speculative Decoding and Batching in Serving Large Language Models](./the-synergy-of-speculative-decoding-and-batching-in-serving-large-language-models.md) — cited in references (arXiv:2310.18813)
+- **Papers:** [DistServe: Disaggregating Prefill and Decoding for Goodput-optimized Large Language Model Serving](./distserve-disaggregating-prefill-and-decoding-for-goodput-optimized-large-language.md) — cited in references (arXiv:2401.09670)
+- **Papers:** [Nightjar: Dynamic Adaptive Speculative Decoding for Large Language Models Serving](./nightjar-dynamic-adaptive-speculative-decoding-for-large-language-models-serving.md) — cites this paper (arXiv:2408.11049)
+- **Papers:** [PlateauTree: Hardware-Tile-Aligned Draft-Tree Speculative Decoding on Ascend NPUs](./plateautree-hardware-tile-aligned-draft-tree-speculative-decoding-on-ascend-npus.md) — cites this paper (arXiv:2408.11049)
 
 ---
 

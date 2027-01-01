@@ -21,6 +21,13 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — D · What sampling or numerical contract must verification preserve?
 - [Batch-Invariant LLM Serving by Fixing the Reduction Order in GPU Kernels](./batch-invariant-llm-serving-by-fixing-the-reduction-order-in-gpu-kernels.md) — Identify reductions that change when a batch or parallel layout changes.
 - [Understanding and Mitigating Numerical Sources of Nondeterminism in LLM Inference](./understanding-and-mitigating-numerical-sources-of-nondeterminism-in-llm-inference.md) — Identify reductions that change when a batch or parallel layout changes.
+- **Papers:** [God Does Not Play Dice: Enforcing Batch Invariance in Agentic Kernel Generation](./2026-bao-god-does-not-play-dice-enforcing.md) — cites this paper (arXiv:2608.14376)
+- **Papers:** [BlockLock: Reproducible LLM Inference with Fixed Batch Geometry](./2026-qi-blocklock-reproducible-llm-inference-fixed-batch.md) — cites this paper (arXiv:2608.14376)
+- **Papers:** [Making every stage of medical device document assessment with large language models deterministic](./2026-suzuki-making-every-stage-medical-device-document.md) — cites this paper (arXiv:2608.14376)
+- **Papers:** [The Calibration Forward Is Part of the Artifact: Build Nondeterminism and Calibration-Execution Sensitivity in Weight-Only LLM Quantization](./2026-zhao-calibration-forward-is-part-artifact-build.md) — cites this paper (arXiv:2608.14376)
+- **Papers:** [MarginGate: Sparse Margin-Triggered Verification for Batch-Invariant LLM Inference](./2026-chu-margingate-sparse-margin-triggered-verification-batch.md) — cited in references (arXiv:2605.30218)
+- **Papers:** [LLM-42: Enabling Determinism in LLM Inference with Verified Speculation](./llm-42-enabling-determinism-in-llm-inference-with-verified-speculation.md) — cited in references (arXiv:2601.17768)
+- **Papers:** [Padding-Aware Adaptive Speculative Decoding for Efficient Deterministic LLM Serving](./padding-aware-adaptive-speculative-decoding-for-efficient-deterministic-llm-serving.md) — cites this paper (arXiv:2608.14376)
 
 ---
 

@@ -23,6 +23,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Search brief](../Guides/.briefs/hybrid-inference-serving-find-papers-brief.md) — How does verification cost change with the row count and commit path?
 - [Hydragen: High-Throughput LLM Inference with Shared Prefixes](./hydragen-high-throughput-llm-inference-with-shared-prefixes.md) — Identify the actual shared attention reads and isolation masks.
 - [SpecInfer: Accelerating Large Language Model Serving with Tree-based Speculative Inference and Verification](./specinfer-accelerating-large-language-model-serving-with-tree-based-speculative.md) — Identify the actual shared attention reads and isolation masks.
+- **Papers:** [CoDec: Prefix-Shared Decoding Kernel for LLMs](./codec-prefix-shared-decoding-kernel-for-llms.md) — cites this paper (arXiv:2404.00242)
 
 ---
 

@@ -20,6 +20,10 @@ The publication registry truncates Christopher De Sa’s family name. The author
 
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [PRQ: Vector Quantization with Pseudo-Random Implicit Codebooks](./prq-vector-quantization-with-pseudo-random-implicit-codebooks.md) — Compare reconstruction work per consumed compressed weight.
+- **Papers:** [CurveTQ: Rotation-Free Trellis Quantization of LLM Weights via Curvature-Weighted Search](./curvetq-rotation-free-trellis-quantization-of-llm-weights-via-curvature-weighted.md) — cites this paper (arXiv:2406.11235)
+- **Papers:** [Hibana: Fast Agentic Inference on Unified-Memory Devices](./hibana-fast-agentic-inference-on-unified-memory-devices.md) — cites this paper (arXiv:2406.11235)
+- **Papers:** [Unfolding the Leech Lattice: Fused Multi-Shell Decoding and VRAM Layouts for 2-Bit LLM Weights](./unfolding-the-leech-lattice-fused-multi-shell-decoding-and-vram-layouts-for-2-bit.md) — cites this paper (arXiv:2406.11235)
+- **Papers:** [XOR-Trellis: Ultra-Low-Complexity Dequantization and Curvature-Aware Hadamard-Free LLM Quantization](./xor-trellis-ultra-low-complexity-dequantization-and-curvature-aware-hadamard-free.md) — cites this paper (arXiv:2406.11235)
 
 ---
 

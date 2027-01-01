@@ -21,6 +21,14 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [LiquidGEMM: Hardware-Efficient W4A8 GEMM Kernel for High-Performance LLM Serving](./liquidgemm-hardware-efficient-w4a8-gemm-kernel-for-high-performance-llm-serving.md) — Compare load costs with unpack, scale and occupancy limits.
 - [APEX4: Efficient Pure W4A4 LLM Inference via Intra-SM Compute Rebalancing](./apex4-efficient-pure-w4a4-llm-inference-via-intra-sm-compute-rebalancing.md) — Compare load costs with unpack, scale and occupancy limits.
+- **Papers:** [Runtime-Certified Bounded-Error Quantized Attention](./2026-calver-runtime-certified-bounded-error-quantized-attention.md) — cites this paper (arXiv:2405.04532)
+- **Papers:** [EVA: Accelerating LLM Decoding via an Efficient Vector Quantization Architecture](./eva-accelerating-llm-decoding-via-an-efficient-vector-quantization-architecture.md) — cites this paper (arXiv:2405.04532)
+- **Papers:** [Extracting a Bit More from Microscaling Formats](./extracting-a-bit-more-from-microscaling-formats.md) — cites this paper (arXiv:2405.04532)
+- **Papers:** [Fast Matrix Multiplications for Lookup Table-Quantized LLMs](./fast-matrix-multiplications-for-lookup-table-quantized-llms.md) — cites this paper (arXiv:2405.04532)
+- **Papers:** [Faster than FP8 Without FP4 Hardware: 4-bit KV-Cache Decoding on Hopper GPUs](./faster-than-fp8-without-fp4-hardware-4-bit-kv-cache-decoding-on-hopper-gpus.md) — cites this paper (arXiv:2405.04532)
+- **Papers:** [MixPE: Quantization and Hardware Co-design for Efficient LLM Inference](./mixpe-quantization-and-hardware-co-design-for-efficient-llm-inference.md) — cites this paper (arXiv:2405.04532)
+- **Papers:** [Speculative Decoding Meets Quantization: Compatibility Evaluation and Hierarchical Framework Design](./speculative-decoding-meets-quantization-compatibility-evaluation-and-hierarchical.md) — cites this paper (arXiv:2405.04532)
+- **Papers:** [VQ-LLM: High-performance Code Generation for Vector Quantization Augmented LLM Inference](./vq-llm-high-performance-code-generation-for-vector-quantization-augmented-llm.md) — cites this paper (arXiv:2405.04532)
 
 ---
 

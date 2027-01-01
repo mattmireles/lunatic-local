@@ -20,6 +20,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — A · Which state must survive restoration or rollback?
 - [AnchorKV: Lossless Key-Value Cache Reconstruction from Layer-Sparse Residual Anchors](./anchorkv-lossless-key-value-cache-reconstruction-from-layer-sparse-residual-anchors.md) — Compare recovery requirements after eviction across different attention windows.
+- **Papers:** [Spool: Low-Latency Streaming Inference for Hybrid Vision-Language Models](./spool-low-latency-streaming-inference-for-hybrid-vision-language-models.md) — cites this paper (arXiv:2610.14754)
 
 ---
 

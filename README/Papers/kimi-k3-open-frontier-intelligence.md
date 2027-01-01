@@ -22,6 +22,13 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — A · Which state must survive restoration or rollback?
 - [PrefixChain: Compact Prefix Caching for Hybrid LLMs](./prefixchain-compact-prefix-caching-for-hybrid-llms.md) — Relate sparse recurrent checkpoints to the available attention boundaries.
 - [Sparse Prefix Caching for Hybrid and Recurrent LLM Serving](./sparse-prefix-caching-for-hybrid-and-recurrent-llm-serving.md) — Relate sparse recurrent checkpoints to the available attention boundaries.
+- **Papers:** [Broken Symmetry in BF16 Attention: Why FlashAttention Gradients Blow Up Late in Training](./2026-chen-broken-symmetry-bf16-attention-why-flashattention.md) — cites this paper (arXiv:2607.24653)
+- **Papers:** [Validation-driven Deployment of LLM Inference Platforms for Agentic Workloads](./2026-gretz-validation-driven-deployment-llm-inference-platforms.md) — cites this paper (arXiv:2607.24653)
+- **Papers:** [DASC: Decay-Aware State Compression for Hybrid Linear-Attention Serving](./dasc-decay-aware-state-compression-for-hybrid-linear-attention-serving.md) — cites this paper (arXiv:2607.24653)
+- **Papers:** [FrontierReplay: Split-Free Exact Prefix Caching for Hybrid Language Models](./frontierreplay-split-free-exact-prefix-caching-for-hybrid-language-models.md) — cites this paper (arXiv:2607.24653)
+- **Papers:** [EAGLE-3: Scaling up Inference Acceleration of Large Language Models via Training-Time Test](./eagle-3-scaling-up-inference-acceleration-of-large-language-models-via-training-time.md) — cited in references (arXiv:2503.01840)
+- **Papers:** [SinkState: On-the-Fly SVD of Recurrent States for Efficient Hybrid LLM Serving](./sinkstate-on-the-fly-svd-of-recurrent-states-for-efficient-hybrid-llm-serving.md) — cites this paper (arXiv:2607.24653)
+- **Papers:** [TideCache: Efficient Hybrid LLM Serving with Transparent Cache Management and Layer-Wise Streaming](./tidecache-efficient-hybrid-llm-serving-with-transparent-cache-management-and-layer.md) — cites this paper (arXiv:2607.24653)
 
 ---
 

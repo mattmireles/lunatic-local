@@ -23,6 +23,9 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [FrontierReplay: Split-Free Exact Prefix Caching for Hybrid Language Models](./frontierreplay-split-free-exact-prefix-caching-for-hybrid-language-models.md) — Compare the boundary required for an exact recurrent cache hit.
 - [AutoCache: Agentic Search for LLM Prefix Cache Compression](./autocache-agentic-search-for-llm-prefix-cache-compression.md) — Compare reuse value with the cost of storing or restoring a prefix.
 - [Cost-Efficient Large Language Model Serving for Multi-turn Conversations with CachedAttention](./cost-efficient-large-language-model-serving-for-multi-turn-conversations.md) — Compare reuse value with the cost of storing or restoring a prefix.
+- **Papers:** [Tandem: Serving Hybrid Linear-Attention GUI Agents on Mobile NPUs](./tandem-serving-hybrid-linear-attention-gui-agents-on-mobile-npus.md) — cited in references (arXiv:2610.26660)
+- **Papers:** [Just Let Linear States Forget the Distant Past: Prefix Caching via Suffix Replay for Hybrid LLMs](./just-let-linear-states-forget-the-distant-past-prefix-caching-via-suffix-replay-for.md) — cited in references (arXiv:2609.33477)
+- **Papers:** [Sparse Prefix Caching for Hybrid and Recurrent LLM Serving](./sparse-prefix-caching-for-hybrid-and-recurrent-llm-serving.md) — cited in references (arXiv:2605.05219)
 
 ---
 
