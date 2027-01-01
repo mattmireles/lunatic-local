@@ -86,11 +86,47 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 - **PR 421 (one row per simdgroup) on M6:** 4B −1.16% median (5/5 pairs), 0.8B −1.8% (3/5 pairs,
   noise); M6 stays off that gate.
 
+### Decision-8B and long context (stock `8c62216a`, `scripts/m6_decision_footprint.py`)
+
+| Model | Context | State | Max RSS | Peak footprint | Resident when idle | Q=1 | Q=8 | Swapouts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Nemotron-3.5-Decision-8B Q4_K_M | 8,192 | ~3.3k tok | 6,224 MB | 846 MB | 6,861 MB (dirty 841 MB) | 227–239 ms | 1.96–2.11 s | 0 pages |
+| Nemotron-3.5-Decision-8B Q4_K_M | 32,768 | ~3.3k tok | 6,224 MB | 846 MB | 6,861 MB (dirty 841 MB) | 227–239 ms | 1.96–2.11 s | 0 pages |
+| Nemotron-3.5-Decision-8B Q4_K_M, PR 424 loader | 8,192 / 32,768 | ~3.3k tok | 6,221 MB | 842 MB | 6,861 MB | 227–239 ms | 1.97–2.06 s | 0 pages |
+
+- The PR 424 loader does not move this engine: it holds its own copy of `token_embd` and a
+  full `n_tok x n_embd` host buffer. A 32K-token state did not finish its first call within
+  4.5 minutes on this Mac while another session held the GPU outside the lock (about 128 MB
+  free, 2.3 GB swapped), so long-state rows still need a quiet machine.
+- Answers are identical at both context sizes and with both loaders (`is_duplicate` 0.9991,
+  `owner` billing, `urgency` 1.970, `refund_due` 0.9973, `prod_impact` 0.9976, `channel` phone,
+  `priority` 1.958, `needs_eng` 0.842).
+
+### Fleet pull requests measured on M6
+
+| Change | 4B Q4_K_M | 9B Q4_K_M | Verdict for M6 |
+| --- | ---: | ---: | --- |
+| PR 421 one row per simdgroup | 20.76 to 20.52 ms/token (-1.16%, 5/5 pairs) | — | below the 5% gate; M6 stays off |
+| PR 443 gemv_kq instruction cuts | 20.11 to 20.01 ms/token (-0.5%, 5/5 pairs) | 36.68 to 36.04 ms/token (-1.7%, 4/5 pairs) | small gain; M6's matvec is memory-bound |
+| PR 445 16-bit weight copies | pp512 377 to 488 ms (-20%), pp4096 4,263 to 4,924 ms (-15%) | — | slower on M6; stays off |
+| NAX attention kernel (fork) | not yet measured; stock pp4096 is about 960 tok/s against 1,350 at 512 | — | long prompts are the lever on M6 |
+
+### Inkling-2-Mini dense multiply (held on the fork, default off)
+
+`LUNATIC_INK_GEMM_Q8_NAX=1` routes Inkling's Q8_0 dense projections through the NAX `qwen4_mm`
+kernel: pp512 338 to 380 tok/s (+12.6%). It is not bit-identical (`gemm_q8` applies both scales
+in FP32 after an exact integer product, `qwen4_mm` pre-scales in FP16), and the synthetic
+23-format test flips its prefill argmax, so it is not proposed. The exact variant needs the
+post-scaling added to `qwen4_mm`. Inkling prefill spends 58% in the grouped expert multiplies and
+19% in dense `gemm_q8`; an RTX 3090 does 2,558 tok/s pp512 and 101 tok/s decode on the same file.
+
 ### Next step
 
+- Decision model long-context rows (8K / 16K / 32K state, Q=1 and Q=8, both layouts) once this
+  Mac is quiet, then Qwen3.5-9B and Qwen3.6-35B-A3B at 32K / 64K.
 - Measure active bytes per token for the MoE models (Qwen3.6-35B-A3B, Inkling-2-Mini, Flint,
   Neutrino-2) so their floors are real numbers rather than whole-file bounds.
-- Profile the Inkling-2-Mini prefill path (240 tok/s) and the 16-row verify kernels.
+- Measure the NAX attention kernel on M6; profile the 16-row verify kernels.
 
 ### Related Guides
 
