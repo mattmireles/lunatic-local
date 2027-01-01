@@ -214,10 +214,18 @@ Decision and coding rows measured on this Mac on 2027-01-01 (details in the tabl
   `6360ab15`), the accelerator path is used only when the switch is on, the GPU has Neural
   Accelerators, the head size is 128, and the request is at most 32,768 tokens
   (`ATTENTION_LONG_CONTEXT_MAX_TOKENS` in `crates/kernels/src/nemotron_decision.rs`); a longer
-  request falls back to the stock tile path with no speedup. Every request in these rows was under
-  that limit, and the three- and eight-question runs show the same speedup as the single-question
-  16K run, which is consistent with their having used the accelerator path. The 32K row sits just
-  under the limit, so no state above 32K has a measured speedup on this head.
+  request falls back to the stock tile path with no speedup. The single-question requests in these
+  rows were under that limit, so the one-question rows at 8K, 16K and 32K describe the accelerator
+  path. The 32K row sits just under the limit, so no state above 32K has a measured speedup on this
+  head.
+  Unresolved for the three-question and eight-question 16K rows: on that head the path was chosen by
+  the packed row count, and PR 452's next commit (`5bb5d358`) states that a three-question request
+  above about 10,900 state tokens therefore never reached the accelerator path. Yet in both runs the
+  kernel arm's answers differ from the stock arm's (on all 27 three-question rows and on 193 of 208
+  eight-question rows) and the kernel arm is faster by the same 1.44-1.46x as the single-question
+  run, which a stock-versus-stock comparison would not show. Those two facts have not been
+  reconciled, so these two rows should not be cited as accelerator-path measurements until they
+  are rerun on `5bb5d358` or the discrepancy is explained.
 - **Coding at long context.** Qwen3.5-27B IQ4_XS at 30K (221 s to first token, decode at its memory
   floor) and Qwen4-35B-A3B at 60K in a 65,536 context (19.7 s to first token; fits by swapping about
   3 GB).
