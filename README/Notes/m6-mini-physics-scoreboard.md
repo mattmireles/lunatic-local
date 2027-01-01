@@ -118,6 +118,13 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | Nemotron-3.5-Decision-8B Q4_K_M, upstream/main `dfe334b9` (right-sized workspace), Q=1 | 8,035 tokens | 32,768 | 17.41 s | 1,555 MB | 5,721 MB |
 | Qwen4-35B-A3B UD-IQ4_XS | 60,000+ tokens | 62,048+ | not attempted: 30K already holds 22.7 GB of 32 GB | — | — |
 
+- The PR 452 gate script with the default StateSeesOwnQuestions layout could not run at 8K on
+  this Mac: it packs the state once per question, wired about 12 GB and stalled three times.
+  With `LUNATIC_NEMOTRON_DECISION_LAYOUT=state_sees_no_questions` on both arms it completes:
+  27 frozen cases at an 8,035-token state give 0 flips, max probability delta 0.00096 (nine
+  cases with margins at or below 0.14 all keep the stock pick), and 16.1-16.4 s with the
+  attention kernel against 21.5-21.7 s on stock. A single-question call on the same build at
+  ctx 32,768 takes 17.6 s with a 1,559 MB footprint (upstream/main: 17.4 s).
 - `phys_footprint` understates what the decision engine holds: about 9.3 GB stayed wired system-wide
   during the chunked 8K and 16K runs, and a 16K Q=8 run stalled with 13 GB wired while another session
   kept 7.9 GB in swap. Q=8 beyond 8K is not measurable on this Mac in that state.
