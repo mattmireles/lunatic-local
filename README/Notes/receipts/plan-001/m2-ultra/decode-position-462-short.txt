@@ -1,0 +1,19 @@
+position 512: plain recorded step at position 512: 10.823 ms (GPU 10.735)
+position 512: plain recorded step at position 100: 9.458 ms (GPU 9.385)
+position 512: plain recorded step at position 512: 10.824 ms (GPU 10.748)
+position 512: plain recorded step at position 100: 9.452 ms (GPU 9.381)
+position 512: step plain 10.802 ms (GPU 10.733), staged 10.163 ms (GPU 10.976); matvecs only plain 5.831 ms, staged 5.793 ms; not a weight read: plain 4.971 ms, staged 4.371 ms; ratio 1.06x
+position 512: 16 greedy steps from token 7, logits identical after every step; tokens [220, 16, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15]
+position 2048: plain recorded step at position 2048: 15.822 ms (GPU 15.730)
+position 2048: plain recorded step at position 100: 9.518 ms (GPU 9.425)
+position 2048: plain recorded step at position 2048: 15.851 ms (GPU 15.750)
+position 2048: plain recorded step at position 100: 9.508 ms (GPU 9.418)
+position 2048: step plain 16.765 ms (GPU 17.586), staged 9.939 ms (GPU 9.805); matvecs only plain 5.847 ms, staged 5.842 ms; not a weight read: plain 10.918 ms, staged 4.097 ms; ratio 1.69x
+position 2048: 16 greedy steps from token 7, logits identical after every step; tokens [220, 16, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15]
+position 8192: plain recorded step at position 8192: 35.528 ms (GPU 35.441)
+position 8192: plain recorded step at position 100: 9.507 ms (GPU 9.424)
+position 8192: plain recorded step at position 8192: 35.604 ms (GPU 35.519)
+position 8192: plain recorded step at position 100: 9.463 ms (GPU 9.385)
+position 8192: step plain 36.561 ms (GPU 35.538), staged 12.401 ms (GPU 12.299); matvecs only plain 5.835 ms, staged 5.822 ms; not a weight read: plain 30.725 ms, staged 6.579 ms; ratio 2.95x
+position 8192: 16 greedy steps from token 7, logits identical after every step; tokens [220, 16, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 53.71s

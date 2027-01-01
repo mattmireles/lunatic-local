@@ -38,6 +38,8 @@ The dense Qwen3.5 rows are `lm-qwen35-4b-256k.json` and `lm-qwen35-9b-256k.json`
 
 `nd_rows.py` and `lm_rows.py` are the row scripts (they read the binary from `LUNATIC_BIN` and record its SHA-256 as `bin_sha` in every row); `lm464b.sh` is the corrected PR 464 server pair and `lm-464-*.json` its rows; `ablate.sh` times one pass of the dense prefill attention in the engine through a scratch hook in `crates/vk/src/metal.rs` (`LUNATIC_PF_ABLATE=dup:2` runs every dispatch whose push constant is 32 bytes and starts with the attention code twice, `drop:2` leaves it out).
 
+`decode-position-462-{short,long}.txt` are the outputs of PR 462's `qwen35_decode_position` test on the M2 Ultra at 512 to 8,192 and at 16,384 and 32,768 tokens of context.
+
 `nd_cache.py` sends three requests over one long state (eight questions, four other questions, the same four again) and reads the footprint peak; `nd-rows-466-cache.json` holds its two M2 Ultra rows.
 
 `nd_attn_probe.rs` (scratch binary of the `cli` crate) times the decision model's bidirectional attention kernel drained for one layer at one state length.

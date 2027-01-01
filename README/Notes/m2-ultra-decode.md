@@ -138,3 +138,34 @@ TBD in part. A single-threadgroup norm over 2560 floats (`op 23`) costs 30 µs p
 - **The unrolled norm path is within noise in the engine on this chip.** The `add_rms_norm_quant_fixed` path from `perf/decode-roofline-01a2` gave 9.32 against 9.26 ms for the 4B, faster in 4 of 6 pairs, with identical text.
 
 [Back to the notes index](README.md)
+
+## Decode at long context: the attention over the context is most of a token
+
+**First spotted:** 2027-01-01
+**Status:** Measured on PR 462's branch (`d691d95a`), which is opt-in (`LUNATIC_ATTN_STAGE=4`).
+
+### Symptom
+
+A decode token of Qwen3.5-4B costs 9.5 ms at 100 tokens of context and 61.8 ms at 16,384 on this chip. The difference is the fused decode attention's walk over the context: one dependent key load, dot, warp reduction, softmax update and value load per position.
+
+```text
+position 16384: step plain 61.772 ms, staged 15.653 ms; matvecs only plain 5.882 ms; logits identical after every step
+```
+
+### Method
+
+The pull request's test `qwen35_decode_position` (two graphs of the same weights prefilled from scratch to each position; the recorded step of each timed; 16 greedy steps with the logits compared after each), run with `QWEN35_TEST_POSITIONS=512,2048,8192` and again with `16384,32768`, `QWEN35_TEST_STAGE=4`.
+
+| Context | Plain step | Staged step | Ratio |
+| ---: | ---: | ---: | ---: |
+| 2,048 | 16.8 ms | 9.9 ms | 1.69 |
+| 8,192 | 36.6 ms | 12.4 ms | 2.95 |
+| 16,384 | 61.8 ms | 15.7 ms | 3.95 |
+| 32,768 | 114.1 ms | 22.9 ms | 4.99 |
+
+### Reading
+
+- The staged loop keeps the plain loop's dot and its order of updates, and the logits were identical after every one of the 16 steps at every position.
+- At 16,384 the plain step spends 52 ms of 61.8 in the attention over the context; at 32,768, 105 of 114. The staged loop leaves about 6 and 13 ms of it.
+- In tokens a second: 8.8 becomes 43.7 at 32,768; 16.2 becomes 63.9 at 16,384.
+
