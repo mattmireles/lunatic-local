@@ -1,0 +1,17 @@
+# M2 Ultra decode receipts
+
+Standalone programs behind the claims in [M2 Ultra decode](../../m2-ultra-decode.md). Build each `.mm` with `xcrun clang++ -x objective-c++ -framework Metal -framework Foundation -O2 NAME.mm -o NAME` and run them on an idle GPU under the GPU lock.
+
+| Program | Measures |
+| --- | --- |
+| `kq3 engine:PATH ROWS 128` | the real `gemv_kq.metal` at `PATH` on synthetic weights in the sidecar's layout (Q4_K, one activation row), one dispatch drained. `KQ2_NB` blocks of 256 weights per row, `KQ2_ROWS` 1 or 2 rows per simdgroup, `KQ2_TG` threads per threadgroup, `KQ2_SPEC7` 1 to select the faster block, `KQ2_RING` distinct weight sets per rotation (1 keeps the matrix in the system cache, 40 forces DRAM), `KQ2_REF_ENGINE=STOCK.metal` compares the outputs bit for bit. |
+| `kq3 stock ROWS 128` | a copy of the block math with switches for the variants tried here (`KQ2_SC`, `KQ2_DQ`, `KQ2_PREF`, `KQ2_AM`, `KQ2_ABL` ablation bits), compared against the engine's geometry |
+| `abk.sh A.metal B.metal ROWS_PER_LANE ROWS NB PAIRS` | two engine shaders, alternating |
+| `kqrun.py ROUNDS ROWS 'KQ2_..=..' ...` | several `kq3 stock` configurations, alternating, medians |
+| `ab9.sh A B OUT PAIRS` | two `perf_graph` builds on Qwen3.5-9B and 4B, alternating, plus a 512-token prefill with greedy decode for each |
+| `baseline.sh TAG BIN` | stock `perf_graph` default mode and `--breakdown` on the 0.8B and 4B, with the streaming read beside them |
+| `dumpbin.mm` | writes the compiled AGX code of a kernel to a file |
+
+`kq3.metal` is the copy of the block with its switches; `PR 443` carries the engine version.
+
+Measured on the M2 Ultra on 2026-12-31: streaming read 757 GB/s (`memstream 1 256 8192`); a dependent device load 0.53 us (64 hops in 33 us) and about 100 threadgroups of 256 threads resident at once; the real two-row kernel alone 267 GB/s at 2560 rows up to 405 GB/s at 131072 rows with the matrix in the system cache.
