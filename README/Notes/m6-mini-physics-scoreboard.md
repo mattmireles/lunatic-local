@@ -171,14 +171,13 @@ post-scaling added to `qwen4_mm`. Inkling prefill spends 58% in the grouped expe
 
 ### Next step
 
-- Coding tier: Qwen4-35B-A3B beyond 30K does not fit this Mac; the 27B long-context row is
-  not yet measured.
-- Decision tier: eight-question rows above an 8K state need a quieter 32 GB machine than this one
-  was during these runs; the chunked workspace removes 1.7 GB at 8K and 3.3 GB at 16K but still
-  holds about 9 GB wired.
+- Decision tier on this Mac: the PR 452 gate is covered at an 8K state only (single-question
+  default layout and shared layout). The 16K and 32K gates, and eight-question runs above 8K, stall
+  at about 10-12 GB wired on this 32 GB machine and need a Mac with memory to spare.
+- Coding tier: Qwen4-35B-A3B beyond 30K does not fit this Mac; Qwen3.5-27B at long context is
+  downloaded but its run stalled at about 19 GB wired.
 - The 16-row verify kernels: tile-shape changes move the 35 ms verify step by at most 5 percent and
-  the per-thread dequantisation is the remaining cost, so a real gain needs a new small-M kernel,
-  not a parameter change.
+  the per-thread dequantisation is the remaining cost, so a real gain needs a new small-M kernel.
 - Inkling's dense Q8 path needs a post-scaling variant of `qwen4_mm` before it can be exact.
 
 ### Related Guides
