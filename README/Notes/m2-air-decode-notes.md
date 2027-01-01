@@ -224,6 +224,16 @@ Outputs differ between the two layouts on the same state: on the 304-token state
 
 [PR 467](https://github.com/lunaroute/lunatic-local/pull/467) at `05c64608` (`LUNATIC_DECISION_PAIRED=1`, one threadgroup serving two query heads that share a key-value head) against the stock tile in the same build, alternating twice: no difference outside the spread between runs on any of the 16 requests per run, from 184 tokens in 1.7 s to eight questions over 7,016 tokens in 61.9 to 67.6 s; every answer digest identical; footprint after load 5,565 MB either way ([seq31.txt](receipts/plan-001/m2-air/seq31.txt)). The same tile measured 21 percent less time on an M2 Ultra; on this chip the time is not in that kernel's key and value reads.
 
+### Where the time of a decision request goes on this chip (estimate from measured times)
+
+Three measured facts bound the levers for this model on the M2 Air:
+
+- With the state cache of [PR 466](https://github.com/lunaroute/lunatic-local/pull/466) the second request over a 4,231-token state takes 5.9 s against 43.3 s for the first, so the pass over the state is about 86 percent of a request.
+- The paired attention tile of [PR 467](https://github.com/lunaroute/lunatic-local/pull/467), which halves the attention's key and value reads, changes nothing here, so that pass is not bound by those reads.
+- The shared layout (`LUNATIC_NEMOTRON_DECISION_LAYOUT=state_sees_no_questions`), which packs the state once instead of once per question, takes 8.3 ms per packed token against 13.6 in the default layout and gives the 8-question request 791 packed tokens instead of thousands.
+
+A dense forward pass costs about 16 GFLOP per token for an 8-billion-parameter model. The default-layout request of eight questions over 7,016 packed tokens took 61.9 s, which is about 1.6 TFLOPS; the same chip prefills Qwen3.5-4B at about 250 tok/s at 512 tokens, about 1.75 TFLOPS. So the state pass runs at roughly the matrix rate this chip reaches elsewhere, and the levers left on the M2 Air are to do the pass once per state rather than once per question (the shared layout) or not at all on a repeated state (the cache), not a faster kernel. These rates are arithmetic on measured times and parameter counts, not measured FLOPS.
+
 ### Long context (arithmetic, not measured)
 
 From 13.6 ms per packed token: a 32K state is about 7.4 minutes of prefill for Q=1 in the default layout and about 59 minutes for Q=8; in the shared layout about 4.5 minutes for Q=8 at 8.3 ms per token. The workspace holds 14 F32 and U32 buffers per token, about 225 KB by the code's sizes; the measured growth after the 4K request was larger than that count predicts. At 32K that is 7 to 14 GB above the 5.4 GB of weights, at 64K twice that, and at 100K the rounding to 131,072 puts it beyond this Mac. None of these sizes was run.
