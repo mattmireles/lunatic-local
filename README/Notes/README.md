@@ -1,5 +1,7 @@
 Local measurements, decisions and debugging results. Use the [notes template](../Templates/Notes-template.md) and link to the relevant [benchmark](../../docs/BENCHMARKS.md).
 
+**Syncing this fork's main with upstream.** The fork's main carries code upstream main does not have (the split-attention and NAX prefill work merged on the fork). When `git merge upstream/main` conflicts in `crates/model/src/gpu.rs`, `crates/model/src/gpu_prefill.rs` or `crates/model/src/qwen35_metal.rs`, resolve the conflicting hunks; never take upstream's whole file, which drops that code (done twice on 2026-01-01 and corrected in `631a22b3`). After every sync run `scripts/check_fork_main_code.sh`, which fails when one of those files has lost it, and `cargo check --locked --features metal -p model`.
+
 - [M2 Ultra long-context rows](m2-ultra-long-context-rows.md): Nemotron-3.5-Decision-8B to 65,790 tokens and Qwen4-35B-A3B to 75,434 on an M2 Ultra: latency, memory, answers.
 - [M2 Ultra decode](m2-ultra-decode.md): the K-quant matvec is instruction-bound on the M2 Ultra (PR 443), stock 4B/9B rows, what did not help.
 - [Prefix cache](prefix-cache.md): Metal bank eviction, CUDA request routing and misleading hit counts.
