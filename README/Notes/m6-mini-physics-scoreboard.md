@@ -164,9 +164,17 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 
 ### Pull request state
 
-- PR 424 (`perf/m6-mini-upstream`, the M6 memory and GDN prefill work) is approved by the plan
-  lane's audit and out of draft at `fdb39f31`, with CI green on Linux and macOS.
+- PR 424 (`perf/m6-mini-upstream`, the M6 memory and GDN prefill work) is merged upstream
+  (`0f11c6ed`, 2027-01-01) at `fdb39f31`.
+- PR 452 (the Decision-8B attention path on the Neural Accelerators, opt-in) is merged upstream
+  (`73e7f3bc`, 2027-01-01). The M6's five-pair rows in this note were measured at its `5bb5d358`
+  head, before the merge commit.
 - PR 437 (Nemotron chat rendering) is merged upstream (`09d1a5ec`).
+- PR 464 (the diagonal-tile rescale of the prefill attention accumulators) is open at `69147f59`;
+  the M6 pair is in the fleet table below.
+- This branch was merged with upstream/main at `8cca84e5`, after PRs 460 and 465 landed. Those two
+  change the Decision-8B engine's scratch sizing and the small Qwen3.5 models' prefill, so the
+  decision rows above describe the code before PR 460 and have not been rerun on the merged tree.
 
 ### Fleet pull requests measured on M6
 
