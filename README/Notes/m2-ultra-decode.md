@@ -179,3 +179,27 @@ The pull request's test `qwen35_decode_position` (two graphs of the same weights
 | Qwen3.5-0.8B Q4_K_M | 328 | 4.49 ms (222.8 tokens a second) | 5,274 tokens a second |
 | Qwen3.5-4B Q4_K_M | 436 | 9.4 ms | 1,184 tokens a second |
 
+## Two more forms of the long-context decode attention, neither kept (scratch)
+
+Both on PR 462's staged loop for the fused gated decode attention (op 3), measured with two graphs of the same weights prefilled to the same tokens and timed step by step; logits compared after each of 16 greedy steps.
+
+**The paired-head threadgroup** (one threadgroup serves the two or the four query heads of a key-value head and reads each key and value row once for all of them; `paired_decode_block.metal`):
+
+| Context | One head a threadgroup | Two heads | Four heads | Logits |
+| ---: | ---: | ---: | ---: | --- |
+| 2,048 | 9.83 ms | 11.03 ms | 12.28 ms | identical after every step |
+| 16,384 | 15.67 ms | 16.65 ms | 30.82 ms | identical after every step |
+
+- It is exact and slower: with fewer threadgroups fewer warps are in flight, and the rows that four threadgroups read again come from the cache, so those reads were not the cost. The M2 Air lane had the same result on its chip.
+
+**The context split over sixteen warps** (a threadgroup of 512 threads; sixteen partials merged where the stock loop merges eight, so the outputs are not identical; `attn-split16.patch`):
+
+| Context | Eight warps | Sixteen warps (two runs) | Largest logit difference | Greedy token changes in 16 steps |
+| ---: | ---: | ---: | ---: | ---: |
+| 2,048 | 9.89 ms | 9.86 and 11.37 ms | 0.29 | 0 |
+| 16,384 | 15.64 ms | 13.92 and 16.91 ms | 0.18 | 0 |
+| 32,768 | 22.23 ms | 18.66 and 18.64 ms | 0.16 | 0 |
+
+- **Rejected:** 16 percent less at 32,768 tokens, none at 16,384, for outputs that differ.
+- **Where this leaves long-context decode on this chip:** PR 462's staged loop is the lever (4.99 times at 32,768 tokens); neither an exact nor an order-changing reorganisation of the loop beyond it paid.
+
