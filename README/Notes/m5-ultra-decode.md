@@ -100,7 +100,12 @@ clock/warm-up sensitive, so they are not quoted as a regression number.
   policy is identical for 8 generated tokens at N=100, 1000, 2048 and
   32768 on the 4B, and at N=1000 on the 0.8B and 9B. Forced
   S=4/8/15/16 at N=100, and S=4/8/12/15/16 at N=1000/2048, are also
-  identical. These are short greedy checks, not a proof of bitwise equality
+  identical.
+- Frozen long-prompt parity: a prefix tokenized from `AGENTS.md +
+  README.md + docs/BENCHMARKS.md + the split sources` gives 0/32
+  teacher-forced next-token mismatches and 32/32 free-running greedy tokens
+  identical between stock and split at both 32K and 64K tokens. These are
+  exact-match checks on that frozen prefix, not a proof of bitwise equality
   at every position.
 
 ### Server rows
@@ -136,6 +141,18 @@ Q35_POS=32768 LUNATIC_ATTN_SPLIT=0 \
 cargo test --release --locked --features metal -p model --lib attn_split_for -- --nocapture
 cargo test --release --locked --features metal -p model --lib history_bank_budget -- --nocapture
 
+# Frozen long-prompt parity (real tokenized text, auto policy)
+Q35_AUTO=1 Q35_TEXT_FILE=/tmp/frozen-m5-prompt.txt Q35_TEACHER=1 \
+Q35_MODEL=/path/Qwen3.5-4B-Q4_K_M.gguf Q35_QSC=/path/Qwen3.5-4B-Q4_K_M.qsc \
+Q35_N=32768 Q35_NEW=32 \
+  cargo test --release --locked --features metal -p model --test q35_split_parity -- --ignored --nocapture
+
+# Same check at 64K
+Q35_AUTO=1 Q35_TEXT_FILE=/tmp/frozen-m5-prompt.txt Q35_TEACHER=1 \
+Q35_MODEL=/path/Qwen3.5-4B-Q4_K_M.gguf Q35_QSC=/path/Qwen3.5-4B-Q4_K_M.qsc \
+Q35_N=65536 Q35_NEW=32 \
+  cargo test --release --locked --features metal -p model --test q35_split_parity -- --ignored --nocapture
+
 # Server rows (TTFT, decode tok/s, RSS) at 32K/64K/100K, random non-repetitive prompt
 LUNATIC_NO_BURST=1 python3 scripts/m5_longctx_bench.py \
   --families qwen35-4b --targets 32768,65536,102400 \
@@ -144,10 +161,10 @@ LUNATIC_NO_BURST=1 python3 scripts/m5_longctx_bench.py \
 
 ### Open
 
-- Server rows at 32K/64K/100K with the split default (TTFT, decode tok/s,
-  peak RSS), plus 0.8B/9B (same head_dim 256) coverage.
+- 0.8B/9B server rows and a 100K no-burst server row with the split default
+  (fast-step and N=1000 parity coverage already pass).
 - Longer free-running greedy comparisons at 32K+ and task-level coding
-  outcomes. S>1 changes FP32 reduction order; the short parity runs are a
+  outcomes. S>1 changes FP32 reduction order; the frozen 32K check is a
   smoke test, not a bit-exactness proof.
 - Prefill attention is still O(n^2) at 32K/64K; that lane is the M5
   prefill-attention work in `lunatic-local-affidavit-saffron`.
