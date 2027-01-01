@@ -4,7 +4,7 @@
 # Inputs: tmp/models/Qwen3.5-{0.8B,4B}-Q4_K_M.gguf (Plan 001 artifacts).
 set -uo pipefail
 TAG="${1:-base}"
-BIN="${2:-$HOME/.borg/worktrees.noindex/lunatic-local/m2-ultra-herbs/target/release}"
+BIN="${2:-<a checkout>/target/release}"
 ROOT=.
 M=$ROOT/tmp/models
 R=$ROOT/tmp/m2-ultra/receipts/roofline

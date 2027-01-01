@@ -1,0 +1,124 @@
+[
+ {
+  "ctx": 8192,
+  "layout": "default",
+  "ready_s": 1.3,
+  "footprint_after_load_mb": 5851,
+  "input_tokens": 9507,
+  "q1": {
+   "latency_s": [
+    21.423
+   ],
+   "median_s": 21.423,
+   "correct": "1/1",
+   "usage": {
+    "input_tokens": 9507,
+    "output_tokens": 0
+   },
+   "answers": {
+    "billed_city": {
+     "choice": "Tbilisi"
+    }
+   }
+  },
+  "q8": {
+   "latency_s": [
+    182.89
+   ],
+   "median_s": 182.89,
+   "correct": "6/8",
+   "usage": {
+    "input_tokens": 76172,
+    "output_tokens": 0
+   },
+   "answers": {
+    "billed_city": {
+     "choice": "Tbilisi"
+    },
+    "seen_h9177": {
+     "noul": 0.999218
+    },
+    "seen_zz000": {
+     "noul": 0.001792
+    },
+    "city_a4107": {
+     "choice": "Tallinn"
+    },
+    "amount_d8145": {
+     "score": 1.999069
+    },
+    "count_cities": {
+     "score": 1.997841
+    },
+    "city_f3028": {
+     "choice": "Pune"
+    },
+    "seen_e5190": {
+     "noul": 0.999329
+    }
+   }
+  },
+  "footprint_peak_mb": 38912
+ },
+ {
+  "ctx": 8192,
+  "layout": "state_sees_no_questions",
+  "ready_s": 1.27,
+  "footprint_after_load_mb": 5851,
+  "input_tokens": 9507,
+  "q1": {
+   "latency_s": [
+    21.515
+   ],
+   "median_s": 21.515,
+   "correct": "1/1",
+   "usage": {
+    "input_tokens": 9507,
+    "output_tokens": 0
+   },
+   "answers": {
+    "billed_city": {
+     "choice": "Tbilisi"
+    }
+   }
+  },
+  "q8": {
+   "latency_s": [
+    22.892
+   ],
+   "median_s": 22.892,
+   "correct": "6/8",
+   "usage": {
+    "input_tokens": 10120,
+    "output_tokens": 0
+   },
+   "answers": {
+    "billed_city": {
+     "choice": "Tbilisi"
+    },
+    "seen_h9177": {
+     "noul": 0.999227
+    },
+    "seen_zz000": {
+     "noul": 0.001203
+    },
+    "city_a4107": {
+     "choice": "Tallinn"
+    },
+    "amount_d8145": {
+     "score": 1.999049
+    },
+    "count_cities": {
+     "score": 1.957138
+    },
+    "city_f3028": {
+     "choice": "Pune"
+    },
+    "seen_e5190": {
+     "noul": 0.999378
+    }
+   }
+  },
+  "footprint_peak_mb": 9595
+ }
+]

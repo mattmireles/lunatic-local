@@ -14,4 +14,17 @@ Standalone programs behind the claims in [M2 Ultra decode](../../m2-ultra-decode
 
 `kq3.metal` is the copy of the block with its switches; `PR 443` carries the engine version.
 
+Long-context rows (2026-12-31, stock `7ad0bdc2`):
+
+| Program | Measures |
+| --- | --- |
+| `nd_rows.py MODEL OUT.json CTX,.. TOKENS,..` | Nemotron-3.5-Decision through `lunatic-local serve`: ready time, `phys_footprint`, latency and scored answers of `/v1/systemone` for one and eight questions in both layouts. `ND_LAYOUTS`, `ND_QS`, `ND_WARM` select layouts, question counts and whether a warm request precedes the timed one; the raw rows are `nd-rows-8k.json`, `nd-rows-32k.json` and `nd-rows-long.json` (answers cut to their decisions). |
+| `nd_long.sh OUT.json TOKENS [Qs] [ctx]` | one shared-state row of eight questions at a long state |
+| `lm_rows.py MODEL OUT.json CTX PROMPT_TOKENS,.. [serve args]` | a chat model through `lunatic-local serve`: first-token time of a cold and a repeated prompt, cached tokens, the answer, `phys_footprint`; rows in `lm-qwen4-131k.json` and `lm-qwen4-131k-32k.json` |
+| `gemmprobe.sh` | the trunk matrix multiplies drained, quantized weights against 16-bit copies |
+| `bnsweep.sh` | the same multiplies by token-tile width (64, 128, 256) |
+| `pfab.sh` | prefill A/B of the token tile with one `perf_graph` build, `LUNATIC_PF_TRUNK_BN=64` against the default |
+
+Set `LUNATIC_BIN` to the `lunatic-local` binary and replace `<models dir>` and `<scratch dir>` with local paths; the decision rows need the lock held for the whole run, since one 65,790-token request takes 9.5 minutes.
+
 Measured on the M2 Ultra on 2026-12-31: streaming read 757 GB/s (`memstream 1 256 8192`); a dependent device load 0.53 us (64 hops in 33 us) and about 100 threadgroups of 256 threads resident at once; the real two-row kernel alone 267 GB/s at 2560 rows up to 405 GB/s at 131072 rows with the matrix in the system cache.
