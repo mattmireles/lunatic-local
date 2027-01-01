@@ -136,6 +136,17 @@ At 4,096 tokens the stock kernel delivers about one-third of the 2.1–2.2 TFLOP
 
 To reproduce, use a scratch checkout of `41130dbe`, save the original `nemotron_decision_attn.metal` to a separate path, apply the [experiment patch](receipts/plan-001/m1/decision-staging.patch), and copy the [probe](receipts/plan-001/m1/decision_staging_probe.rs) into `crates/model/tests/`. Run `ND_STOCK_MSL=/absolute/path/to/stock.metal cargo test --locked --release --features metal -p model --test decision_staging_probe -- --nocapture`. [Raw samples](receipts/plan-001/m1/decision-staging.txt).
 
+**Final-layer query pruning, direct proof.** The layers before the last attention need the full bidirectional state. After the last attention, projection, residuals, RMSNorm and MLP are row-local; only readout rows feed the output head. Keep full K/V and both key spans, but dispatch only the original query tiles containing readouts. Keep their original starts and partial ends. On base M1 Metal 4, stock `41130dbe`, every retained packed word matched and pruned rows kept their sentinels. An additional case covered nonaligned ranges, out-of-order positions, and multiple or duplicate readouts in a tile.
+
+| Layout | Packed tokens | Query tiles | Full → pruned attention |
+| --- | ---: | ---: | ---: |
+| One isolated question | 4,096 | 128 → 1 | 404.85 → 3.52 ms |
+| Eight isolated questions | 4,000 | 128 → 8 | 48.56 → 3.49 ms |
+| Eight questions, state sees none | 4,096 | 134 → 8 | 397.65 → 25.40 ms |
+| Eight questions, state sees all | 4,096 | 134 → 8 | 412.32 → 24.98 ms |
+
+Times are the better of two warmed, eight-dispatch means per arm in ABBA order. This removes work from only one of 34 attention layers, not from the full decision by the ratio in the table. No full-model timing, logits claim, or production change. [Probe](receipts/plan-001/m1/decision_readout_tiles_probe.rs) · [Raw samples](receipts/plan-001/m1/decision-readout-tiles.txt).
+
 [PR #451](https://github.com/lunaroute/lunatic-local/pull/451) preflights ordered packs in the default isolated-question layout before any inference. It leaves both shared-state layouts unsplit. On M1, packed Q8 and eight solo segments returned identical probabilities and input usage on both endpoints. A later over-fit pack returned HTTP 400 without partial answers; a short request afterward matched its earlier output. For the `/v1/decisions` 1,449-token probe, peak physical footprint was 470.29 MiB packed versus 146.63 MiB solo; wall time was 16.31 versus 17.87 s (one pair). This bounds active memory, not the amount of exact computation required for long questions. Composed with #460 at `6b2205cb`, the same short packed-vs-solo HTTP checks pass on both routes while the inapplicable long rejection fixture alone is skipped.
 
 ## Borg coding: use the deployed checkpoints
