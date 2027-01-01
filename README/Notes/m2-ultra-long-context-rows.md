@@ -86,6 +86,24 @@ The fact at seven eighths of the depth was found at every length. Ready 2.9 s fo
 
 ---
 
+## Perplexity Decider Flash v1.3 on the M2 Ultra
+
+`pplx-decider-flash-v1.3` from its Hugging Face directory (first import 37.6 s, then 1.0 s to ready), through serve at a 32,768-token context, the default layout that packs one copy of the state per question, the same synthetic state and eight questions as the Nemotron rows.
+
+| Tokens | Questions | Latency | Correct | Peak footprint |
+| ---: | ---: | ---: | --- | ---: |
+| 375 | 1 | 0.338 s | 1 of 1 | 357 MB |
+| 375 | 8 | 2.559 s | 8 of 8 | 357 MB |
+| 9,081 | 1 | 8.847 s | 1 of 1 | 2.7 GB |
+| 9,081 | 8 | 70.155 s | 8 of 8 | 2.7 GB |
+| 29,649 | 1 | 48.31 s | 1 of 1 | 4.6 GB |
+| 29,649 | 8 | 382.5 s | 8 of 8 | 4.6 GB |
+
+- **Memory is small:** 128 MB after load (the weights are read from the file) and 4.6 GB at 29,649 tokens, where Nemotron-3.5-Decision-8B needs 13.3 GB at 30,915.
+- **Time is not:** one question costs 48.3 s at 29,649 tokens against 20.1 s for the Nemotron model at 30,915, and eight questions in the default layout cost 382.5 s against 149 s for the Nemotron model in its shared-state layout. Fitting the two longest one-question rows gives about 0.69 ms per token for the part that grows with the state and about 32 ns per token squared for the part that grows with its square, so the attention layers are about 28 s of the 48.3 s.
+
+---
+
 ## Issue: The dense prefill attention kernel is the cost of a long prompt — Active
 
 **First spotted:** 2026-12-31

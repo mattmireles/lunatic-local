@@ -34,6 +34,8 @@ The dense Qwen3.5 rows are `lm-qwen35-4b-256k.json` and `lm-qwen35-9b-256k.json`
 
 `attn_pf_probe.rs` (scratch binary of the `cli` crate: copy into `crates/cli/src/bin`) times the dense prefill attention kernel drained for one layer; `KV_BEFORE N_Q N_HEAD N_KV HD` lays the prompt out as one chunk; `RANGE_TEST=1` makes it report how many keys a query attends.
 
+`pplx-flash-rows.json`: `nd_rows.py` rows for `pplx-decider-flash-v1.3` from its directory (`ND_LAYOUTS=default`; the binary is read from `LUNATIC_BIN`).
+
 `nd_attn_probe.rs` (scratch binary of the `cli` crate) times the decision model's bidirectional attention kernel drained for one layer at one state length.
 
 Set `LUNATIC_BIN` to the `lunatic-local` binary and replace `<models dir>` and `<scratch dir>` with local paths; the decision rows need the lock held for the whole run, since one 65,790-token request takes 9.5 minutes.
