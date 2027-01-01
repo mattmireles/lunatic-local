@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "runId": "de638da2-bedc-4aaa-90c6-e822b674fad1",
+  "receivedSeq": 0,
+  "intents": {},
+  "workIdAliases": {},
+  "byDoi": {},
+  "byArxivBase": {},
+  "bySourceSha256": {},
+  "tier2": {},
+  "unresolvedCore": {},
+  "appliedSupersedes": [],
+  "exaStatus": null
+}
