@@ -1552,14 +1552,32 @@ pub fn cubin_kernel_names(image: &[u8]) -> Result<Vec<String>> {
 }
 
 pub fn has_cuda_gpu() -> bool {
-    if std::env::var_os("LUNATIC_FORCE_NO_GPU").is_some() {
+    let force_no_gpu = std::env::var_os("LUNATIC_FORCE_NO_GPU").is_some();
+    let require_gpu = std::env::var("LUNATIC_REQUIRE_GPU").ok().as_deref() == Some("1");
+    if skip_cuda_probe(force_no_gpu, require_gpu) {
         return false;
     }
     let ok = Device::get(0).is_ok();
-    if !ok && std::env::var("LUNATIC_REQUIRE_GPU").ok().as_deref() == Some("1") {
-        panic!("LUNATIC_REQUIRE_GPU=1 but no CUDA device is available");
-    }
+    assert!(!require_gpu || ok, "LUNATIC_REQUIRE_GPU=1 but no CUDA device is available");
     ok
+}
+
+fn skip_cuda_probe(force_no_gpu: bool, require_gpu: bool) -> bool {
+    assert!(
+        !(force_no_gpu && require_gpu),
+        "LUNATIC_FORCE_NO_GPU conflicts with LUNATIC_REQUIRE_GPU=1"
+    );
+    force_no_gpu
+}
+
+#[cfg(test)]
+#[test]
+#[should_panic(expected = "LUNATIC_FORCE_NO_GPU conflicts with LUNATIC_REQUIRE_GPU=1")]
+fn cuda_probe_rejects_conflicting_gpu_flags() {
+    assert!(!skip_cuda_probe(false, false));
+    assert!(!skip_cuda_probe(false, true));
+    assert!(skip_cuda_probe(true, false));
+    skip_cuda_probe(true, true);
 }
 
 pub fn kernel_names_from_elf(image: &[u8]) -> Result<Vec<String>> {

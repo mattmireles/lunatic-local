@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 mod common;
-use cuda::runtime::{init, Device};
+use cuda::runtime::{has_cuda_gpu, init, Device};
 use cuda::CudaEngine;
 use quant::Canonical;
 use std::path::Path;
@@ -2590,27 +2590,10 @@ fn q35_generate_pred(
     Ok((out, st))
 }
 
-fn t3_gpu_ready(req: bool) -> bool {
-    if let Err(e) = init() {
-        if req {
-            panic!("CUDA required: {e}");
-        }
-        return false;
-    }
-    if Device::count().unwrap_or(0) == 0 {
-        if req {
-            panic!("CUDA device required");
-        }
-        return false;
-    }
-    true
-}
-
 #[test]
 fn qwen35_q8p_and_q6kp_m1_to_m16_exact_argmax_parity() -> Result<()> {
     let _guard = HF_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let req = std::env::var("LUNATIC_REQUIRE_GPU").ok().as_deref() == Some("1");
-    if !t3_gpu_ready(req) {
+    if !has_cuda_gpu() {
         return Ok(());
     }
     let tmp = tempfile::tempdir()?;
@@ -2683,8 +2666,7 @@ fn qwen35_q8p_and_q6kp_m1_to_m16_exact_argmax_parity() -> Result<()> {
 #[test]
 fn qwen35_dflash_retains_q6kp_and_nvfp4_with_exact_greedy_and_sampled_parity() -> Result<()> {
     let _guard = HF_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let req = std::env::var("LUNATIC_REQUIRE_GPU").ok().as_deref() == Some("1");
-    if !t3_gpu_ready(req) {
+    if !has_cuda_gpu() {
         return Ok(());
     }
     let _e1 = EnvGuard::unset("LUNATIC_NO_Q6KP");
@@ -2773,8 +2755,7 @@ fn qwen35_dflash_retains_q6kp_and_nvfp4_with_exact_greedy_and_sampled_parity() -
 #[test]
 fn qwen35_external_mtp_discovery_and_moe_mtp_parity() -> Result<()> {
     let _guard = HF_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let req = std::env::var("LUNATIC_REQUIRE_GPU").ok().as_deref() == Some("1");
-    if !t3_gpu_ready(req) {
+    if !has_cuda_gpu() {
         return Ok(());
     }
     let cfg = CudaSampleCfg { temp: 0.6, top_k: 20, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 };

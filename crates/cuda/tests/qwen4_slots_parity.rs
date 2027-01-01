@@ -6,15 +6,8 @@ mod common;
 
 use anyhow::Result;
 use cuda::qwen4::{PleModePref, Qwen4Cuda};
-use cuda::runtime::{init, Device};
+use cuda::runtime::{has_cuda_gpu, Device};
 use common::build_toy_qwen4;
-
-fn have_gpu() -> bool {
-    if init().is_err() {
-        return false;
-    }
-    Device::count().map(|c| c > 0).unwrap_or(false)
-}
 
 fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
     assert_eq!(a.len(), b.len(), "logit row lengths differ");
@@ -33,7 +26,7 @@ fn open(g: &gguf::Gguf, sc: &sidecar::Sidecar, ple: &std::path::Path, ctx: usize
 
 #[test]
 fn prefill_slot_matches_single_slot_prefill() -> Result<()> {
-    if !have_gpu() {
+    if !has_cuda_gpu() {
         eprintln!("skipping qwen4 slots test: no CUDA GPU");
         return Ok(());
     }
@@ -64,7 +57,7 @@ fn prefill_slot_matches_single_slot_prefill() -> Result<()> {
 
 #[test]
 fn reset_seq_slot_leaves_other_slots_untouched() -> Result<()> {
-    if !have_gpu() {
+    if !has_cuda_gpu() {
         eprintln!("skipping qwen4 slots test: no CUDA GPU");
         return Ok(());
     }
@@ -130,7 +123,7 @@ fn single_step(single: &mut Qwen4Cuda, tok: u32, pos: usize) -> anyhow::Result<(
 
 #[test]
 fn batched_b3_step_matches_three_single_slot_steps() -> Result<()> {
-    if !have_gpu() {
+    if !has_cuda_gpu() {
         eprintln!("skipping qwen4 slots test: no CUDA GPU");
         return Ok(());
     }
@@ -175,7 +168,7 @@ fn batched_b3_step_matches_three_single_slot_steps() -> Result<()> {
 
 #[test]
 fn batched_mixed_dense_sparse_positions_match_single_slot() -> Result<()> {
-    if !have_gpu() {
+    if !has_cuda_gpu() {
         eprintln!("skipping qwen4 slots test: no CUDA GPU");
         return Ok(());
     }
@@ -215,7 +208,7 @@ fn batched_mixed_dense_sparse_positions_match_single_slot() -> Result<()> {
 
 #[test]
 fn step_batched_slots_position_at_ctx_cap_errs() -> Result<()> {
-    if !have_gpu() {
+    if !has_cuda_gpu() {
         eprintln!("skipping qwen4 slots test: no CUDA GPU");
         return Ok(());
     }
@@ -246,7 +239,7 @@ fn cfg(temp: f32) -> cuda::runner::CudaSampleCfg {
 
 #[test]
 fn batched_mixed_greedy_sampled_rows_match_single_slot() -> Result<()> {
-    if !have_gpu() {
+    if !has_cuda_gpu() {
         eprintln!("skipping qwen4 slots test: no CUDA GPU");
         return Ok(());
     }
@@ -293,7 +286,7 @@ fn batched_mixed_greedy_sampled_rows_match_single_slot() -> Result<()> {
 
 #[test]
 fn batched_head_slabs_b17_greedy() -> Result<()> {
-    if !have_gpu() {
+    if !has_cuda_gpu() {
         eprintln!("skipping qwen4 slots test: no CUDA GPU");
         return Ok(());
     }
@@ -318,7 +311,7 @@ fn batched_head_slabs_b17_greedy() -> Result<()> {
 
 #[test]
 fn sampled_prefill_slot_matches_single_slot_sampled_prefill() -> Result<()> {
-    if !have_gpu() {
+    if !has_cuda_gpu() {
         eprintln!("skipping qwen4 slots test: no CUDA GPU");
         return Ok(());
     }
@@ -344,7 +337,7 @@ fn sampled_prefill_slot_matches_single_slot_sampled_prefill() -> Result<()> {
 
 #[test]
 fn qwen4_tp1_engine_exposes_slots() -> Result<()> {
-    if !have_gpu() {
+    if !has_cuda_gpu() {
         eprintln!("skipping qwen4 slots test: no CUDA GPU");
         return Ok(());
     }
@@ -377,7 +370,7 @@ fn qwen4_tp1_engine_exposes_slots() -> Result<()> {
 
 #[test]
 fn qwen4_tp2_batched_slots_parity() -> Result<()> {
-    if !have_gpu() || cuda::runtime::Device::count().unwrap_or(0) < 2 {
+    if !has_cuda_gpu() || cuda::runtime::Device::count().unwrap_or(0) < 2 {
         eprintln!("skipping qwen4 TP=2 slots test: fewer than 2 CUDA GPUs");
         return Ok(());
     }
@@ -434,7 +427,7 @@ fn qwen4_tp2_batched_slots_parity() -> Result<()> {
 
 #[test]
 fn batched_step_allows_rows_above_the_chunk() -> Result<()> {
-    if !have_gpu() {
+    if !has_cuda_gpu() {
         eprintln!("skipping qwen4 slots test: no CUDA GPU");
         return Ok(());
     }
@@ -459,7 +452,7 @@ fn batched_step_allows_rows_above_the_chunk() -> Result<()> {
 
 #[test]
 fn batched_prefix_snapshot_reuses_prompt_and_matches_cold_prefill() -> Result<()> {
-    if !have_gpu() {
+    if !has_cuda_gpu() {
         eprintln!("skipping qwen4 slots test: no CUDA GPU");
         return Ok(());
     }
@@ -511,7 +504,7 @@ fn batched_prefix_snapshot_reuses_prompt_and_matches_cold_prefill() -> Result<()
 
 #[test]
 fn batched_slot_hint_picks_longest_free_matching_slot_and_engine_forwards() -> Result<()> {
-    if !have_gpu() {
+    if !has_cuda_gpu() {
         eprintln!("skipping qwen4 slots test: no CUDA GPU");
         return Ok(());
     }
@@ -549,7 +542,7 @@ fn batched_slot_hint_picks_longest_free_matching_slot_and_engine_forwards() -> R
 
 #[test]
 fn batched_prefix_snapshot_respects_disable_env_and_clears_on_miss() -> Result<()> {
-    if !have_gpu() {
+    if !has_cuda_gpu() {
         eprintln!("skipping qwen4 slots test: no CUDA GPU");
         return Ok(());
     }
@@ -560,6 +553,7 @@ fn batched_prefix_snapshot_respects_disable_env_and_clears_on_miss() -> Result<(
     sidecar::build(&g, &sc_path, 4096)?;
     let sc = sidecar::Sidecar::open(&sc_path)?;
 
+    // The hardware lane runs with --test-threads=1 because these tests change the process environment.
     let saved = std::env::var_os("LUNATIC_NO_BATCH_PREFIX");
     unsafe { std::env::set_var("LUNATIC_NO_BATCH_PREFIX", "1") };
     let batch_off = open(&g, &sc, &shard2, 1024, 2);
@@ -591,7 +585,7 @@ fn batched_prefix_snapshot_respects_disable_env_and_clears_on_miss() -> Result<(
 
 #[test]
 fn batched_cuda_graphs_match_ungraphed_across_buckets_dense_sparse_and_sampled() -> Result<()> {
-    if !have_gpu() {
+    if !has_cuda_gpu() {
         eprintln!("skipping qwen4 slots test: no CUDA GPU");
         return Ok(());
     }
@@ -607,6 +601,7 @@ fn batched_cuda_graphs_match_ungraphed_across_buckets_dense_sparse_and_sampled()
     let prompts = [prompt(14, 1), prompt(22, 5), prompt(19, 9)];
     let cfg = cuda::CudaSampleCfg { temp: 0.7, top_k: 32, top_p: 0.9, min_p: 0.0, presence_penalty: 0.0 };
 
+    // The hardware lane runs with --test-threads=1 because this toggles a process-wide variable.
     let run_seq = |no_graph: bool| -> Result<Vec<Vec<u32>>> {
         let saved = std::env::var_os("QWEN4_NO_GRAPH");
         if no_graph {
@@ -669,7 +664,7 @@ fn batched_cuda_graphs_match_ungraphed_across_buckets_dense_sparse_and_sampled()
 
 #[test]
 fn prefill_ragged_slots_deduplicates_identical_prompts_greedy_and_sampled() -> Result<()> {
-    if !have_gpu() {
+    if !has_cuda_gpu() {
         eprintln!("skipping qwen4 slots test: no CUDA GPU");
         return Ok(());
     }
@@ -732,7 +727,7 @@ fn prefill_ragged_slots_deduplicates_identical_prompts_greedy_and_sampled() -> R
 
 #[test]
 fn qwen4_eval_logits_batch_parity() -> Result<()> {
-    if !have_gpu() {
+    if !has_cuda_gpu() {
         eprintln!("skipping qwen4_eval_logits_batch_parity: no CUDA GPU");
         return Ok(());
     }
@@ -826,7 +821,7 @@ fn qwen4_eval_logits_batch_parity() -> Result<()> {
 
 #[test]
 fn qwen4_cuda_presence_penalty_matches_step_oracle() -> Result<()> {
-    if !have_gpu() {
+    if !has_cuda_gpu() {
         eprintln!("skipping qwen4_cuda_presence_penalty_matches_step_oracle: no CUDA GPU");
         return Ok(());
     }
@@ -882,7 +877,7 @@ fn qwen4_cuda_presence_penalty_matches_step_oracle() -> Result<()> {
 #[test]
 #[ignore = "requires QWEN4_TEST_GGUF (e.g. models/Qwen4-35B-A3B-UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf)"]
 fn qwen4_eval_logits_batch_real_bench() -> Result<()> {
-    if !have_gpu() {
+    if !has_cuda_gpu() {
         return Ok(());
     }
     let path = std::path::PathBuf::from(

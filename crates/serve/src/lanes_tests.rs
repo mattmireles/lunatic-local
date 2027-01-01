@@ -1,5 +1,5 @@
 //! The scheduler's rules, and the server's queue with lanes on a small random Qwen4. The latter need an M5 or later;
-//! elsewhere they pass without running.
+//! elsewhere they skip unless LUNATIC_REQUIRE_GPU=1.
 
 use super::*;
 use crate::{drain_generation_queue, logprobs};
@@ -144,8 +144,18 @@ impl Server {
     /// `None` where the GPU has no matrix units.
     fn start(ctx: u32, lanes: usize) -> Option<Self> {
         let lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        let gpu = vk::Gpu::new().ok()?;
+        let require_gpu = std::env::var("LUNATIC_REQUIRE_GPU").ok().as_deref() == Some("1");
+        if std::env::var_os("LUNATIC_FORCE_NO_GPU").is_some() {
+            assert!(!require_gpu, "LUNATIC_FORCE_NO_GPU conflicts with LUNATIC_REQUIRE_GPU=1");
+            return None;
+        }
+        let gpu = match vk::Gpu::new() {
+            Ok(gpu) => gpu,
+            Err(err) if require_gpu => panic!("LUNATIC_REQUIRE_GPU=1 but Metal initialization failed: {err}"),
+            Err(_) => return None,
+        };
         if !gpu.has_nax() {
+            assert!(!require_gpu, "LUNATIC_REQUIRE_GPU=1 but Metal NAX is unavailable");
             return None;
         }
         let t = toy();
