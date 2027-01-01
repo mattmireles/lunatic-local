@@ -1,0 +1,6 @@
+Which papers define or evaluate correctness contracts/tests for GPU or accelerator kernels, including non-finite propagation, floating-point accumulation precision, tiling/edge-shape sweeps, repeatability/determinism, race detection, or offline resource-limit verification?
+Which papers test inference serving schedulers, speculative decoding, prefix caches or concurrent request state machines with deterministic fake targets, model checking, mutation testing, fault injection or other CPU-only oracles?
+Which papers measure and improve benchmark methodology for ML/LLM inference: controls and ablations, variance/confidence, hardware and software manifests, reproducible receipts, artifact evaluation, or pitfalls in reported speedups?
+Which papers study parsing safety, fuzzing, bounds validation or memory-safety defects in ML model container formats (GGUF, ONNX, safetensors, protobuf) and inference loaders?
+Which papers address crash-consistent/atomic checkpoint or snapshot publication, concurrent writers, or state serialization correctness for long-running model-serving systems?
+Which papers evaluate GPU binary resource usage (registers, shared memory, occupancy, launch limits) statically or at build time, or deployment compatibility/portability gates across GPU generations?
