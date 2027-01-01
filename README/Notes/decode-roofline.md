@@ -256,3 +256,6 @@ cargo build --release --locked --features metal --bin perf_graph --bin chain_ben
 - Per-op cost arms are only comparable within one interleaved run. Another GPU process on the same Mac changed the 4B token between 5.5 and 33 ms during this session.
 - A dev-run finds its inputs in `$DEV_RUN_INPUTS`, not in the repo root; a command that names an input bare fails with exit 127 before any measurement.
 - The stash list is shared by every worktree of this repository, so `git stash` in one worktree can pop another lane's entry. Build a variant from an explicit revision instead.
+### Fleet jobs that never ran
+
+Three dev-run jobs were submitted on 2026-12-31 for lanes that did not pick them up in thirteen hours (admission sealed, no job started): the per-chunk 16-bit prefill on the M6 (`pf16-r2-m6`, redundant since the M6 is already known to be slower with copies), and DFlash acceptance rows on the M6 and the M1 Air (`dflash-r1-m6`, `dflash-r1-m1-air`). All three were cancelled on 2027-01-01; the DFlash rows remain unmeasured on those two chips.
