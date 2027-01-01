@@ -17,6 +17,9 @@ FAMILIES = {
     "qwen35-9b": [f"{MODELS}/Qwen3.5-9B-Q4_K_M.gguf"],
     "qwen35moe-35b": [f"{MODELS}/Qwen3.6-35B-A3B-UD-IQ4_XS.gguf"],
     "qwen4-35b": [f"{MODELS}/qwen4-35b/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"],
+    "glimmer-30b": [f"{MODELS}/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"],
+    "inkling-mini": [f"{MODELS}/Inkling-2-Mini-UD-IQ4_XS.gguf"],
+    "dory2-4b": [f"{MODELS}/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16.gguf"],
 }
 FILLER = (
     "The compiler lowers the graph into tiled matrix multiplies, then schedules each tile "
