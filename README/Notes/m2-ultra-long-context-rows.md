@@ -42,6 +42,19 @@ First measured 2026-12-31 on stock LunaRoute `7ad0bdc2` for [Plan 001](../Plans/
 
 - **The dense projections with a wide token tile (scratch build, not a pull request).** With the 128-token tile of PR 459 on the decision model's dense projections, a 9,507-token request with eight questions took 22.10 and 22.12 s against 22.90 and 22.90 s with the stock tile (two alternating pairs, 3.4 percent), with the same eight answers and no probability difference at the printed precision. The trunk probe above gives the size of the other lever on these projections: 16-bit copies of the same weights run the same pipe at 14.0 to 18.6 TFLOPS against 8.3 to 11.3.
 
+### Paired-head attention (the M1 lane's scratch kernel, not a pull request)
+
+The attention kernel with two heads sharing one key-value head in each threadgroup, from the M1 lane's patches on upstream `42d14e94`, measured here:
+
+| Where | Tokens | Stock | Paired | Less | Outputs |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Kernel alone, one layer, all heads | 4,096 | 46.97 ms | 37.05 ms | 21.1% | no differing word |
+| Real model, one isolated question | 9,507 | 21.43 s | 19.66 s | 8.2% | 4,096 hidden floats and 4 label logits exact |
+| Server, eight questions, shared layout | 28,197 | 124.0 s | 99.0 s | 20.2% | whole response identical; workspace bytes and allocation counts identical |
+
+- **In the server the response is the same bytes.** The M1 lane's HTTP probe on this chip: at its short lengths both layouts, both routes, one and eight questions, every response digest, workspace byte count and tracked allocation count matched between the stock and paired pipelines of one binary; at 28,197 tokens (its filler sentence repeated 950 times) the eight-question `/v1/systemone` response digest is the same and the request takes 99.0 s instead of 124.0 s.
+- **The gain grows with the state,** as the attention share does: 8.2 percent of a forward at 9,507 tokens, 20.2 percent of a request at 28,197. The kernel fits a 32 KB threadgroup only with 24 rows per head and 384 threads together; under the stock 32-row, 256-thread pipe the same shader asks for 39,424 bytes and fails to compile on this chip.
+
 ### Executable memory
 
 - **The default layout multiplies the state by the question count.** At 30,915 tokens eight questions would pack 247,320 tokens: about 57 GB of workspace on this machine, not attempted. `LUNATIC_NEMOTRON_DECISION_LAYOUT=state_sees_no_questions` packed 31,528 tokens for the same request in 149 s.
