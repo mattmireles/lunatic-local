@@ -21,6 +21,8 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — F · How many useful tokens does a proposal buy after all its costs?
 - [Speculative Decoding Meets Quantization: Compatibility Evaluation and Hierarchical Framework Design](./speculative-decoding-meets-quantization-compatibility-evaluation-and-hierarchical.md) — Compare proposal quality with total verification work.
 - [Accepted Prefixes Are Not All You Need: A Negative Result on PEFT-Based Block-Diffusion Drafting](./accepted-prefixes-are-not-all-you-need-a-negative-result-on-peft-based-block.md) — Compare proposal quality with total verification work.
+- **Papers:** [Accelerating Large Language Model Decoding with Speculative Sampling](./accelerating-large-language-model-decoding-with-speculative-sampling.md) — cited in references (arXiv:2302.01318)
+- **Papers:** [Break the Sequential Dependency of LLM Inference Using Lookahead Decoding](./break-the-sequential-dependency-of-llm-inference-using-lookahead-decoding.md) — cited in references (arXiv:2402.02057)
 
 ---
 

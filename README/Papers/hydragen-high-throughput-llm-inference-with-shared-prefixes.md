@@ -24,6 +24,11 @@ Low fanout or short context can leave weight reads dominant. The attention speed
 - [Requests of a Feather Must Flock Together: Batch Size vs. Prefix Homogeneity in LLM Inference](./requests-of-a-feather-must-flock-together-batch-size-vs-prefix-homogeneity-in-llm.md) — Compare reuse inside shared-prefix attention, distinct from prompt reuse.
 - [ChunkAttention: Efficient Self-Attention with Prefix-Aware KV Cache and Two-Phase Partition](./chunkattention-efficient-self-attention-with-prefix-aware-kv-cache-and-two-phase.md) — Compare reuse inside shared-prefix attention, distinct from prompt reuse.
 - [DeFT: Decoding with Flash Tree-attention for Efficient Tree-structured LLM Inference](./deft-decoding-with-flash-tree-attention-for-efficient-tree-structured-llm-inference.md) — Identify the actual shared attention reads and isolation masks.
+- **Papers:** [FoldAttention: Declared-Reference Softmax for Fast Decode and Deterministic Backward](./2026-achanta-foldattention-declared-reference-softmax-fast-decode.md) — cites this paper (arXiv:2402.05099)
+- **Papers:** [Execution-State Capsules: Graph-Bound Execution-State Checkpoint and Restore for Low-Latency, Small-Batch, On-Device Physical-AI Serving](./execution-state-capsules-graph-bound-execution-state-checkpoint-and-restore-for-low.md) — cites this paper (arXiv:2402.05099)
+- **Papers:** [FlashInfer: Efficient and Customizable Attention Engine for LLM Inference Serving](./flashinfer-efficient-and-customizable-attention-engine-for-llm-inference-serving.md) — cites this paper (arXiv:2402.05099)
+- **Papers:** [HYPIC: Position-Independent Caching for Hybrid-Attention LLM Serving](./hypic-position-independent-caching-for-hybrid-attention-llm-serving.md) — cites this paper (arXiv:2402.05099)
+- **Papers:** [SGLang: Efficient Execution of Structured Language Model Programs](./sglang-efficient-execution-of-structured-language-model-programs.md) — cites this paper (arXiv:2402.05099)
 
 ---
 

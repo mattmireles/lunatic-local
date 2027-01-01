@@ -22,6 +22,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [Decomposing Runtime, Kernel, and Quantization Speedups via a Matched FP16 Intermediate: A Hardware-Conditioned Case Study on Four NVIDIA RTX A5000 GPUs](./decomposing-runtime-kernel-and-quantization-speedups-via-a-matched-fp16-intermediate.md) — Distinguish a format change from a kernel or runtime change.
 - [Vec-LUT: Vector Table Lookup for Parallel Ultra-Low-Bit LLM Inference on Edge Devices](./vec-lut-vector-table-lookup-for-parallel-ultra-low-bit-llm-inference-on-edge.md) — Distinguish a format change from a kernel or runtime change.
+- **Papers:** [Fast Matrix Multiplications for Lookup Table-Quantized LLMs](./fast-matrix-multiplications-for-lookup-table-quantized-llms.md) — cites this paper (arXiv:2310.19102)
 
 ---
 

@@ -21,6 +21,12 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — F · How many useful tokens does a proposal buy after all its costs?
 - [Prompt-Based Speculative Decoding for Grammatical Error Correction](./prompt-based-speculative-decoding-for-grammatical-error-correction.md) — Compare supplied text and retrieval as sources of draft spans.
 - [REST: Retrieval-Based Speculative Decoding](./rest-retrieval-based-speculative-decoding.md) — Compare supplied text and retrieval as sources of draft spans.
+- **Papers:** [Bifurcated Attention: Accelerating Massively Parallel Decoding with Shared Prefixes in LLMs](./bifurcated-attention-accelerating-massively-parallel-decoding-with-shared-prefixes.md) — cited in references (arXiv:2403.08845)
+- **Papers:** [Medusa: Simple LLM Inference Acceleration Framework with Multiple Decoding Heads](./medusa-simple-llm-inference-acceleration-framework-with-multiple-decoding-heads.md) — cited in references (arXiv:2401.10774)
+- **Papers:** [Accelerating Large Language Model Decoding with Speculative Sampling](./accelerating-large-language-model-decoding-with-speculative-sampling.md) — cited in references (arXiv:2302.01318)
+- **Papers:** [Break the Sequential Dependency of LLM Inference Using Lookahead Decoding](./break-the-sequential-dependency-of-llm-inference-using-lookahead-decoding.md) — cited in references (arXiv:2402.02057)
+- **Papers:** [EAGLE: Speculative Sampling Requires Rethinking Feature Uncertainty](./eagle-speculative-sampling-requires-rethinking-feature-uncertainty.md) — cited in references (arXiv:2401.15077)
+- **Papers:** [SpecInfer: Accelerating Large Language Model Serving with Tree-based Speculative Inference and Verification](./specinfer-accelerating-large-language-model-serving-with-tree-based-speculative.md) — cited in references (arXiv:2305.09781)
 
 ---
 

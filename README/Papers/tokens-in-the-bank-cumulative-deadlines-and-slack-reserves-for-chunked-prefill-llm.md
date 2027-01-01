@@ -20,6 +20,8 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [VelServe: Taming Decode Jitters in LLM Inference with Tail-Calibrated Scheduling](./velserve-taming-decode-jitters-in-llm-inference-with-tail-calibrated-scheduling.md) — Compare chunk admission against the worst gap of an active decoder.
+- **Papers:** [DeepSpeed-FastGen: High-throughput Text Generation for LLMs via MII and DeepSpeed-Inference](./deepspeed-fastgen-high-throughput-text-generation-for-llms-via-mii-and-deepspeed.md) — cited in references (arXiv:2401.08671)
+- **Papers:** [FlashInfer: Efficient and Customizable Attention Engine for LLM Inference Serving](./flashinfer-efficient-and-customizable-attention-engine-for-llm-inference-serving.md) — cited in references (arXiv:2501.01005)
 
 ---
 

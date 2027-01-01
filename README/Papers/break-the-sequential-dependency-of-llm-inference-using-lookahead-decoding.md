@@ -21,6 +21,23 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — F · How many useful tokens does a proposal buy after all its costs?
 - [Speculative Speculative Decoding](./speculative-speculative-decoding.md) — Identify the execution slack being spent on additional candidate tokens.
 - [Scaling LLM Speculative Decoding: Non-Autoregressive Forecasting in Large-Batch Scenarios](./scaling-llm-speculative-decoding-non-autoregressive-forecasting-in-large-batch.md) — Identify the execution slack being spent on additional candidate tokens.
+- **Papers:** [Scaling Up, Speeding Up: A Benchmark of Speculative Decoding for Efficient LLM Test-Time Scaling](./2025-sun-scaling-up-speeding-up-benchmark-speculative.md) — cites this paper (arXiv:2402.02057)
+- **Papers:** [Speculative Decoding at Temperature Zero: A Scoped Safety-Invariance Screen with a 48,072-Sample Expansion](./2026-kadadekar-speculative-decoding-temperature-zero-scoped-safety.md) — cites this paper (arXiv:2402.02057)
+- **Papers:** [Accelerating Large Language Model Decoding with Speculative Sampling](./accelerating-large-language-model-decoding-with-speculative-sampling.md) — cited in references (arXiv:2302.01318)
+- **Papers:** [REST: Retrieval-Based Speculative Decoding](./rest-retrieval-based-speculative-decoding.md) — cited in references (arXiv:2311.08252)
+- **Papers:** [CATS: Cascaded Adaptive Tree Speculation for Memory-Limited LLM Inference Acceleration](./cats-cascaded-adaptive-tree-speculation-for-memory-limited-llm-inference.md) — cites this paper (arXiv:2402.02057)
+- **Papers:** [CoDec: Prefix-Shared Decoding Kernel for LLMs](./codec-prefix-shared-decoding-kernel-for-llms.md) — cites this paper (arXiv:2402.02057)
+- **Papers:** [Correctness Forensics for Batch Speculative Decoding: Diagnosing the Ragged Tensor Problem](./correctness-forensics-for-batch-speculative-decoding-diagnosing-the-ragged-tensor.md) — cites this paper (arXiv:2402.02057)
+- **Papers:** [Dynamic Delayed Tree Expansion For Improved Multi-Path Speculative Decoding](./dynamic-delayed-tree-expansion-for-improved-multi-path-speculative-decoding.md) — cites this paper (arXiv:2402.02057)
+- **Papers:** [EAGLE-2: Faster Inference of Language Models with Dynamic Draft Trees](./eagle-2-faster-inference-of-language-models-with-dynamic-draft-trees.md) — cites this paper (arXiv:2402.02057)
+- **Papers:** [EAGLE-3: Scaling up Inference Acceleration of Large Language Models via Training-Time Test](./eagle-3-scaling-up-inference-acceleration-of-large-language-models-via-training-time.md) — cites this paper (arXiv:2402.02057)
+- **Papers:** [Grammar-as-a-Drafter: More Tokens per Speculative Decoding Step on Grammar-Constrained Structured Outputs](./grammar-as-a-drafter-more-tokens-per-speculative-decoding-step-on-grammar.md) — cites this paper (arXiv:2402.02057)
+- **Papers:** [Greedy Multi-Path Block Verification for Faster Decoding in Speculative Sampling](./greedy-multi-path-block-verification-for-faster-decoding-in-speculative-sampling.md) — cites this paper (arXiv:2402.02057)
+- **Papers:** [PLD+: Accelerating LLM inference by leveraging Language Model Artifacts](./pld-accelerating-llm-inference-by-leveraging-language-model-artifacts.md) — cites this paper (arXiv:2402.02057)
+- **Papers:** [ResiSpec: Enhancing Multi-Candidate Speculative Sampling via Residual Distribution Shaping](./resispec-enhancing-multi-candidate-speculative-sampling-via-residual-distribution.md) — cites this paper (arXiv:2402.02057)
+- **Papers:** [SpecHub: Provable Acceleration to Multi-Draft Speculative Decoding](./spechub-provable-acceleration-to-multi-draft-speculative-decoding.md) — cites this paper (arXiv:2402.02057)
+- **Papers:** [SpecTr-GBV: Multi-Draft Block Verification Accelerating Speculative Decoding](./spectr-gbv-multi-draft-block-verification-accelerating-speculative-decoding.md) — cites this paper (arXiv:2402.02057)
+- **Papers:** [The N-Grammys: Accelerating Autoregressive Inference with Learning-Free Batched Speculation](./the-n-grammys-accelerating-autoregressive-inference-with-learning-free-batched.md) — cites this paper (arXiv:2402.02057)
 
 ---
 

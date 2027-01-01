@@ -21,6 +21,9 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — F · How many useful tokens does a proposal buy after all its costs?
 - [PLD+: Accelerating LLM inference by leveraging Language Model Artifacts](./pld-accelerating-llm-inference-by-leveraging-language-model-artifacts.md) — Compare supplied text and retrieval as sources of draft spans.
 - [SSSD: Simply-Scalable Speculative Decoding](./sssd-simply-scalable-speculative-decoding.md) — Compare supplied text and retrieval as sources of draft spans.
+- **Papers:** [EAGLE-3: Scaling up Inference Acceleration of Large Language Models via Training-Time Test](./eagle-3-scaling-up-inference-acceleration-of-large-language-models-via-training-time.md) — cited in references (arXiv:2503.01840)
+- **Papers:** [Speculative Decoding: Performance or Illusion?](./speculative-decoding-performance-or-illusion.md) — cited in references (arXiv:2601.11580)
+- **Papers:** [MagicDec: Breaking the Latency-Throughput Tradeoff for Long Context Generation with Speculative Decoding](./magicdec-breaking-the-latency-throughput-tradeoff-for-long-context-generation.md) — cited in references (arXiv:2408.11049)
 
 ---
 

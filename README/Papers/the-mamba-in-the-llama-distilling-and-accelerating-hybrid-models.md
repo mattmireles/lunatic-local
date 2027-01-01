@@ -21,6 +21,10 @@ Crossref gives Alexander Rush; the manuscript includes middle initial M. Figure 
 - [Paper index](./README.md) — A · Which state must survive restoration or rollback?
 - [ReplaySSM: Cache SSM Inputs, Not State](./replayssm-cache-ssm-inputs-not-state.md) — Compare accepted-input replay with snapshot restore and deferred state writes.
 - [CoPI: Efficient Near-State Replay for Speculative Decoding with Linear Attention](./copi-efficient-near-state-replay-for-speculative-decoding-with-linear-attention.md) — Compare accepted-input replay with snapshot restore and deferred state writes.
+- **Papers:** [HybridSpec: Throughput-Aware Speculative Decoding for Hybrid GDN-MoE Models](./hybridspec-throughput-aware-speculative-decoding-for-hybrid-gdn-moe-models.md) — cites this paper (DOI 10.52202/079017-1996)
+- **Papers:** [Shallow Encoding Emits Deep Memories](./shallow-encoding-emits-deep-memories.md) — cites this paper (arXiv:2408.15237)
+- **Papers:** [STree: Speculative Tree Decoding for Hybrid State-Space Models](./stree-speculative-tree-decoding-for-hybrid-state-space-models.md) — cites this paper (arXiv:2408.15237)
+- **Papers:** [Trees from Marginals: Autoregressive drafting with factorized priors](./trees-from-marginals-autoregressive-drafting-with-factorized-priors.md) — cites this paper (arXiv:2408.15237)
 
 ---
 

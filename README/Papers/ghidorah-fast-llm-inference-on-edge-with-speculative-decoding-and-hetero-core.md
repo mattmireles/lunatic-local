@@ -21,6 +21,7 @@ The arXiv manuscript also credits Yutong Lu. The five-author list above is the p
 - [Paper index](./README.md) — C · How does verification cost change with the row count and commit path?
 - [SplitVerify: CPU-GPU Speculative Verification for Exact Long-Context Decoding](./splitverify-cpu-gpu-speculative-verification-for-exact-long-context-decoding.md) — Compare verification cost across device partitions and shared memory.
 - [Fast and Cost-effective Speculative Edge-Cloud Decoding with Early Exits](./fast-and-cost-effective-speculative-edge-cloud-decoding-with-early-exits.md) — Compare verification cost across device partitions and shared memory.
+- **Papers:** [Pando: Noise-Coupled Parallel Draft Trees for Efficient Edge Speculative Decoding](./pando-noise-coupled-parallel-draft-trees-for-efficient-edge-speculative-decoding.md) — cites this paper (arXiv:2505.23219)
 
 ---
 

@@ -22,6 +22,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Plan 001](../Plans/001-inference-throughput-and-latency-plan.md) — Hold the execution path fixed when comparing acceptance gains.
 - [SPEED-Bench: A Unified and Diverse Benchmark for Speculative Decoding](./speed-bench-a-unified-and-diverse-benchmark-for-speculative-decoding.md) — Check whether more accepted tokens produce a wall-clock benefit under the same load.
 - [Decoding Speculative Decoding](./decoding-speculative-decoding.md) — Check whether more accepted tokens produce a wall-clock benefit under the same load.
+- **Papers:** [Trees from Marginals: Autoregressive drafting with factorized priors](./trees-from-marginals-autoregressive-drafting-with-factorized-priors.md) — cited in references (arXiv:2607.06763)
 
 ---
 

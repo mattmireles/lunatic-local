@@ -21,6 +21,10 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [Rigel: Reverse-Engineering the Metal 4.1 Tensor Compute Path on the Apple M4 Max GPU](./rigel-reverse-engineering-the-metal-4-1-tensor-compute-path-on-the-apple-m4.md) — Separate Metal matrix throughput from one-row memory and dispatch costs.
 - [metalSPARSE: A 2:4 Semi-Structured Sparse GEMV Kernel for Apple Silicon GPUs](./metalsparse-a-2-4-semi-structured-sparse-gemv-kernel-for-apple-silicon-gpus.md) — Separate Metal matrix throughput from one-row memory and dispatch costs.
+- **Papers:** [Caleta: An Evidence-Oriented Trust Layer for Reproducible Local Large Language Model Inference](./2026-fisa-caleta-evidence-oriented-trust-layer-reproducible.md) — cites this paper (arXiv:2607.00501)
+- **Papers:** [BaseRT: Advancing Best-in-Class LLM Inference with Apple M5 Neural Accelerators](./basert-advancing-best-in-class-llm-inference-with-apple-m5-neural-accelerators.md) — cites this paper (arXiv:2607.00501)
+- **Papers:** [Profiling Large Language Model Inference on Apple Silicon: A Quantization Perspective](./profiling-large-language-model-inference-on-apple-silicon-a-quantization-perspective.md) — cited in references (arXiv:2508.08531)
+- **Papers:** [Integer-Exact Microscaling: Accurate 4-Bit Weight Formats for INT8 Matrix Units](./integer-exact-microscaling-accurate-4-bit-weight-formats-for-int8-matrix-units.md) — cites this paper (arXiv:2607.00501)
 
 ---
 

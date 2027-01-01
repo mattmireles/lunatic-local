@@ -22,6 +22,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — A · Which state must survive restoration or rollback?
 - [Native Dual Pools or Shared Paging? Memory Organization for Concurrent Hybrid LLM Serving](./native-dual-pools-or-shared-paging-memory-organization-for-concurrent-hybrid-llm.md) — Compare physical pools for state with different growth and eviction rules.
 - [TideCache: Efficient Hybrid LLM Serving with Transparent Cache Management and Layer-Wise Streaming](./tidecache-efficient-hybrid-llm-serving-with-transparent-cache-management-and-layer.md) — Compare physical pools for state with different growth and eviction rules.
+- **Papers:** [KVBuffer: IO-aware Serving for Linear Attention](./kvbuffer-io-aware-serving-for-linear-attention.md) — cites this paper (arXiv:2604.15039)
 
 ---
 

@@ -24,6 +24,8 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Search brief](../Guides/.briefs/hybrid-inference-serving-find-papers-brief.md) — What can concurrent requests share without delaying active streams?
 - [SiliconBench: Speed, Memory, and Fidelity for LLM Serving on Unified-Memory Desktops](./siliconbench-speed-memory-and-fidelity-for-llm-serving-on-unified-memory-desktops.md) — Check interference and retained state in unified-memory workloads.
 - [Hibana: Fast Agentic Inference on Unified-Memory Devices](./hibana-fast-agentic-inference-on-unified-memory-devices.md) — Check interference and retained state in unified-memory workloads.
+- **Papers:** [Splitwise: Efficient Generative LLM Inference Using Phase Splitting](./splitwise-efficient-generative-llm-inference-using-phase-splitting.md) — cited in references (arXiv:2024.00019)
+- **Papers:** [SGLang: Efficient Execution of Structured Language Model Programs](./sglang-efficient-execution-of-structured-language-model-programs.md) — cited in references (DOI 10.52202/079017-2000)
 
 ---
 

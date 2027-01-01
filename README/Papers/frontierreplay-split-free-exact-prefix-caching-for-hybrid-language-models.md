@@ -22,6 +22,14 @@ Contrast the exact recovery target with work approximating recurrence from a suf
 - [Plan 001](../Plans/001-inference-throughput-and-latency-plan.md) — Contrast exact prefix resumption with truncated suffix replay.
 - [Obligo: Serving Hybrid LLM Agents via Recovery Obligations](./obligo-serving-hybrid-llm-agents-via-recovery-obligations.md) — Compare the boundary required for an exact recurrent cache hit.
 - [Just Let Linear States Forget the Distant Past: Prefix Caching via Suffix Replay for Hybrid LLMs](./just-let-linear-states-forget-the-distant-past-prefix-caching-via-suffix-replay-for.md) — Compare reconstructing a segment with approximating an unavailable earlier state.
+- **Papers:** [Kimi K3: Open Frontier Intelligence](./kimi-k3-open-frontier-intelligence.md) — cited in references (arXiv:2607.24653)
+- **Papers:** [Sparse Prefix Caching for Hybrid and Recurrent LLM Serving](./sparse-prefix-caching-for-hybrid-and-recurrent-llm-serving.md) — cited in references (arXiv:2605.05219)
+- **Papers:** [Tail-Replay: Escaping the Curse of Linear Attention in Prefix Caching for Hybrid LLMs](./tail-replay-escaping-the-curse-of-linear-attention-in-prefix-caching-for-hybrid-llms.md) — cited in references (arXiv:2608.30310)
+- **Papers:** [ReplaySSM: Cache SSM Inputs, Not State](./replayssm-cache-ssm-inputs-not-state.md) — cited in references (arXiv:2610.13778)
+- **Papers:** [Splitwise: Efficient Generative LLM Inference Using Phase Splitting](./splitwise-efficient-generative-llm-inference-using-phase-splitting.md) — cited in references (arXiv:2024.00019)
+- **Papers:** [HiState: Hierarchical Prefix Cache Management for Hybrid LLM Serving in Agentic Workloads](./histate-hierarchical-prefix-cache-management-for-hybrid-llm-serving-in-agentic.md) — cited in references (arXiv:2610.41508)
+- **Papers:** [DASC: Decay-Aware State Compression for Hybrid Linear-Attention Serving](./dasc-decay-aware-state-compression-for-hybrid-linear-attention-serving.md) — cited in references (arXiv:2608.30386)
+- **Papers:** [GDNShift: Bitwise Consistency and Performance Trade-offs in Live Migration of Gated DeltaNet Requests](./gdnshift-bitwise-consistency-and-performance-trade-offs-in-live-migration-of-gated.md) — cites this paper (arXiv:2611.26020)
 
 ---
 

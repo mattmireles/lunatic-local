@@ -21,6 +21,10 @@ The arXiv record gives Rynson W. H. Lau; ACL shortens the name to Rynson Lau. Fi
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [ChunkAttention: Efficient Self-Attention with Prefix-Aware KV Cache and Two-Phase Partition](./chunkattention-efficient-self-attention-with-prefix-aware-kv-cache-and-two-phase.md) — Compare reuse inside shared-prefix attention, distinct from prompt reuse.
 - [CoDec: Prefix-Shared Decoding Kernel for LLMs](./codec-prefix-shared-decoding-kernel-for-llms.md) — Compare reuse inside shared-prefix attention, distinct from prompt reuse.
+- **Papers:** [FlashInfer: Efficient and Customizable Attention Engine for LLM Inference Serving](./flashinfer-efficient-and-customizable-attention-engine-for-llm-inference-serving.md) — cites this paper (DOI 10.18653/v1/2024.acl-long.270)
+- **Papers:** [Accelerating Large Language Model Decoding with Speculative Sampling](./accelerating-large-language-model-decoding-with-speculative-sampling.md) — cited in references (arXiv:2302.01318)
+- **Papers:** [GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers](./gptq-accurate-post-training-quantization-for-generative-pre-trained-transformers.md) — cited in references (arXiv:2210.17323)
+- **Papers:** [AWQ: Activation-aware Weight Quantization for On-Device LLM Compression and Acceleration](./awq-activation-aware-weight-quantization-for-on-device-llm-compression.md) — cited in references (arXiv:2306.00978)
 
 ---
 

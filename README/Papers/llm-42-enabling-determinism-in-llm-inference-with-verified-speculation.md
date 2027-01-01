@@ -21,6 +21,23 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — D · What sampling or numerical contract must verification preserve?
 - [Batch-Invariant LLM Serving by Fixing the Reduction Order in GPU Kernels](./batch-invariant-llm-serving-by-fixing-the-reduction-order-in-gpu-kernels.md) — Identify reductions that change when a batch or parallel layout changes.
+- **Papers:** [God Does Not Play Dice: Enforcing Batch Invariance in Agentic Kernel Generation](./2026-bao-god-does-not-play-dice-enforcing.md) — cites this paper (DOI 10.1145/3830418.3843901)
+- **Papers:** [The Integer Alibi: Localizing Cross-Kernel Divergence in INT8-Quantized LLM Inference](./2026-chen-integer-alibi-localizing-cross-kernel-divergence.md) — cites this paper (arXiv:2601.17768)
+- **Papers:** [MarginGate: Sparse Margin-Triggered Verification for Batch-Invariant LLM Inference](./2026-chu-margingate-sparse-margin-triggered-verification-batch.md) — cites this paper (arXiv:2601.17768)
+- **Papers:** [Accelerating the Mitigation of LLM Inference Nondeterminism Across GPU Architectures](./2026-cooper-accelerating-mitigation-llm-inference-nondeterminism-across.md) — cites this paper (arXiv:2601.17768)
+- **Papers:** [A Paired Testing Protocol for Batch-Conditioned Refusal Robustness in LLM Serving](./2026-kadadekar-paired-testing-protocol-batch-conditioned-refusal.md) — cites this paper (arXiv:2601.17768)
+- **Papers:** [Speculative Decoding at Temperature Zero: A Scoped Safety-Invariance Screen with a 48,072-Sample Expansion](./2026-kadadekar-speculative-decoding-temperature-zero-scoped-safety.md) — cites this paper (arXiv:2601.17768)
+- **Papers:** [Making every stage of medical device document assessment with large language models deterministic](./2026-suzuki-making-every-stage-medical-device-document.md) — cites this paper (arXiv:2601.17768)
+- **Papers:** [Will It Flip? Single-Run Detection of Answer Flips in Greedy LLM Inference](./2026-tan-will-it-flip-single-run-detection.md) — cites this paper (arXiv:2601.17768)
+- **Papers:** [Demystifying Numerical Instability in LLM Inference: Achieving Reproducible Inference for Mission-Critical Tasks with HEAL](./2026-zhu-demystifying-numerical-instability-llm-inference-achieving.md) — cites this paper (arXiv:2601.17768)
+- **Papers:** [Correctness Forensics for Batch Speculative Decoding: Diagnosing the Ragged Tensor Problem](./correctness-forensics-for-batch-speculative-decoding-diagnosing-the-ragged-tensor.md) — cites this paper (arXiv:2601.17768)
+- **Papers:** [CoRun: Padding is Simple and Efficient for Deterministic LLM Inference](./corun-padding-is-simple-and-efficient-for-deterministic-llm-inference.md) — cites this paper (arXiv:2601.17768)
+- **Papers:** [Padding-Aware Adaptive Speculative Decoding for Efficient Deterministic LLM Serving](./padding-aware-adaptive-speculative-decoding-for-efficient-deterministic-llm-serving.md) — cites this paper (DOI 10.1145/3830418.3843901)
+- **Papers:** [Same Request, Different Answer: Quantization Amplifies Cache-Induced Divergence in LLM Serving](./same-request-different-answer-quantization-amplifies-cache-induced-divergence-in-llm.md) — cites this paper (arXiv:2601.17768)
+- **Papers:** [Validating Hybrid-State Cache Recovery for GLM-5.3-Flash with vLLM and LMCache](./validating-hybrid-state-cache-recovery-for-glm-5-3-flash-with-vllm-and-lmcache.md) — cites this paper (arXiv:2601.17768)
+- **Papers:** [Vega-Fafnir: Is Greedy Decoding the Same Decoding? Where Rounding Noise in Speculative Verification Comes From and What Removing It Costs](./vega-fafnir-is-greedy-decoding-the-same-decoding-where-rounding-noise-in-speculative.md) — cites this paper (arXiv:2601.17768)
+- **Papers:** [What Must Match for Reproducible Speculative Decoding? Auditing Tokens, Target State, and Draft Trees](./what-must-match-for-reproducible-speculative-decoding-auditing-tokens-target-state.md) — cites this paper (arXiv:2601.17768)
+- **Papers:** [Zero Entropy Speculative Decoding](./zero-entropy-speculative-decoding.md) — cites this paper (arXiv:2601.17768)
 
 ---
 

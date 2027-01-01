@@ -21,6 +21,11 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — F · How many useful tokens does a proposal buy after all its costs?
 - [The Synergy of Speculative Decoding and Batching in Serving Large Language Models](./the-synergy-of-speculative-decoding-and-batching-in-serving-large-language-models.md) — Compare speculation depth under changing batch pressure.
 - [CORE-DRAFT: Cost-Reward Modeling for Draft Length Routing in Batched Speculative Decoding](./core-draft-cost-reward-modeling-for-draft-length-routing-in-batched-speculative.md) — Compare speculation depth under changing batch pressure.
+- **Papers:** [EAGLE-2: Faster Inference of Language Models with Dynamic Draft Trees](./eagle-2-faster-inference-of-language-models-with-dynamic-draft-trees.md) — cited in references (arXiv:2406.16858)
+- **Papers:** [TurboSpec: Closed-loop Speculation Control System for Optimizing LLM Serving Goodput](./turbospec-closed-loop-speculation-control-system-for-optimizing-llm-serving-goodput.md) — cited in references (arXiv:2406.14066)
+- **Papers:** [Speculative Decoding: Performance or Illusion?](./speculative-decoding-performance-or-illusion.md) — cited in references (arXiv:2601.11580)
+- **Papers:** [MagicDec: Breaking the Latency-Throughput Tradeoff for Long Context Generation with Speculative Decoding](./magicdec-breaking-the-latency-throughput-tradeoff-for-long-context-generation.md) — cited in references (arXiv:2408.11049)
+- **Papers:** [TETRIS: Optimal Draft Token Selection for Batch Speculative Decoding](./tetris-optimal-draft-token-selection-for-batch-speculative-decoding.md) — cited in references (arXiv:2502.15197)
 
 ---
 

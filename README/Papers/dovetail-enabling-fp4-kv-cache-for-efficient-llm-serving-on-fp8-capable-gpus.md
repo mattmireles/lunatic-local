@@ -21,6 +21,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [ScaleShift: Shifting Block Scales to Accelerate Decode Attention on NVFP4 KV Caches](./scaleshift-shifting-block-scales-to-accelerate-decode-attention-on-nvfp4-kv-caches.md) — Distinguish reduced KV traffic from the additional cost of reconstructing it.
 - [BiTonic: Unlocking NVFP4 KV Cache for Long-Context LLM Decoding on FP8 Tensor Cores](./bitonic-unlocking-nvfp4-kv-cache-for-long-context-llm-decoding-on-fp8-tensor-cores.md) — Distinguish reduced KV traffic from the additional cost of reconstructing it.
+- **Papers:** [SGLang: Efficient Execution of Structured Language Model Programs](./sglang-efficient-execution-of-structured-language-model-programs.md) — cited in references (DOI 10.52202/079017-2000)
 
 ---
 

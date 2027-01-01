@@ -20,6 +20,8 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — C · How does verification cost change with the row count and commit path?
 - [Towards Green Text Generation: Memory-Based Speculative Decoding](./towards-green-text-generation-memory-based-speculative-decoding.md) — Compare drafting and verification time separately on Apple Silicon.
+- **Papers:** [Recurrent Drafter for Fast Speculative Decoding in Large Language Models](./recurrent-drafter-for-fast-speculative-decoding-in-large-language-models.md) — cited in references (arXiv:2403.09919)
+- **Papers:** [Decoding Speculative Decoding](./decoding-speculative-decoding.md) — cited in references (arXiv:2402.01528)
 
 ---
 

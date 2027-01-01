@@ -20,6 +20,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [Ferry: Coordinated Expert Movement in Lossless Batched MoE Offloading](./ferry-coordinated-expert-movement-in-lossless-batched-moe-offloading.md) — Separate unchanged routing from expert-selection changes when amortizing reads.
+- **Papers:** [Opportunistic Expert Activation: Batch-Aware Expert Routing for Faster Decode Without Retraining](./opportunistic-expert-activation-batch-aware-expert-routing-for-faster-decode-without.md) — cited in references (arXiv:2511.02237)
 
 ---
 

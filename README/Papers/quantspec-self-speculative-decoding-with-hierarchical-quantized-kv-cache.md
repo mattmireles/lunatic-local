@@ -20,6 +20,14 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — F · How many useful tokens does a proposal buy after all its costs?
 - [Memory-Efficient Speculative Decoding with Quantized Draft KV Cache](./memory-efficient-speculative-decoding-with-quantized-draft-kv-cache.md) — Compare the cost and accuracy of compressed or bounded draft caches.
+- **Papers:** [A Calibrated Instrument for Measuring How Inference Optimizations Affect Output Quality](./2026-kaplan-calibrated-instrument-measuring-how-inference-optimizations.md) — cites this paper (arXiv:2502.10424)
+- **Papers:** [Medusa: Simple LLM Inference Acceleration Framework with Multiple Decoding Heads](./medusa-simple-llm-inference-acceleration-framework-with-multiple-decoding-heads.md) — cited in references (arXiv:2401.10774)
+- **Papers:** [Accelerating Large Language Model Decoding with Speculative Sampling](./accelerating-large-language-model-decoding-with-speculative-sampling.md) — cited in references (arXiv:2302.01318)
+- **Papers:** [Sequoia: Scalable and Robust Speculative Decoding](./sequoia-scalable-and-robust-speculative-decoding.md) — cited in references (arXiv:2402.12374)
+- **Papers:** [SqueezeLLM: Dense-and-Sparse Quantization](./squeezellm-dense-and-sparse-quantization.md) — cited in references (arXiv:2306.07629)
+- **Papers:** [EAGLE: Speculative Sampling Requires Rethinking Feature Uncertainty](./eagle-speculative-sampling-requires-rethinking-feature-uncertainty.md) — cited in references (arXiv:2401.15077)
+- **Papers:** [Any-Precision LLM: Low-Cost Deployment of Multiple, Different-Sized LLMs](./any-precision-llm-low-cost-deployment-of-multiple-different-sized-llms.md) — cited in references (arXiv:2402.10517)
+- **Papers:** [Speculative Decoding Meets Quantization: Compatibility Evaluation and Hierarchical Framework Design](./speculative-decoding-meets-quantization-compatibility-evaluation-and-hierarchical.md) — cites this paper (arXiv:2502.10424)
 
 ---
 

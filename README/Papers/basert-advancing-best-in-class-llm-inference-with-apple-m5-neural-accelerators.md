@@ -22,6 +22,9 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Plan 001](../Plans/001-inference-throughput-and-latency-plan.md) — Separate M5 matrix acceleration from one-row weight streaming.
 - [Evaluating the Applicability of LLM Inference Optimizations on Apple Silicon](./evaluating-the-applicability-of-llm-inference-optimizations-on-apple-silicon.md) — Separate Metal matrix throughput from one-row memory and dispatch costs.
 - [Rigel: Reverse-Engineering the Metal 4.1 Tensor Compute Path on the Apple M4 Max GPU](./rigel-reverse-engineering-the-metal-4-1-tensor-compute-path-on-the-apple-m4.md) — Separate Metal matrix throughput from one-row memory and dispatch costs.
+- **Papers:** [BaseRT: Best-in-Class LLM Inference on Apple Silicon via Native Metal](./basert-best-in-class-llm-inference-on-apple-silicon-via-native-metal.md) — cited in references (arXiv:2607.00501)
+- **Papers:** [Integer-Exact Microscaling: Accurate 4-Bit Weight Formats for INT8 Matrix Units](./integer-exact-microscaling-accurate-4-bit-weight-formats-for-int8-matrix-units.md) — cites this paper (arXiv:2607.19438)
+- **Papers:** [metalSPARSE: A 2:4 Semi-Structured Sparse GEMV Kernel for Apple Silicon GPUs](./metalsparse-a-2-4-semi-structured-sparse-gemv-kernel-for-apple-silicon-gpus.md) — cites this paper (arXiv:2607.19438)
 
 ---
 

@@ -22,6 +22,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [Integer-Exact Microscaling: Accurate 4-Bit Weight Formats for INT8 Matrix Units](./integer-exact-microscaling-accurate-4-bit-weight-formats-for-int8-matrix-units.md) — Separate measured kernels from hardware proposals and simulation.
 - [T-MAN: Enabling End-to-End Low-Bit LLM Inference on NPUs via Unified Table Lookup](./t-man-enabling-end-to-end-low-bit-llm-inference-on-npus-via-unified.md) — Separate measured kernels from hardware proposals and simulation.
+- **Papers:** [GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers](./gptq-accurate-post-training-quantization-for-generative-pre-trained-transformers.md) — cited in references (arXiv:2210.17323)
 
 ---
 

@@ -23,6 +23,17 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Plan 001](../Plans/001-inference-throughput-and-latency-plan.md) — Verify copied reference spans instead of decoding them serially.
 - [SSSD: Simply-Scalable Speculative Decoding](./sssd-simply-scalable-speculative-decoding.md) — Compare supplied text and retrieval as sources of draft spans.
 - [SuffixDecoding: Extreme Speculative Decoding for Emerging AI Applications](./suffixdecoding-extreme-speculative-decoding-for-emerging-ai-applications.md) — Compare supplied text and retrieval as sources of draft spans.
+- **Papers:** [Implementation of language models within an infrastructure designed for Natural Language Processing](./2024-walkowiak-implementation-language-models-within-infrastructure-desi.md) — cites this paper (arXiv:2304.04487)
+- **Papers:** [BALI—A Benchmark for Accelerated Language Model Inference](./2025-jurkschat-bali-benchmark-accelerated-language-model-inference.md) — cites this paper (arXiv:2304.04487)
+- **Papers:** [Text Speeding Itself Up: Recency and Restraint in Session-Local Drafting](./2026-bosch-text-speeding-itself-up-recency-restraint.md) — cites this paper (arXiv:2304.04487)
+- **Papers:** [Block Verification Accelerates Speculative Decoding](./block-verification-accelerates-speculative-decoding.md) — cites this paper (arXiv:2304.04487)
+- **Papers:** [EAGLE-2: Faster Inference of Language Models with Dynamic Draft Trees](./eagle-2-faster-inference-of-language-models-with-dynamic-draft-trees.md) — cites this paper (arXiv:2304.04487)
+- **Papers:** [GPU-Resident Speculative Decoding for In-Browser LLM Inference with WebGPU](./gpu-resident-speculative-decoding-for-in-browser-llm-inference-with-webgpu.md) — cites this paper (arXiv:2304.04487)
+- **Papers:** [REST: Retrieval-Based Speculative Decoding](./rest-retrieval-based-speculative-decoding.md) — cites this paper (arXiv:2304.04487)
+- **Papers:** [SpecTr: Fast Speculative Decoding via Optimal Transport](./spectr-fast-speculative-decoding-via-optimal-transport.md) — cites this paper (arXiv:2304.04487)
+- **Papers:** [Testing Processor Contracts in Speculative Decoding Engines](./testing-processor-contracts-in-speculative-decoding-engines.md) — cites this paper (arXiv:2304.04487)
+- **Papers:** [Towards Green Text Generation: Memory-Based Speculative Decoding](./towards-green-text-generation-memory-based-speculative-decoding.md) — cites this paper (arXiv:2304.04487)
+- **Papers:** [Towards Optimal Multi-draft Speculative Decoding](./towards-optimal-multi-draft-speculative-decoding.md) — cites this paper (arXiv:2304.04487)
 
 ---
 

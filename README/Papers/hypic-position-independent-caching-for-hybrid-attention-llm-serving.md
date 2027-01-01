@@ -21,6 +21,14 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — A · Which state must survive restoration or rollback?
 - [CrossReplay: Prefix Caching Across Hybrid Language Models](./crossreplay-prefix-caching-across-hybrid-language-models.md) — Compare reconstructing a segment with approximating an unavailable earlier state.
 - [LinearKV: One Cached State Suffices for Position-Independent Caching in Hybrid LLMs](./linearkv-one-cached-state-suffices-for-position-independent-caching-in-hybrid-llms.md) — Compare reconstructing a segment with approximating an unavailable earlier state.
+- **Papers:** [Hydragen: High-Throughput LLM Inference with Shared Prefixes](./hydragen-high-throughput-llm-inference-with-shared-prefixes.md) — cited in references (arXiv:2402.05099)
+- **Papers:** [Splitwise: Efficient Generative LLM Inference Using Phase Splitting](./splitwise-efficient-generative-llm-inference-using-phase-splitting.md) — cited in references (arXiv:2024.00019)
+- **Papers:** [ChunkAttention: Efficient Self-Attention with Prefix-Aware KV Cache and Two-Phase Partition](./chunkattention-efficient-self-attention-with-prefix-aware-kv-cache-and-two-phase.md) — cited in references (DOI 10.18653/v1/2024.acl-long.623)
+- **Papers:** [SGLang: Efficient Execution of Structured Language Model Programs](./sglang-efficient-execution-of-structured-language-model-programs.md) — cited in references (DOI 10.52202/079017-2000)
+- **Papers:** [Just Let Linear States Forget the Distant Past: Prefix Caching via Suffix Replay for Hybrid LLMs](./just-let-linear-states-forget-the-distant-past-prefix-caching-via-suffix-replay-for.md) — cites this paper (arXiv:2607.01299)
+- **Papers:** [SinkState: On-the-Fly SVD of Recurrent States for Efficient Hybrid LLM Serving](./sinkstate-on-the-fly-svd-of-recurrent-states-for-efficient-hybrid-llm-serving.md) — cites this paper (arXiv:2607.01299)
+- **Papers:** [Tail-Replay: Escaping the Curse of Linear Attention in Prefix Caching for Hybrid LLMs](./tail-replay-escaping-the-curse-of-linear-attention-in-prefix-caching-for-hybrid-llms.md) — cites this paper (arXiv:2607.01299)
+- **Papers:** [WEAVE: Compressing State Changes Along Native Evolution in Linear Attention LLMs](./weave-compressing-state-changes-along-native-evolution-in-linear-attention-llms.md) — cites this paper (arXiv:2607.01299)
 
 ---
 

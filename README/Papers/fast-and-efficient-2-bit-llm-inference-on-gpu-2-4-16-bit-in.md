@@ -20,6 +20,9 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [Pushing the Envelope of LLM Inference with Ultra-Low-Bit Quantized Models](./pushing-the-envelope-of-llm-inference-with-ultra-low-bit-quantized-models.md) — Relate packed weight layout to measured small-matrix execution cost.
+- **Papers:** [GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers](./gptq-accurate-post-training-quantization-for-generative-pre-trained-transformers.md) — cited in references (arXiv:2210.17323)
+- **Papers:** [SqueezeLLM: Dense-and-Sparse Quantization](./squeezellm-dense-and-sparse-quantization.md) — cited in references (arXiv:2306.07629)
+- **Papers:** [AWQ: Activation-aware Weight Quantization for On-Device LLM Compression and Acceleration](./awq-activation-aware-weight-quantization-for-on-device-llm-compression.md) — cited in references (arXiv:2306.00978)
 
 ---
 

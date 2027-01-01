@@ -22,6 +22,14 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — F · How many useful tokens does a proposal buy after all its costs?
 - [When Does Better Acceptance Pay? A Controlled Study of Speculative Decoding](./when-does-better-acceptance-pay-a-controlled-study-of-speculative-decoding.md) — Check whether more accepted tokens produce a wall-clock benefit under the same load.
 - [An Interpretable Latency Model for Speculative Decoding in LLM Serving](./an-interpretable-latency-model-for-speculative-decoding-in-llm-serving.md) — Check whether more accepted tokens produce a wall-clock benefit under the same load.
+- **Papers:** [Stacking LLM Inference Optimizations: When Individual Speedups Fail to Combine](./2026-billah-stacking-llm-inference-optimizations-when-individual.md) — cites this paper (DOI 10.18653/v1/2025.naacl-long.328)
+- **Papers:** [Cross-Family Speculative Decoding for Polish Language Models on Apple Silicon: An Empirical Evaluation of Bielik 11B with UAG-Extended MLX-LM](./cross-family-speculative-decoding-for-polish-language-models-on-apple-silicon.md) — cites this paper (arXiv:2402.01528)
+- **Papers:** [Medusa: Simple LLM Inference Acceleration Framework with Multiple Decoding Heads](./medusa-simple-llm-inference-acceleration-framework-with-multiple-decoding-heads.md) — cited in references (arXiv:2401.10774)
+- **Papers:** [Accelerating Large Language Model Decoding with Speculative Sampling](./accelerating-large-language-model-decoding-with-speculative-sampling.md) — cited in references (arXiv:2302.01318)
+- **Papers:** [MagicDec: Breaking the Latency-Throughput Tradeoff for Long Context Generation with Speculative Decoding](./magicdec-breaking-the-latency-throughput-tradeoff-for-long-context-generation.md) — cited in references (arXiv:2408.11049)
+- **Papers:** [SpecInfer: Accelerating Large Language Model Serving with Tree-based Speculative Inference and Verification](./specinfer-accelerating-large-language-model-serving-with-tree-based-speculative.md) — cited in references (arXiv:2305.09781)
+- **Papers:** [SpecTr: Fast Speculative Decoding via Optimal Transport](./spectr-fast-speculative-decoding-via-optimal-transport.md) — cited in references (arXiv:2310.15141)
+- **Papers:** [MemSpec: Memory-Aware Runtime for Adaptive Draft Scheduling in Speculative Decoding on Edge Devices](./memspec-memory-aware-runtime-for-adaptive-draft-scheduling-in-speculative-decoding.md) — cites this paper (DOI 10.18653/v1/2025.naacl-long.328)
 
 ---
 

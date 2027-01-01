@@ -21,6 +21,8 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [From Throughput to Deployment Decisions: Roofline-Based Diagnosis for On-Device LLM Inference](./from-throughput-to-deployment-decisions-roofline-based-diagnosis-for-on-device-llm.md) — Distinguish useful-byte models, runtime effects and actual traffic measurements.
 - [Dissecting NVIDIA Blackwell: Tensor Memory And The Limits Of Isolated Kernel Benchmarks](./dissecting-nvidia-blackwell-tensor-memory-and-the-limits-of-isolated-kernel.md) — Distinguish useful-byte models, runtime effects and actual traffic measurements.
+- **Papers:** [SARATHI: Efficient LLM Inference by Piggybacking Decodes with Chunked Prefills](./sarathi-efficient-llm-inference-by-piggybacking-decodes-with-chunked-prefills.md) — cited in references (arXiv:2308.16369)
+- **Papers:** [Etalon: Holistic Performance Evaluation Framework for LLM Inference Systems](./2024-agrawal-etalon-holistic-performance-evaluation-framework-llm.md) — cited in references (arXiv:2407.07000)
 
 ---
 

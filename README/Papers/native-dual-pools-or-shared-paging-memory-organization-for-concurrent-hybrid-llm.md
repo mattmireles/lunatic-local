@@ -21,6 +21,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — A · Which state must survive restoration or rollback?
 - [Jenga: Effective Memory Management for Serving LLM with Heterogeneity](./jenga-effective-memory-management-for-serving-llm-with-heterogeneity.md) — Compare physical pools for state with different growth and eviction rules.
 - [Prefill-as-a-Service: KVCache of Next-Generation Models Could Go Cross-Datacenter](./prefill-as-a-service-kvcache-of-next-generation-models-could-go-cross-datacenter.md) — Compare physical pools for state with different growth and eviction rules.
+- **Papers:** [Sparse Prefix Caching for Hybrid and Recurrent LLM Serving](./sparse-prefix-caching-for-hybrid-and-recurrent-llm-serving.md) — cited in references (arXiv:2605.05219)
 
 ---
 

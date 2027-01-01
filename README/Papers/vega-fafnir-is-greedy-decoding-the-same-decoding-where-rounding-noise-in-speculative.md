@@ -21,6 +21,14 @@ The manuscript identifies version 1 on its title page. The arXiv record for that
 - [Paper index](./README.md) — D · What sampling or numerical contract must verification preserve?
 - [Evaluating Losslessness in Speculative Decoding Under Finite-Precision Inference](./evaluating-losslessness-in-speculative-decoding-under-finite-precision-inference.md) — Check reproducibility beyond a one-token or aggregate throughput comparison.
 - [Testing Processor Contracts in Speculative Decoding Engines](./testing-processor-contracts-in-speculative-decoding-engines.md) — Check reproducibility beyond a one-token or aggregate throughput comparison.
+- **Papers:** [Fast Inference from Transformers via Speculative Decoding](./fast-inference-from-transformers-via-speculative-decoding.md) — cited in references (arXiv:2211.17192)
+- **Papers:** [SuffixDecoding: Extreme Speculative Decoding for Emerging AI Applications](./suffixdecoding-extreme-speculative-decoding-for-emerging-ai-applications.md) — cited in references (arXiv:2411.04975)
+- **Papers:** [When Is a Draft Accepted? A Theory of Acceptance in Speculative Decoding](./when-is-a-draft-accepted-a-theory-of-acceptance-in-speculative-decoding.md) — cited in references (arXiv:2606.30265)
+- **Papers:** [Understanding and Mitigating Numerical Sources of Nondeterminism in LLM Inference](./understanding-and-mitigating-numerical-sources-of-nondeterminism-in-llm-inference.md) — cited in references (arXiv:2506.09501)
+- **Papers:** [The Silent Hyperparameter: Quantifying the Impact of Inference Backends on LLM Reproducibility](./2026-pape-silent-hyperparameter-quantifying-impact-inference-backends.md) — cited in references (arXiv:2605.19537)
+- **Papers:** [Is Flash Attention Stable?](./2024-golden-is-flash-attention-stable.md) — cited in references (arXiv:2405.02803)
+- **Papers:** [Correctness Forensics for Batch Speculative Decoding: Diagnosing the Ragged Tensor Problem](./correctness-forensics-for-batch-speculative-decoding-diagnosing-the-ragged-tensor.md) — cited in references (arXiv:2510.22876)
+- **Papers:** [LLM-42: Enabling Determinism in LLM Inference with Verified Speculation](./llm-42-enabling-determinism-in-llm-inference-with-verified-speculation.md) — cited in references (arXiv:2601.17768)
 
 ---
 

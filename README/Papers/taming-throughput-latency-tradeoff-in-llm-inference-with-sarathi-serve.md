@@ -23,6 +23,13 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Deadline-Aware Adaptive Prefill Chunking for Efficient Large Language Model Serving](./deadline-aware-adaptive-prefill-chunking-for-efficient-large-language-model-serving.md) — Compare chunk admission against the worst gap of an active decoder.
 - [Decode-Latency Feedback Prefill: A Model-Free Controller and Its Generalization Limits](./decode-latency-feedback-prefill-a-model-free-controller-and-its-generalization.md) — Compare chunk admission against the worst gap of an active decoder.
 - [From Tokens to Layers: Redefining Stall-Free Scheduling for MoE Serving with Layered Prefill](./from-tokens-to-layers-redefining-stall-free-scheduling-for-moe-serving-with-layered.md) — Compare granularity choices for avoiding long decode stalls.
+- **Papers:** [A Paired Testing Protocol for Batch-Conditioned Refusal Robustness in LLM Serving](./2026-kadadekar-paired-testing-protocol-batch-conditioned-refusal.md) — cites this paper (arXiv:2403.02310)
+- **Papers:** [Speculative Decoding at Temperature Zero: A Scoped Safety-Invariance Screen with a 48,072-Sample Expansion](./2026-kadadekar-speculative-decoding-temperature-zero-scoped-safety.md) — cites this paper (arXiv:2403.02310)
+- **Papers:** [How Are Multi-Adapter LLM Serving Systems Evaluated? An Empirical Study of Baselines, Workloads and Artifacts in 62 Multi-LoRA Serving Papers](./2026-kliukovkin-how-are-multi-adapter-llm-serving.md) — cites this paper (arXiv:2403.02310)
+- **Papers:** [Decomposing Runtime, Kernel, and Quantization Speedups via a Matched FP16 Intermediate: A Hardware-Conditioned Case Study on Four NVIDIA RTX A5000 GPUs](./decomposing-runtime-kernel-and-quantization-speedups-via-a-matched-fp16-intermediate.md) — cites this paper (arXiv:2403.02310)
+- **Papers:** [LLM Query Scheduling with Prefix Reuse and Latency Constraints](./llm-query-scheduling-with-prefix-reuse-and-latency-constraints.md) — cites this paper (arXiv:2403.02310)
+- **Papers:** [MagicDec: Breaking the Latency-Throughput Tradeoff for Long Context Generation with Speculative Decoding](./magicdec-breaking-the-latency-throughput-tradeoff-for-long-context-generation.md) — cites this paper (arXiv:2403.02310)
+- **Papers:** [MemServe: Flexible Mem Pool for Building Disaggregated LLM Serving with Caching](./memserve-flexible-mem-pool-for-building-disaggregated-llm-serving-with-caching.md) — cites this paper (arXiv:2403.02310)
 
 ---
 

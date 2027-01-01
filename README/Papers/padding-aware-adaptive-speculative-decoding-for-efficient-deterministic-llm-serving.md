@@ -22,6 +22,17 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [CORE-DRAFT: Cost-Reward Modeling for Draft Length Routing in Batched Speculative Decoding](./core-draft-cost-reward-modeling-for-draft-length-routing-in-batched-speculative.md) — Compare speculation depth under changing batch pressure.
 - [FASER: Fine-Grained Phase Management for Speculative Decoding in Dynamic LLM Serving](./faser-fine-grained-phase-management-for-speculative-decoding-in-dynamic-llm-serving.md) — Compare speculation depth under changing batch pressure.
 - [Deterministic Inference across Tensor Parallel Sizes That Eliminates Training-Inference Mismatch](./deterministic-inference-across-tensor-parallel-sizes-that-eliminates-training.md) — Identify reductions that change when a batch or parallel layout changes.
+- **Papers:** [Accelerating Large Language Model Decoding with Speculative Sampling](./accelerating-large-language-model-decoding-with-speculative-sampling.md) — cited in references (arXiv:2302.01318)
+- **Papers:** [MarginGate: Sparse Margin-Triggered Verification for Batch-Invariant LLM Inference](./2026-chu-margingate-sparse-margin-triggered-verification-batch.md) — cited in references (arXiv:2605.30218)
+- **Papers:** [TurboSpec: Closed-loop Speculation Control System for Optimizing LLM Serving Goodput](./turbospec-closed-loop-speculation-control-system-for-optimizing-llm-serving-goodput.md) — cited in references (arXiv:2406.14066)
+- **Papers:** [SpecInfer: Accelerating Large Language Model Serving with Tree-based Speculative Inference and Verification](./specinfer-accelerating-large-language-model-serving-with-tree-based-speculative.md) — cited in references (arXiv:2305.09781)
+- **Papers:** [Same Request, Different Answer: Quantization Amplifies Cache-Induced Divergence in LLM Serving](./same-request-different-answer-quantization-amplifies-cache-induced-divergence-in-llm.md) — cited in references (arXiv:2609.04748)
+- **Papers:** [The Synergy of Speculative Decoding and Batching in Serving Large Language Models](./the-synergy-of-speculative-decoding-and-batching-in-serving-large-language-models.md) — cited in references (arXiv:2310.18813)
+- **Papers:** [CoRun: Padding is Simple and Efficient for Deterministic LLM Inference](./corun-padding-is-simple-and-efficient-for-deterministic-llm-inference.md) — cited in references (arXiv:2608.14376)
+- **Papers:** [LLM-42: Enabling Determinism in LLM Inference with Verified Speculation](./llm-42-enabling-determinism-in-llm-inference-with-verified-speculation.md) — cited in references (DOI 10.1145/3830418.3843901)
+- **Papers:** [EAGLE-2: Faster Inference of Language Models with Dynamic Draft Trees](./eagle-2-faster-inference-of-language-models-with-dynamic-draft-trees.md) — cited in references (DOI 10.18653/v1/2024.emnlp-main.422)
+- **Papers:** [BASS: Batched Attention-optimized Speculative Sampling](./bass-batched-attention-optimized-speculative-sampling.md) — cited in references (DOI 10.18653/v1/2024.findings-acl.489)
+- **Papers:** [TETRIS: Optimal Draft Token Selection for Batch Speculative Decoding](./tetris-optimal-draft-token-selection-for-batch-speculative-decoding.md) — cited in references (DOI 10.18653/v1/2025.acl-long.1598)
 
 ---
 

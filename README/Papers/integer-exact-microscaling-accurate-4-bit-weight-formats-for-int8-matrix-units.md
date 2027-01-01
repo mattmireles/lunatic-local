@@ -22,6 +22,10 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [LUT Tensor Core: A Software-Hardware Co-Design for LUT-Based Low-Bit LLM Inference](./lut-tensor-core-a-software-hardware-co-design-for-lut-based-low-bit-llm.md) — Separate measured kernels from hardware proposals and simulation.
 - [W4A16 Mixed-Precision Matrix Multiplication on Decoupled Architecture: Kernel Design and Memory Bottleneck Analysis for Ascend NPUs](./w4a16-mixed-precision-matrix-multiplication-on-decoupled-architecture-kernel-design.md) — Separate measured kernels from hardware proposals and simulation.
+- **Papers:** [Profiling Large Language Model Inference on Apple Silicon: A Quantization Perspective](./profiling-large-language-model-inference-on-apple-silicon-a-quantization-perspective.md) — cited in references (arXiv:2508.08531)
+- **Papers:** [MARLIN: Mixed-Precision Auto-Regressive Parallel Inference on Large Language Models](./marlin-mixed-precision-auto-regressive-parallel-inference-on-large-language-models.md) — cited in references (arXiv:2408.11743)
+- **Papers:** [BaseRT: Best-in-Class LLM Inference on Apple Silicon via Native Metal](./basert-best-in-class-llm-inference-on-apple-silicon-via-native-metal.md) — cited in references (arXiv:2607.00501)
+- **Papers:** [BaseRT: Advancing Best-in-Class LLM Inference with Apple M5 Neural Accelerators](./basert-advancing-best-in-class-llm-inference-with-apple-m5-neural-accelerators.md) — cited in references (arXiv:2607.19438)
 
 ---
 

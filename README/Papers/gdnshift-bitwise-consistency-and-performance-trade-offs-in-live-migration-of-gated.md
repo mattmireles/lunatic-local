@@ -21,6 +21,9 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — A · Which state must survive restoration or rollback?
 - [Validating Hybrid-State Cache Recovery for GLM-5.3-Flash with vLLM and LMCache](./validating-hybrid-state-cache-recovery-for-glm-5-3-flash-with-vllm-and-lmcache.md) — Test the next steps after a handoff, rejection or rollback.
 - [Aborted but Not Forgotten: KV-Cache Retention Breaks Rollback Consistency in Language Agents](./aborted-but-not-forgotten-kv-cache-retention-breaks-rollback-consistency-in-language.md) — Test the next steps after a handoff, rejection or rollback.
+- **Papers:** [DeltaLog: Deferred Materialization of Recurrent States for Linear Attention Decoding](./deltalog-deferred-materialization-of-recurrent-states-for-linear-attention-decoding.md) — cited in references (arXiv:2608.15533)
+- **Papers:** [ReplaySSM: Cache SSM Inputs, Not State](./replayssm-cache-ssm-inputs-not-state.md) — cited in references (arXiv:2610.13778)
+- **Papers:** [FrontierReplay: Split-Free Exact Prefix Caching for Hybrid Language Models](./frontierreplay-split-free-exact-prefix-caching-for-hybrid-language-models.md) — cited in references (arXiv:2611.26020)
 
 ---
 

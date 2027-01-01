@@ -21,6 +21,8 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [Atom: Low-bit Quantization for Efficient and Accurate LLM Serving](./atom-low-bit-quantization-for-efficient-and-accurate-llm-serving.md) — Distinguish a format change from a kernel or runtime change.
+- **Papers:** [Accelerating Large Language Model Decoding with Speculative Sampling](./accelerating-large-language-model-decoding-with-speculative-sampling.md) — cited in references (arXiv:2302.01318)
+- **Papers:** [LUT Tensor Core: A Software-Hardware Co-Design for LUT-Based Low-Bit LLM Inference](./lut-tensor-core-a-software-hardware-co-design-for-lut-based-low-bit-llm.md) — cited in references (DOI 10.1145/3695053.3731057)
 
 ---
 

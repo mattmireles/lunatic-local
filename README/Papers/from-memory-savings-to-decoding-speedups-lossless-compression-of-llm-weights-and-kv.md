@@ -20,6 +20,7 @@ The GB200 measurements at batch 64 and the H100 operations-per-byte estimate are
 
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [Unfolding the Leech Lattice: Fused Multi-Shell Decoding and VRAM Layouts for 2-Bit LLM Weights](./unfolding-the-leech-lattice-fused-multi-shell-decoding-and-vram-layouts-for-2-bit.md) — Compare arithmetic required per compressed byte with measured reconstruction rates.
+- **Papers:** [GAAC: Lossless KV Compression for Bandwidth-Efficient LLM Inference on Personal Devices](./gaac-lossless-kv-compression-for-bandwidth-efficient-llm-inference-on-personal.md) — cited in references (arXiv:2610.38210)
 
 ---
 

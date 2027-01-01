@@ -22,6 +22,9 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [Pushing the Envelope of LLM Inference with Ultra-Low-Bit Quantized Models](./pushing-the-envelope-of-llm-inference-with-ultra-low-bit-quantized-models.md) — Relate packed weight layout to measured small-matrix execution cost.
 - [QUICK: Quantization-aware Interleaving and Conflict-free Kernel for efficient LLM inference](./quick-quantization-aware-interleaving-and-conflict-free-kernel-for-efficient-llm.md) — Relate packed weight layout to measured small-matrix execution cost.
+- **Papers:** [Extracting a Bit More from Microscaling Formats](./extracting-a-bit-more-from-microscaling-formats.md) — cites this paper (arXiv:2401.14112)
+- **Papers:** [Fast Matrix Multiplications for Lookup Table-Quantized LLMs](./fast-matrix-multiplications-for-lookup-table-quantized-llms.md) — cites this paper (arXiv:2401.14112)
+- **Papers:** [GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers](./gptq-accurate-post-training-quantization-for-generative-pre-trained-transformers.md) — cited in references (arXiv:2210.17323)
 
 ---
 

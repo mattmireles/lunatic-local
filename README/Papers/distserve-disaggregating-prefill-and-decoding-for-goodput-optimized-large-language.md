@@ -20,6 +20,10 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [Splitwise: Efficient Generative LLM Inference Using Phase Splitting](./splitwise-efficient-generative-llm-inference-using-phase-splitting.md) — Measure contention between prompt ingestion and generation.
+- **Papers:** [Hydra: Phase-Aware Workload Characterization of LLM Inference across Edge SoC Generations, Backends, and Quantization Levels](./2026-taherin-hydra-phase-aware-workload-characterization-llm.md) — cites this paper (arXiv:2401.09670)
+- **Papers:** [Decomposing Runtime, Kernel, and Quantization Speedups via a Matched FP16 Intermediate: A Hardware-Conditioned Case Study on Four NVIDIA RTX A5000 GPUs](./decomposing-runtime-kernel-and-quantization-speedups-via-a-matched-fp16-intermediate.md) — cites this paper (arXiv:2401.09670)
+- **Papers:** [LLM Query Scheduling with Prefix Reuse and Latency Constraints](./llm-query-scheduling-with-prefix-reuse-and-latency-constraints.md) — cites this paper (arXiv:2401.09670)
+- **Papers:** [MagicDec: Breaking the Latency-Throughput Tradeoff for Long Context Generation with Speculative Decoding](./magicdec-breaking-the-latency-throughput-tradeoff-for-long-context-generation.md) — cites this paper (arXiv:2401.09670)
 
 ---
 

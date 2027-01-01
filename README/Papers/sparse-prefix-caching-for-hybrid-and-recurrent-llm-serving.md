@@ -22,6 +22,19 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Marconi: Prefix Caching for the Era of Hybrid LLMs](./marconi-prefix-caching-for-the-era-of-hybrid-llms.md) — Compare the boundary required for an exact recurrent cache hit.
 - [Premix: Towards Optimal Caching for Hybrid LLM Serving](./premix-towards-optimal-caching-for-hybrid-llm-serving.md) — Compare the boundary required for an exact recurrent cache hit.
 - [Kimi K3: Open Frontier Intelligence](./kimi-k3-open-frontier-intelligence.md) — Relate sparse recurrent checkpoints to the available attention boundaries.
+- **Papers:** [FrontierReplay: Split-Free Exact Prefix Caching for Hybrid Language Models](./frontierreplay-split-free-exact-prefix-caching-for-hybrid-language-models.md) — cites this paper (arXiv:2605.05219)
+- **Papers:** [Just Let Linear States Forget the Distant Past: Prefix Caching via Suffix Replay for Hybrid LLMs](./just-let-linear-states-forget-the-distant-past-prefix-caching-via-suffix-replay-for.md) — cites this paper (arXiv:2605.05219)
+- **Papers:** [Native Dual Pools or Shared Paging? Memory Organization for Concurrent Hybrid LLM Serving](./native-dual-pools-or-shared-paging-memory-organization-for-concurrent-hybrid-llm.md) — cites this paper (arXiv:2605.05219)
+- **Papers:** [Obligo: Serving Hybrid LLM Agents via Recovery Obligations](./obligo-serving-hybrid-llm-agents-via-recovery-obligations.md) — cites this paper (arXiv:2605.05219)
+- **Papers:** [SinkState: On-the-Fly SVD of Recurrent States for Efficient Hybrid LLM Serving](./sinkstate-on-the-fly-svd-of-recurrent-states-for-efficient-hybrid-llm-serving.md) — cites this paper (arXiv:2605.05219)
+- **Papers:** [Splitwise: Efficient Generative LLM Inference Using Phase Splitting](./splitwise-efficient-generative-llm-inference-using-phase-splitting.md) — cited in references (arXiv:2311.18677)
+- **Papers:** [Preble: Efficient Distributed Prompt Scheduling for LLM Serving](./preble-efficient-distributed-prompt-scheduling-for-llm-serving.md) — cited in references (arXiv:2407.00023)
+- **Papers:** [ChunkAttention: Efficient Self-Attention with Prefix-Aware KV Cache and Two-Phase Partition](./chunkattention-efficient-self-attention-with-prefix-aware-kv-cache-and-two-phase.md) — cited in references (arXiv:2402.15220)
+- **Papers:** [SGLang: Efficient Execution of Structured Language Model Programs](./sglang-efficient-execution-of-structured-language-model-programs.md) — cited in references (arXiv:2312.07104)
+- **Papers:** [Tail-Replay: Escaping the Curse of Linear Attention in Prefix Caching for Hybrid LLMs](./tail-replay-escaping-the-curse-of-linear-attention-in-prefix-caching-for-hybrid-llms.md) — cites this paper (arXiv:2605.05219)
+- **Papers:** [Tandem: Serving Hybrid Linear-Attention GUI Agents on Mobile NPUs](./tandem-serving-hybrid-linear-attention-gui-agents-on-mobile-npus.md) — cites this paper (arXiv:2605.05219)
+- **Papers:** [Validating Hybrid-State Cache Recovery for GLM-5.3-Flash with vLLM and LMCache](./validating-hybrid-state-cache-recovery-for-glm-5-3-flash-with-vllm-and-lmcache.md) — cites this paper (arXiv:2605.05219)
+- **Papers:** [WEAVE: Compressing State Changes Along Native Evolution in Linear Attention LLMs](./weave-compressing-state-changes-along-native-evolution-in-linear-attention-llms.md) — cites this paper (arXiv:2605.05219)
 
 ---
 

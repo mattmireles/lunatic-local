@@ -21,6 +21,13 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [GAAC: Lossless KV Compression for Bandwidth-Efficient LLM Inference on Personal Devices](./gaac-lossless-kv-compression-for-bandwidth-efficient-llm-inference-on-personal.md) — Distinguish reduced KV traffic from the additional cost of reconstructing it.
 - [ScaleShift: Shifting Block Scales to Accelerate Decode Attention on NVFP4 KV Caches](./scaleshift-shifting-block-scales-to-accelerate-decode-attention-on-nvfp4-kv-caches.md) — Distinguish reduced KV traffic from the additional cost of reconstructing it.
+- **Papers:** [MARLIN: Mixed-Precision Auto-Regressive Parallel Inference on Large Language Models](./marlin-mixed-precision-auto-regressive-parallel-inference-on-large-language-models.md) — cited in references (arXiv:2408.11743)
+- **Papers:** [LiquidGEMM: Hardware-Efficient W4A8 GEMM Kernel for High-Performance LLM Serving](./liquidgemm-hardware-efficient-w4a8-gemm-kernel-for-high-performance-llm-serving.md) — cited in references (arXiv:2509.01229)
+- **Papers:** [QServe: W4A8KV4 Quantization and System Co-design for Efficient LLM Serving](./qserve-w4a8kv4-quantization-and-system-co-design-for-efficient-llm-serving.md) — cited in references (arXiv:2405.04532)
+- **Papers:** [FlashInfer: Efficient and Customizable Attention Engine for LLM Inference Serving](./flashinfer-efficient-and-customizable-attention-engine-for-llm-inference-serving.md) — cited in references (arXiv:2501.01005)
+- **Papers:** [Understanding and Mitigating Numerical Sources of Nondeterminism in LLM Inference](./understanding-and-mitigating-numerical-sources-of-nondeterminism-in-llm-inference.md) — cited in references (arXiv:2506.09501)
+- **Papers:** [SGLang: Efficient Execution of Structured Language Model Programs](./sglang-efficient-execution-of-structured-language-model-programs.md) — cited in references (arXiv:2312.07104)
+- **Papers:** [FOSCAR: Accelerating Decode Attention over 2- and 4-Bit KV Caches through Affine Folding](./foscar-accelerating-decode-attention-over-2-and-4-bit-kv-caches-through-affine.md) — cited in references (arXiv:2611.09722)
 
 ---
 

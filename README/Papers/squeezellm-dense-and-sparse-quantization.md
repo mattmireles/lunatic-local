@@ -22,6 +22,16 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [QUICK: Quantization-aware Interleaving and Conflict-free Kernel for efficient LLM inference](./quick-quantization-aware-interleaving-and-conflict-free-kernel-for-efficient-llm.md) — Relate packed weight layout to measured small-matrix execution cost.
 - [AWQ: Activation-aware Weight Quantization for On-Device LLM Compression and Acceleration](./awq-activation-aware-weight-quantization-for-on-device-llm-compression.md) — Relate packed weight layout to measured small-matrix execution cost.
+- **Papers:** [CurveTQ: Rotation-Free Trellis Quantization of LLM Weights via Curvature-Weighted Search](./curvetq-rotation-free-trellis-quantization-of-llm-weights-via-curvature-weighted.md) — cites this paper (arXiv:2306.07629)
+- **Papers:** [Extracting a Bit More from Microscaling Formats](./extracting-a-bit-more-from-microscaling-formats.md) — cites this paper (arXiv:2306.07629)
+- **Papers:** [Extreme Compression of Large Language Models via Additive Quantization](./extreme-compression-of-large-language-models-via-additive-quantization.md) — cites this paper (arXiv:2306.07629)
+- **Papers:** [Fast and Efficient 2-bit LLM Inference on GPU: 2/4/16-bit in a Weight Matrix with Asynchronous Dequantization](./fast-and-efficient-2-bit-llm-inference-on-gpu-2-4-16-bit-in.md) — cites this paper (arXiv:2306.07629)
+- **Papers:** [Fast Matrix Multiplications for Lookup Table-Quantized LLMs](./fast-matrix-multiplications-for-lookup-table-quantized-llms.md) — cites this paper (arXiv:2306.07629)
+- **Papers:** [LUT-GEMM: Quantized Matrix Multiplication based on LUTs for Efficient Inference in Large-Scale Generative Language Models](./lut-gemm-quantized-matrix-multiplication-based-on-luts-for-efficient-inference.md) — cites this paper (arXiv:2306.07629)
+- **Papers:** [Medusa: Simple LLM Inference Acceleration Framework with Multiple Decoding Heads](./medusa-simple-llm-inference-acceleration-framework-with-multiple-decoding-heads.md) — cites this paper (arXiv:2306.07629)
+- **Papers:** [MELTing Point: Mobile Evaluation of Language Transformers](./melting-point-mobile-evaluation-of-language-transformers.md) — cites this paper (arXiv:2306.07629)
+- **Papers:** [QuantSpec: Self-Speculative Decoding with Hierarchical Quantized KV Cache](./quantspec-self-speculative-decoding-with-hierarchical-quantized-kv-cache.md) — cites this paper (arXiv:2306.07629)
+- **Papers:** [Unfolding the Leech Lattice: Fused Multi-Shell Decoding and VRAM Layouts for 2-Bit LLM Weights](./unfolding-the-leech-lattice-fused-multi-shell-decoding-and-vram-layouts-for-2-bit.md) — cites this paper (arXiv:2306.07629)
 
 ---
 

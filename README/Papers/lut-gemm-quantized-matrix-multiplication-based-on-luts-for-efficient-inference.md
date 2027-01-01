@@ -21,6 +21,15 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [CodeGEMM: A Codebook-Centric Approach to Efficient GEMM in Quantized LLMs](./codegemm-a-codebook-centric-approach-to-efficient-gemm-in-quantized-llms.md) — Compare the cost of table lookup versus explicit dequantization.
 - [VQ-LLM: High-performance Code Generation for Vector Quantization Augmented LLM Inference](./vq-llm-high-performance-code-generation-for-vector-quantization-augmented-llm.md) — Compare the cost of table lookup versus explicit dequantization.
+- **Papers:** [Extreme Compression of Large Language Models via Additive Quantization](./extreme-compression-of-large-language-models-via-additive-quantization.md) — cites this paper (arXiv:2206.09557)
+- **Papers:** [Fast Matrix Multiplications for Lookup Table-Quantized LLMs](./fast-matrix-multiplications-for-lookup-table-quantized-llms.md) — cites this paper (arXiv:2206.09557)
+- **Papers:** [Hibana: Fast Agentic Inference on Unified-Memory Devices](./hibana-fast-agentic-inference-on-unified-memory-devices.md) — cites this paper (arXiv:2206.09557)
+- **Papers:** [SqueezeLLM: Dense-and-Sparse Quantization](./squeezellm-dense-and-sparse-quantization.md) — cited in references (arXiv:2306.07629)
+- **Papers:** [AWQ: Activation-aware Weight Quantization for On-Device LLM Compression and Acceleration](./awq-activation-aware-weight-quantization-for-on-device-llm-compression.md) — cited in references (arXiv:2306.00978)
+- **Papers:** [MixPE: Quantization and Hardware Co-design for Efficient LLM Inference](./mixpe-quantization-and-hardware-co-design-for-efficient-llm-inference.md) — cites this paper (arXiv:2206.09557)
+- **Papers:** [REST: Retrieval-Based Speculative Decoding](./rest-retrieval-based-speculative-decoding.md) — cites this paper (arXiv:2206.09557)
+- **Papers:** [T-MAN: Enabling End-to-End Low-Bit LLM Inference on NPUs via Unified Table Lookup](./t-man-enabling-end-to-end-low-bit-llm-inference-on-npus-via-unified.md) — cites this paper (arXiv:2206.09557)
+- **Papers:** [Unfolding the Leech Lattice: Fused Multi-Shell Decoding and VRAM Layouts for 2-Bit LLM Weights](./unfolding-the-leech-lattice-fused-multi-shell-decoding-and-vram-layouts-for-2-bit.md) — cites this paper (arXiv:2206.09557)
 
 ---
 

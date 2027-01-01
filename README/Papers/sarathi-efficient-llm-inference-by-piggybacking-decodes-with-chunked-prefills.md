@@ -21,6 +21,16 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [DeepSpeed-FastGen: High-throughput Text Generation for LLMs via MII and DeepSpeed-Inference](./deepspeed-fastgen-high-throughput-text-generation-for-llms-via-mii-and-deepspeed.md) — Compare chunk admission against the worst gap of an active decoder.
+- **Papers:** [BatchLLM: Optimizing Large Batched LLM Inference with Global Prefix Sharing and Throughput-oriented Token Batching](./batchllm-optimizing-large-batched-llm-inference-with-global-prefix-sharing.md) — cites this paper (arXiv:2308.16369)
+- **Papers:** [Benchmarking LLM Inference on Desktop-Scale NVIDIA Grace Blackwell Clusters](./benchmarking-llm-inference-on-desktop-scale-nvidia-grace-blackwell-clusters.md) — cites this paper (arXiv:2308.16369)
+- **Papers:** [CoDec: Prefix-Shared Decoding Kernel for LLMs](./codec-prefix-shared-decoding-kernel-for-llms.md) — cites this paper (arXiv:2308.16369)
+- **Papers:** [Cost-Efficient Large Language Model Serving for Multi-turn Conversations with CachedAttention](./cost-efficient-large-language-model-serving-for-multi-turn-conversations.md) — cites this paper (arXiv:2308.16369)
+- **Papers:** [EVA: Accelerating LLM Decoding via an Efficient Vector Quantization Architecture](./eva-accelerating-llm-decoding-via-an-efficient-vector-quantization-architecture.md) — cites this paper (arXiv:2308.16369)
+- **Papers:** [Inference without Interference: Disaggregate LLM Inference for Mixed Downstream Workloads](./inference-without-interference-disaggregate-llm-inference-for-mixed-downstream.md) — cites this paper (arXiv:2308.16369)
+- **Papers:** [KVBuffer: IO-aware Serving for Linear Attention](./kvbuffer-io-aware-serving-for-linear-attention.md) — cites this paper (arXiv:2308.16369)
+- **Papers:** [MemServe: Flexible Mem Pool for Building Disaggregated LLM Serving with Caching](./memserve-flexible-mem-pool-for-building-disaggregated-llm-serving-with-caching.md) — cites this paper (arXiv:2308.16369)
+- **Papers:** [SiblingAttention: Efficient Prefill-Decode Attention Parallelism via Tensor-Vector Specialization](./siblingattention-efficient-prefill-decode-attention-parallelism-via-tensor-vector.md) — cites this paper (arXiv:2308.16369)
+- **Papers:** [VelServe: Taming Decode Jitters in LLM Inference with Tail-Calibrated Scheduling](./velserve-taming-decode-jitters-in-llm-inference-with-tail-calibrated-scheduling.md) — cites this paper (arXiv:2308.16369)
 
 ---
 

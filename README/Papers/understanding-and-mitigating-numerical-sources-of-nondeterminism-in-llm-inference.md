@@ -21,6 +21,38 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — D · What sampling or numerical contract must verification preserve?
 - [CoRun: Padding is Simple and Efficient for Deterministic LLM Inference](./corun-padding-is-simple-and-efficient-for-deterministic-llm-inference.md) — Identify reductions that change when a batch or parallel layout changes.
 - [Deterministic Inference across Tensor Parallel Sizes That Eliminates Training-Inference Mismatch](./deterministic-inference-across-tensor-parallel-sizes-that-eliminates-training.md) — Identify reductions that change when a batch or parallel layout changes.
+- **Papers:** [God Does Not Play Dice: Enforcing Batch Invariance in Agentic Kernel Generation](./2026-bao-god-does-not-play-dice-enforcing.md) — cites this paper (DOI 10.52202/085713-5653)
+- **Papers:** [The Noise Floor of a Quantization Comparison: Engine, restart, batch and kernel drift, measured against 8-bit and 4-bit effects in two decision models](./2026-blagojevich-noise-floor-quantization-comparison-engine-restart.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [Bit-Exact AI Inference Verification Without Performance Tradeoffs](./2026-cankaya-bit-exact-ai-inference-verification-without.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [Deterministic LLM Inference Across GPU Kernels: Power-of-Two INT8 Quantization Scales and the Limits of Tolerance-Based Conformance](./2026-chen-deterministic-llm-inference-across-gpu-kernels.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [The Integer Alibi: Localizing Cross-Kernel Divergence in INT8-Quantized LLM Inference](./2026-chen-integer-alibi-localizing-cross-kernel-divergence.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [MarginGate: Sparse Margin-Triggered Verification for Batch-Invariant LLM Inference](./2026-chu-margingate-sparse-margin-triggered-verification-batch.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [Accuracy is not compatibility: two Evo 2 checkpoints hinge on one FP8 matrix multiplication](./2026-ding-accuracy-is-not-compatibility-two-evo.md) — cites this paper (DOI 10.52202/085713-5653)
+- **Papers:** [Beyond Reproducibility: Token Probabilities Expose Large Language Model Nondeterminism](./2026-fu-beyond-reproducibility-token-probabilities-expose-large.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [Same Query, Different Answer: Run-to-Run Variance in Semantic Query Processing](./2026-hassanzadeh-same-query-different-answer-run-run.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [Measure First: The Noise Floor of an Autonomous Research Loop Dominates Its Accept Rule](./2026-jalaian-measure-first-noise-floor-autonomous-research.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [When Budget Forcing Fails: Forced "Wait" Extensions Add Little Beyond the Token Cap and Run-to-Run Noise](./2026-leal-when-budget-forcing-fails-forced-wait.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [Re-feeding Is Not Replaying: Measuring Replay Noise in Counterfactual Token-Credit Estimation](./2026-matteson-re-feeding-is-not-replaying-measuring.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [Where Greedy Evaluation Noise Comes From: Request Order, Compile Cache, Device, and Server State in vLLM on Blackwell GPUs](./2026-md-where-greedy-evaluation-noise-comes-request.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [Hidden Measurement Error in LLM Pipelines Distorts Annotation, Evaluation, and Benchmarking](./2026-messing-hidden-measurement-error-llm-pipelines-distorts.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [Vosti: Specifying, Implementing, and Verifying Deterministic LLM Inference](./2026-qin-vosti-specifying-implementing-verifying-deterministic-llm.md) — cites this paper (DOI 10.52202/085713-5653)
+- **Papers:** [INT8 Quantization Makes ARM Edge Inference Dispatch-Invariant](./2026-romero-int8-quantization-makes-arm-edge-inference.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [RECLAIM: Can Agents Reproduce the Claims of Machine Learning Papers?](./2026-salunkhe-reclaim-can-agents-reproduce-claims-machine.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [Making every stage of medical device document assessment with large language models deterministic](./2026-suzuki-making-every-stage-medical-device-document.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [Kernel Contracts: A Specification Language for ML Kernel Correctness Across Heterogeneous Silicon](./2026-veit-kernel-contracts-specification-language-ml-kernel.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [Hidden Reliability Risks in Large Language Models: Systematic Identification of Precision-Induced Output Disagreements](./2026-wang-hidden-reliability-risks-large-language-models.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [NumericBridge: Mitigating Numerical Discrepancies in Existing GPU and NPU Stacks at Scale](./2026-xie-numericbridge-mitigating-numerical-discrepancies-existing-gpu.md) — cites this paper (DOI 10.52202/085713-5653)
+- **Papers:** [From Token Changes to Task Failures: Bit Flips in a Shared KV-Cache Block](./2026-yamamoto-token-changes-task-failures-bit-flips.md) — cites this paper (DOI 10.52202/085713-5653)
+- **Papers:** [The KL Divergence Is Never Negative, Except in PyTorch](./2026-yang-kl-divergence-is-never-negative-except.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [Taming Bitwise Behavior in GPU Kernels with Tensor Core: Black-Box Reconstruction, Compiler Enforcement, and Static Verification](./2026-yang-taming-bitwise-behavior-gpu-kernels-tensor.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [A Note on Non-Composability of Layerwise Approximate Verification for Neural Inference](./2026-zamir-note-non-composability-layerwise-approximate-verification.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [Same Model, Different People: Numerical Execution Contracts and the Reproducibility of Fairness Audits](./2026-zhang-same-model-different-people-numerical-execution.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [From Expert Reduction to Behavioral Divergence: Tracing Numerical State through Sparse MoE Inference](./2026-zhu-expert-reduction-behavioral-divergence-tracing-numerical.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [Evaluating Losslessness in Speculative Decoding Under Finite-Precision Inference](./evaluating-losslessness-in-speculative-decoding-under-finite-precision-inference.md) — cites this paper (DOI 10.52202/085713-5653)
+- **Papers:** [Faster than FP8 Without FP4 Hardware: 4-bit KV-Cache Decoding on Hopper GPUs](./faster-than-fp8-without-fp4-hardware-4-bit-kv-cache-decoding-on-hopper-gpus.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [Same Request, Different Answer: Quantization Amplifies Cache-Induced Divergence in LLM Serving](./same-request-different-answer-quantization-amplifies-cache-induced-divergence-in-llm.md) — cites this paper (arXiv:2506.09501)
+- **Papers:** [A Sober Look at Progress in Language Model Reasoning: Pitfalls and Paths to Reproducibility](./2025-hochlehnert-sober-look-progress-language-model-reasoning.md) — cited in references (arXiv:2504.07086)
+- **Papers:** [Vega-Fafnir: Is Greedy Decoding the Same Decoding? Where Rounding Noise in Speculative Verification Comes From and What Removing It Costs](./vega-fafnir-is-greedy-decoding-the-same-decoding-where-rounding-noise-in-speculative.md) — cites this paper (arXiv:2506.09501)
 
 ---
 

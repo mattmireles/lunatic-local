@@ -23,6 +23,18 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Plan 001](../Plans/001-inference-throughput-and-latency-plan.md) — Place and evict recurrent checkpoints when attention blocks alone cannot resume a prefix.
 - [Prefix cache debugging](../Notes/prefix-cache.md) — compare cache identity and restored state against a cold continuation.
 - [Sparse Prefix Caching for Hybrid and Recurrent LLM Serving](./sparse-prefix-caching-for-hybrid-and-recurrent-llm-serving.md) — Compare the boundary required for an exact recurrent cache hit.
+- **Papers:** [Fail-Closed Lowering of Resident KV Claims onto LLM Serving Runtimes](./2026-stepanek-fail-closed-lowering-resident-kv-claims.md) — cites this paper (arXiv:2411.19379)
+- **Papers:** [Baton: Cross-Model Cache Reuse for Hybrid Language Models](./baton-cross-model-cache-reuse-for-hybrid-language-models.md) — cites this paper (arXiv:2411.19379)
+- **Papers:** [CrossReplay: Prefix Caching Across Hybrid Language Models](./crossreplay-prefix-caching-across-hybrid-language-models.md) — cites this paper (arXiv:2411.19379)
+- **Papers:** [Jenga: Effective Memory Management for Serving LLM with Heterogeneity](./jenga-effective-memory-management-for-serving-llm-with-heterogeneity.md) — cites this paper (arXiv:2411.19379)
+- **Papers:** [Just Let Linear States Forget the Distant Past: Prefix Caching via Suffix Replay for Hybrid LLMs](./just-let-linear-states-forget-the-distant-past-prefix-caching-via-suffix-replay-for.md) — cites this paper (arXiv:2411.19379)
+- **Papers:** [LinearKV: One Cached State Suffices for Position-Independent Caching in Hybrid LLMs](./linearkv-one-cached-state-suffices-for-position-independent-caching-in-hybrid-llms.md) — cites this paper (arXiv:2411.19379)
+- **Papers:** [LumoTree: Path-Parallel Speculative Verification for Hybrid Language Models](./lumotree-path-parallel-speculative-verification-for-hybrid-language-models.md) — cites this paper (arXiv:2411.19379)
+- **Papers:** [Shallow Encoding Emits Deep Memories](./shallow-encoding-emits-deep-memories.md) — cites this paper (arXiv:2411.19379)
+- **Papers:** [SinkState: On-the-Fly SVD of Recurrent States for Efficient Hybrid LLM Serving](./sinkstate-on-the-fly-svd-of-recurrent-states-for-efficient-hybrid-llm-serving.md) — cites this paper (arXiv:2411.19379)
+- **Papers:** [Spool: Low-Latency Streaming Inference for Hybrid Vision-Language Models](./spool-low-latency-streaming-inference-for-hybrid-vision-language-models.md) — cites this paper (arXiv:2411.19379)
+- **Papers:** [StateCake: Compiling Versioned Recurrent State for Branched LLM Inference](./statecake-compiling-versioned-recurrent-state-for-branched-llm-inference.md) — cites this paper (arXiv:2411.19379)
+- **Papers:** [Tail-Replay: Escaping the Curse of Linear Attention in Prefix Caching for Hybrid LLMs](./tail-replay-escaping-the-curse-of-linear-attention-in-prefix-caching-for-hybrid-llms.md) — cites this paper (arXiv:2411.19379)
 
 ---
 

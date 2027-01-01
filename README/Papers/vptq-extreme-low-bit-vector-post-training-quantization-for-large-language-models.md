@@ -21,6 +21,12 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [Extreme Compression of Large Language Models via Additive Quantization](./extreme-compression-of-large-language-models-via-additive-quantization.md) — Compare the cost of table lookup versus explicit dequantization.
 - [Any-Precision LLM: Low-Cost Deployment of Multiple, Different-Sized LLMs](./any-precision-llm-low-cost-deployment-of-multiple-different-sized-llms.md) — Compare the cost of table lookup versus explicit dequantization.
+- **Papers:** [CodeGEMM: A Codebook-Centric Approach to Efficient GEMM in Quantized LLMs](./codegemm-a-codebook-centric-approach-to-efficient-gemm-in-quantized-llms.md) — cites this paper (arXiv:2409.17066)
+- **Papers:** [CurveTQ: Rotation-Free Trellis Quantization of LLM Weights via Curvature-Weighted Search](./curvetq-rotation-free-trellis-quantization-of-llm-weights-via-curvature-weighted.md) — cites this paper (arXiv:2409.17066)
+- **Papers:** [EVA: Accelerating LLM Decoding via an Efficient Vector Quantization Architecture](./eva-accelerating-llm-decoding-via-an-efficient-vector-quantization-architecture.md) — cites this paper (arXiv:2409.17066)
+- **Papers:** [Unfolding the Leech Lattice: Fused Multi-Shell Decoding and VRAM Layouts for 2-Bit LLM Weights](./unfolding-the-leech-lattice-fused-multi-shell-decoding-and-vram-layouts-for-2-bit.md) — cites this paper (arXiv:2409.17066)
+- **Papers:** [AWQ: Activation-aware Weight Quantization for On-Device LLM Compression and Acceleration](./awq-activation-aware-weight-quantization-for-on-device-llm-compression.md) — cited in references (arXiv:2306.00978)
+- **Papers:** [XOR-Trellis: Ultra-Low-Complexity Dequantization and Curvature-Aware Hadamard-Free LLM Quantization](./xor-trellis-ultra-low-complexity-dequantization-and-curvature-aware-hadamard-free.md) — cites this paper (arXiv:2409.17066)
 
 ---
 

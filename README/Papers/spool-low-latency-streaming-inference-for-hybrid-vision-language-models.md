@@ -22,6 +22,10 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — A · Which state must survive restoration or rollback?
 - [ReSink: Why Retaining Recurrent State Breaks Attention Sinks in Hybrid LLM](./resink-why-retaining-recurrent-state-breaks-attention-sinks-in-hybrid-llm.md) — Compare recovery requirements after eviction across different attention windows.
 - [AnchorKV: Lossless Key-Value Cache Reconstruction from Layer-Sparse Residual Anchors](./anchorkv-lossless-key-value-cache-reconstruction-from-layer-sparse-residual-anchors.md) — Compare recovery requirements after eviction across different attention windows.
+- **Papers:** [GateSight: Recurrent Memory Anticipates Attention Memory for Query-Agnostic KV Eviction in Hybrid LLMs](./gatesight-recurrent-memory-anticipates-attention-memory-for-query-agnostic-kv.md) — cited in references (arXiv:2610.14754)
+- **Papers:** [ReplaySSM: Cache SSM Inputs, Not State](./replayssm-cache-ssm-inputs-not-state.md) — cited in references (arXiv:2610.13778)
+- **Papers:** [Tail-Replay: Escaping the Curse of Linear Attention in Prefix Caching for Hybrid LLMs](./tail-replay-escaping-the-curse-of-linear-attention-in-prefix-caching-for-hybrid-llms.md) — cited in references (arXiv:2608.30310)
+- **Papers:** [Marconi: Prefix Caching for the Era of Hybrid LLMs](./marconi-prefix-caching-for-the-era-of-hybrid-llms.md) — cited in references (arXiv:2411.19379)
 
 ---
 

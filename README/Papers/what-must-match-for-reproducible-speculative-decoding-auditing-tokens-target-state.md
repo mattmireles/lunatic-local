@@ -20,6 +20,12 @@ The manuscript is a Research Square preprint. Figure graphics and image-only tab
 
 - [Paper index](./README.md) — D · What sampling or numerical contract must verification preserve?
 - [Evaluating Losslessness in Speculative Decoding Under Finite-Precision Inference](./evaluating-losslessness-in-speculative-decoding-under-finite-precision-inference.md) — Check reproducibility beyond a one-token or aggregate throughput comparison.
+- **Papers:** [Coupling without Communication and Drafter-Invariant Speculative Decoding](./coupling-without-communication-and-drafter-invariant-speculative-decoding.md) — cited in references (arXiv:2408.07978)
+- **Papers:** [LLM-42: Enabling Determinism in LLM Inference with Verified Speculation](./llm-42-enabling-determinism-in-llm-inference-with-verified-speculation.md) — cited in references (arXiv:2601.17768)
+- **Papers:** [EAGLE-3: Scaling up Inference Acceleration of Large Language Models via Training-Time Test](./eagle-3-scaling-up-inference-acceleration-of-large-language-models-via-training-time.md) — cited in references (arXiv:2503.01840)
+- **Papers:** [Vosti: Specifying, Implementing, and Verifying Deterministic LLM Inference](./2026-qin-vosti-specifying-implementing-verifying-deterministic-llm.md) — cited in references (arXiv:2609.38981)
+- **Papers:** [SamePath: Full-Stack Deterministic LLM Inference Across GPU Generations and Vendors](./samepath-full-stack-deterministic-llm-inference-across-gpu-generations-and-vendors.md) — cited in references (arXiv:2612.11575)
+- **Papers:** [Correctness Forensics for Batch Speculative Decoding: Diagnosing the Ragged Tensor Problem](./correctness-forensics-for-batch-speculative-decoding-diagnosing-the-ragged-tensor.md) — cited in references (arXiv:2510.22876)
 
 ---
 

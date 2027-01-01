@@ -21,6 +21,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — F · How many useful tokens does a proposal buy after all its costs?
 - [REST: Retrieval-Based Speculative Decoding](./rest-retrieval-based-speculative-decoding.md) — Compare supplied text and retrieval as sources of draft spans.
 - [Hybrid Spark: Adaptive Speculative Decoding That Lets the Content Choose the Drafter](./hybrid-spark-adaptive-speculative-decoding-that-lets-the-content-choose-the-drafter.md) — Compare supplied text and retrieval as sources of draft spans.
+- **Papers:** [Break the Sequential Dependency of LLM Inference Using Lookahead Decoding](./break-the-sequential-dependency-of-llm-inference-using-lookahead-decoding.md) — cited in references (arXiv:2402.02057)
 
 ---
 

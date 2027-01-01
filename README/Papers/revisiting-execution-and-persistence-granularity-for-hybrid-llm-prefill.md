@@ -21,6 +21,9 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [CacheFlow: Efficient LLM Serving via Automated 3D-Parallel KV Cache Restoration](./cacheflow-efficient-llm-serving-via-automated-3d-parallel-kv-cache-restoration.md) — Compare reuse value with the cost of storing or restoring a prefix.
 - [The Convexity Law of Prefix Caching: The Price of Prefix-Closure, Throughput-Tail-Latency Tradeoffs, and Competitive Eviction](./the-convexity-law-of-prefix-caching-the-price-of-prefix-closure-throughput-tail.md) — Compare reuse value with the cost of storing or restoring a prefix.
+- **Papers:** [Inference without Interference: Disaggregate LLM Inference for Mixed Downstream Workloads](./inference-without-interference-disaggregate-llm-inference-for-mixed-downstream.md) — cited in references (arXiv:2401.11181)
+- **Papers:** [PrefixChain: Compact Prefix Caching for Hybrid LLMs](./prefixchain-compact-prefix-caching-for-hybrid-llms.md) — cited in references (arXiv:2611.40264)
+- **Papers:** [StateCake: Compiling Versioned Recurrent State for Branched LLM Inference](./statecake-compiling-versioned-recurrent-state-for-branched-llm-inference.md) — cited in references (arXiv:2612.14411)
 
 ---
 

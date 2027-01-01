@@ -22,6 +22,12 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — B · What can concurrent requests share without delaying active streams?
 - [MemServe: Flexible Mem Pool for Building Disaggregated LLM Serving with Caching](./memserve-flexible-mem-pool-for-building-disaggregated-llm-serving-with-caching.md) — Compare prefix locality with readiness, load balance and latency constraints.
 - [Preble: Efficient Distributed Prompt Scheduling for LLM Serving](./preble-efficient-distributed-prompt-scheduling-for-llm-serving.md) — Compare prefix locality with readiness, load balance and latency constraints.
+- **Papers:** [AgentReplay: Token-Wise Trace Replay Is Essential for Fair Serving System Performance Benchmarking](./2026-pan-agentreplay-token-wise-trace-replay-is.md) — cites this paper (arXiv:2412.03594)
+- **Papers:** [SARATHI: Efficient LLM Inference by Piggybacking Decodes with Chunked Prefills](./sarathi-efficient-llm-inference-by-piggybacking-decodes-with-chunked-prefills.md) — cited in references (arXiv:2308.16369)
+- **Papers:** [GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers](./gptq-accurate-post-training-quantization-for-generative-pre-trained-transformers.md) — cited in references (arXiv:2210.17323)
+- **Papers:** [DeepSpeed-FastGen: High-throughput Text Generation for LLMs via MII and DeepSpeed-Inference](./deepspeed-fastgen-high-throughput-text-generation-for-llms-via-mii-and-deepspeed.md) — cited in references (arXiv:2401.08671)
+- **Papers:** [CoDec: Prefix-Shared Decoding Kernel for LLMs](./codec-prefix-shared-decoding-kernel-for-llms.md) — cites this paper (arXiv:2412.03594)
+- **Papers:** [Requests of a Feather Must Flock Together: Batch Size vs. Prefix Homogeneity in LLM Inference](./requests-of-a-feather-must-flock-together-batch-size-vs-prefix-homogeneity-in-llm.md) — cites this paper (arXiv:2412.03594)
 
 ---
 

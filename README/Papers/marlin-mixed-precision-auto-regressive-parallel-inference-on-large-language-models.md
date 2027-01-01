@@ -21,6 +21,22 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [APEX4: Efficient Pure W4A4 LLM Inference via Intra-SM Compute Rebalancing](./apex4-efficient-pure-w4a4-llm-inference-via-intra-sm-compute-rebalancing.md) — Compare load costs with unpack, scale and occupancy limits.
 - [StreamDQ: Near-Memory Weight DeQuantization in Custom HBM for Scalable AI Inference Acceleration](./streamdq-near-memory-weight-dequantization-in-custom-hbm-for-scalable-ai-inference.md) — Compare load costs with unpack, scale and occupancy limits.
+- **Papers:** [Stacking LLM Inference Optimizations: When Individual Speedups Fail to Combine](./2026-billah-stacking-llm-inference-optimizations-when-individual.md) — cites this paper (DOI 10.1145/3710848.3710871)
+- **Papers:** [AutoMegaKernel: A Statically-Checked Agent Harness for Self-Retargeting Megakernel Synthesis](./2026-jaber-automegakernel-statically-checked-agent-harness-self.md) — cites this paper (arXiv:2408.11743)
+- **Papers:** [Twice as Fast, Until It Isn't: Quantized Serving of Mid-Size Open LLMs](./2026-kadvani-twice-fast-until-it-isn-t.md) — cites this paper (DOI 10.1145/3710848.3710871)
+- **Papers:** [Route-Block Membership Selects Packed-AWQ Arithmetic: A Controlled Single-Fixture Mechanism Study](./2026-stepanek-route-block-membership-selects-packed-awq.md) — cites this paper (arXiv:2408.11743)
+- **Papers:** [Decomposing Runtime, Kernel, and Quantization Speedups via a Matched FP16 Intermediate: A Hardware-Conditioned Case Study on Four NVIDIA RTX A5000 GPUs](./decomposing-runtime-kernel-and-quantization-speedups-via-a-matched-fp16-intermediate.md) — cites this paper (arXiv:2408.11743)
+- **Papers:** [Evaluating the Applicability of LLM Inference Optimizations on Apple Silicon](./evaluating-the-applicability-of-llm-inference-optimizations-on-apple-silicon.md) — cites this paper (arXiv:2408.11743)
+- **Papers:** [Extracting a Bit More from Microscaling Formats](./extracting-a-bit-more-from-microscaling-formats.md) — cites this paper (DOI 10.1145/3710848.3710871)
+- **Papers:** [Fast Matrix Multiplications for Lookup Table-Quantized LLMs](./fast-matrix-multiplications-for-lookup-table-quantized-llms.md) — cites this paper (arXiv:2408.11743)
+- **Papers:** [Faster than FP8 Without FP4 Hardware: 4-bit KV-Cache Decoding on Hopper GPUs](./faster-than-fp8-without-fp4-hardware-4-bit-kv-cache-decoding-on-hopper-gpus.md) — cites this paper (arXiv:2408.11743)
+- **Papers:** [FLASHLight: Preserving Accepted Prefixes in Low-Bit Speculative Decoding](./flashlight-preserving-accepted-prefixes-in-low-bit-speculative-decoding.md) — cites this paper (DOI 10.1145/3710848.3710871)
+- **Papers:** [FOSCAR: Accelerating Decode Attention over 2- and 4-Bit KV Caches through Affine Folding](./foscar-accelerating-decode-attention-over-2-and-4-bit-kv-caches-through-affine.md) — cites this paper (DOI 10.1145/3710848.3710871)
+- **Papers:** [Integer-Exact Microscaling: Accurate 4-Bit Weight Formats for INT8 Matrix Units](./integer-exact-microscaling-accurate-4-bit-weight-formats-for-int8-matrix-units.md) — cites this paper (arXiv:2408.11743)
+- **Papers:** [Extreme Compression of Large Language Models via Additive Quantization](./extreme-compression-of-large-language-models-via-additive-quantization.md) — cited in references (arXiv:2401.06118)
+- **Papers:** [GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers](./gptq-accurate-post-training-quantization-for-generative-pre-trained-transformers.md) — cited in references (arXiv:2210.17323)
+- **Papers:** [AWQ: Activation-aware Weight Quantization for On-Device LLM Compression and Acceleration](./awq-activation-aware-weight-quantization-for-on-device-llm-compression.md) — cited in references (arXiv:2306.00978)
+- **Papers:** [Unfolding the Leech Lattice: Fused Multi-Shell Decoding and VRAM Layouts for 2-Bit LLM Weights](./unfolding-the-leech-lattice-fused-multi-shell-decoding-and-vram-layouts-for-2-bit.md) — cites this paper (arXiv:2408.11743)
 
 ---
 

@@ -22,6 +22,14 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — D · What sampling or numerical contract must verification preserve?
 - [Understanding and Mitigating Numerical Sources of Nondeterminism in LLM Inference](./understanding-and-mitigating-numerical-sources-of-nondeterminism-in-llm-inference.md) — Identify reductions that change when a batch or parallel layout changes.
 - [Padding-Aware Adaptive Speculative Decoding for Efficient Deterministic LLM Serving](./padding-aware-adaptive-speculative-decoding-for-efficient-deterministic-llm-serving.md) — Identify reductions that change when a batch or parallel layout changes.
+- **Papers:** [FoldAttention: Declared-Reference Softmax for Fast Decode and Deterministic Backward](./2026-achanta-foldattention-declared-reference-softmax-fast-decode.md) — cites this paper (arXiv:2511.17826)
+- **Papers:** [Deterministic LLM Inference Across GPU Kernels: Power-of-Two INT8 Quantization Scales and the Limits of Tolerance-Based Conformance](./2026-chen-deterministic-llm-inference-across-gpu-kernels.md) — cites this paper (arXiv:2511.17826)
+- **Papers:** [The Integer Alibi: Localizing Cross-Kernel Divergence in INT8-Quantized LLM Inference](./2026-chen-integer-alibi-localizing-cross-kernel-divergence.md) — cites this paper (arXiv:2511.17826)
+- **Papers:** [MarginGate: Sparse Margin-Triggered Verification for Batch-Invariant LLM Inference](./2026-chu-margingate-sparse-margin-triggered-verification-batch.md) — cites this paper (arXiv:2511.17826)
+- **Papers:** [AgentReplay: Token-Wise Trace Replay Is Essential for Fair Serving System Performance Benchmarking](./2026-pan-agentreplay-token-wise-trace-replay-is.md) — cites this paper (arXiv:2511.17826)
+- **Papers:** [Making every stage of medical device document assessment with large language models deterministic](./2026-suzuki-making-every-stage-medical-device-document.md) — cites this paper (arXiv:2511.17826)
+- **Papers:** [MoE Pretraining:Parallelism Layout Changes the Model, Not Quality](./2026-xin-moe-pretraining-parallelism-layout-changes-model.md) — cites this paper (arXiv:2511.17826)
+- **Papers:** [The Calibration Forward Is Part of the Artifact: Build Nondeterminism and Calibration-Execution Sensitivity in Weight-Only LLM Quantization](./2026-zhao-calibration-forward-is-part-artifact-build.md) — cites this paper (arXiv:2511.17826)
 
 ---
 

@@ -22,6 +22,8 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Prefix cache debugging](../Notes/prefix-cache.md) — compare cache identity and restored state against a cold continuation.
 - [GDNShift: Bitwise Consistency and Performance Trade-offs in Live Migration of Gated DeltaNet Requests](./gdnshift-bitwise-consistency-and-performance-trade-offs-in-live-migration-of-gated.md) — Test the next steps after a handoff, rejection or rollback.
 - [Callo: Serving Cache-Miss Requests with Speculative Decoding on Invalidated KV under Prefill-Decode Disaggregation](./callo-serving-cache-miss-requests-with-speculative-decoding-on-invalidated-kv-under.md) — Distinguish invalidating a prefix from reusing it only as draft evidence.
+- **Papers:** [Execution-State Capsules: Graph-Bound Execution-State Checkpoint and Restore for Low-Latency, Small-Batch, On-Device Physical-AI Serving](./execution-state-capsules-graph-bound-execution-state-checkpoint-and-restore-for-low.md) — cited in references (arXiv:2606.20537)
+- **Papers:** [Continuous Discovery of Vulnerabilities in LLM Serving Systems with Fuzzing](./2026-zhao-continuous-discovery-vulnerabilities-llm-serving-systems.md) — cited in references (arXiv:2605.11202)
 
 ---
 

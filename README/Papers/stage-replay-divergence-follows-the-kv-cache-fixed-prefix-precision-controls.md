@@ -21,6 +21,9 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — A · Which state must survive restoration or rollback?
 - [Same Request, Different Answer: Quantization Amplifies Cache-Induced Divergence in LLM Serving](./same-request-different-answer-quantization-amplifies-cache-induced-divergence-in-llm.md) — Check numerical agreement between retained KV and fresh prefill.
 - [KV-Fold: Beyond Chunked Prefill with Manipulable KV State](./kv-fold-beyond-chunked-prefill-with-manipulable-kv-state.md) — Check numerical agreement between retained KV and fresh prefill.
+- **Papers:** [The Illusion of Equivalence: Systematic FP16 Divergence in KV-Cached Autoregressive Inference](./2026-chodavarapu-illusion-equivalence-systematic-fp16-divergence-kv.md) — cited in references (arXiv:2604.15409)
+- **Papers:** [MarginGate: Sparse Margin-Triggered Verification for Batch-Invariant LLM Inference](./2026-chu-margingate-sparse-margin-triggered-verification-batch.md) — cited in references (arXiv:2605.30218)
+- **Papers:** [Re-feeding Is Not Replaying: Measuring Replay Noise in Counterfactual Token-Credit Estimation](./2026-matteson-re-feeding-is-not-replaying-measuring.md) — cited in references (arXiv:2606.15621)
 
 ---
 

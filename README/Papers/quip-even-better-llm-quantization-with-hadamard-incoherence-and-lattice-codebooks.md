@@ -21,6 +21,15 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 
 - [Paper index](./README.md) — E · Which operations keep useful traffic below the streaming rate?
 - [GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers](./gptq-accurate-post-training-quantization-for-generative-pre-trained-transformers.md) — Compare quantization decisions separately from the cost of running the compressed weights.
+- **Papers:** [Deterministic, Reproducible Inference in Exact Integer Arithmetic, and Verifiable Distributed Inference as Its Consequence](./2026-karim-deterministic-reproducible-inference-exact-integer-arithmetic.md) — cites this paper (arXiv:2402.04396)
+- **Papers:** [CodeGEMM: A Codebook-Centric Approach to Efficient GEMM in Quantized LLMs](./codegemm-a-codebook-centric-approach-to-efficient-gemm-in-quantized-llms.md) — cites this paper (arXiv:2402.04396)
+- **Papers:** [CurveTQ: Rotation-Free Trellis Quantization of LLM Weights via Curvature-Weighted Search](./curvetq-rotation-free-trellis-quantization-of-llm-weights-via-curvature-weighted.md) — cites this paper (arXiv:2402.04396)
+- **Papers:** [EVA: Accelerating LLM Decoding via an Efficient Vector Quantization Architecture](./eva-accelerating-llm-decoding-via-an-efficient-vector-quantization-architecture.md) — cites this paper (arXiv:2402.04396)
+- **Papers:** [Extracting a Bit More from Microscaling Formats](./extracting-a-bit-more-from-microscaling-formats.md) — cites this paper (arXiv:2402.04396)
+- **Papers:** [Fast Matrix Multiplications for Lookup Table-Quantized LLMs](./fast-matrix-multiplications-for-lookup-table-quantized-llms.md) — cites this paper (arXiv:2402.04396)
+- **Papers:** [Unfolding the Leech Lattice: Fused Multi-Shell Decoding and VRAM Layouts for 2-Bit LLM Weights](./unfolding-the-leech-lattice-fused-multi-shell-decoding-and-vram-layouts-for-2-bit.md) — cites this paper (arXiv:2402.04396)
+- **Papers:** [VQ-LLM: High-performance Code Generation for Vector Quantization Augmented LLM Inference](./vq-llm-high-performance-code-generation-for-vector-quantization-augmented-llm.md) — cites this paper (arXiv:2402.04396)
+- **Papers:** [When Quantization Is Free: An int4 KV Cache That Outruns fp16 on Apple Silicon](./when-quantization-is-free-an-int4-kv-cache-that-outruns-fp16-on-apple-silicon.md) — cites this paper (arXiv:2402.04396)
 
 ---
 

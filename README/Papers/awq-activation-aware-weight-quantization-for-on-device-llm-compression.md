@@ -22,6 +22,31 @@ This is the ten-author MLSys manuscript (v6), not the six-author GetMobile artic
 - [SqueezeLLM: Dense-and-Sparse Quantization](./squeezellm-dense-and-sparse-quantization.md) — Relate packed weight layout to measured small-matrix execution cost.
 - [Practical activation sparsity for quantized LLMs on personal devices](./practical-activation-sparsity-for-quantized-llms-on-personal-devices.md) — Relate packed weight layout to measured small-matrix execution cost.
 - [GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers](./gptq-accurate-post-training-quantization-for-generative-pre-trained-transformers.md) — Compare quantization decisions separately from the cost of running the compressed weights.
+- **Papers:** [When Budget Forcing Fails: Forced "Wait" Extensions Add Little Beyond the Token Cap and Run-to-Run Noise](./2026-leal-when-budget-forcing-fails-forced-wait.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [RECLAIM: Can Agents Reproduce the Claims of Machine Learning Papers?](./2026-salunkhe-reclaim-can-agents-reproduce-claims-machine.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [Assayer: Aggressive Compilation, Conservative Release for Tool-Using LLM Agents on Edge Devices](./2026-seth-assayer-aggressive-compilation-conservative-release-tool.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [Route-Block Membership Selects Packed-AWQ Arithmetic: A Controlled Single-Fixture Mechanism Study](./2026-stepanek-route-block-membership-selects-packed-awq.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [The Calibration Forward Is Part of the Artifact: Build Nondeterminism and Calibration-Execution Sensitivity in Weight-Only LLM Quantization](./2026-zhao-calibration-forward-is-part-artifact-build.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [CurveTQ: Rotation-Free Trellis Quantization of LLM Weights via Curvature-Weighted Search](./curvetq-rotation-free-trellis-quantization-of-llm-weights-via-curvature-weighted.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [Decomposing Runtime, Kernel, and Quantization Speedups via a Matched FP16 Intermediate: A Hardware-Conditioned Case Study on Four NVIDIA RTX A5000 GPUs](./decomposing-runtime-kernel-and-quantization-speedups-via-a-matched-fp16-intermediate.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [Extracting a Bit More from Microscaling Formats](./extracting-a-bit-more-from-microscaling-formats.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [Extreme Compression of Large Language Models via Additive Quantization](./extreme-compression-of-large-language-models-via-additive-quantization.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [Fast and Efficient 2-bit LLM Inference on GPU: 2/4/16-bit in a Weight Matrix with Asynchronous Dequantization](./fast-and-efficient-2-bit-llm-inference-on-gpu-2-4-16-bit-in.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [Fast Matrix Multiplications for Lookup Table-Quantized LLMs](./fast-matrix-multiplications-for-lookup-table-quantized-llms.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [Fast NF4 Dequantization Kernels for Large Language Model Inference](./fast-nf4-dequantization-kernels-for-large-language-model-inference.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [Joint KV-Cache and Recurrent-State Quantization in Hybrid Linear-Attention LLMs](./joint-kv-cache-and-recurrent-state-quantization-in-hybrid-linear-attention-llms.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [Lossless but Not Free: An Empirical Anatomy of Speculative Decoding on Consumer Hardware](./lossless-but-not-free-an-empirical-anatomy-of-speculative-decoding-on-consumer.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [LUT-GEMM: Quantized Matrix Multiplication based on LUTs for Efficient Inference in Large-Scale Generative Language Models](./lut-gemm-quantized-matrix-multiplication-based-on-luts-for-efficient-inference.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [MARLIN: Mixed-Precision Auto-Regressive Parallel Inference on Large Language Models](./marlin-mixed-precision-auto-regressive-parallel-inference-on-large-language-models.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [Medusa: Simple LLM Inference Acceleration Framework with Multiple Decoding Heads](./medusa-simple-llm-inference-acceleration-framework-with-multiple-decoding-heads.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [MELTing Point: Mobile Evaluation of Language Transformers](./melting-point-mobile-evaluation-of-language-transformers.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [RelayAttention for Efficient Large Language Model Serving with Long System Prompts](./relayattention-for-efficient-large-language-model-serving-with-long-system-prompts.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [Sequoia: Scalable and Robust Speculative Decoding](./sequoia-scalable-and-robust-speculative-decoding.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [SGLang: Efficient Execution of Structured Language Model Programs](./sglang-efficient-execution-of-structured-language-model-programs.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [SinkState: On-the-Fly SVD of Recurrent States for Efficient Hybrid LLM Serving](./sinkstate-on-the-fly-svd-of-recurrent-states-for-efficient-hybrid-llm-serving.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [Unfolding the Leech Lattice: Fused Multi-Shell Decoding and VRAM Layouts for 2-Bit LLM Weights](./unfolding-the-leech-lattice-fused-multi-shell-decoding-and-vram-layouts-for-2-bit.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [VPTQ: Extreme Low-bit Vector Post-Training Quantization for Large Language Models](./vptq-extreme-low-bit-vector-post-training-quantization-for-large-language-models.md) — cites this paper (arXiv:2306.00978)
+- **Papers:** [When Quantization Is Free: An int4 KV Cache That Outruns fp16 on Apple Silicon](./when-quantization-is-free-an-int4-kv-cache-that-outruns-fp16-on-apple-silicon.md) — cites this paper (arXiv:2306.00978)
 
 ---
 

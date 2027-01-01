@@ -21,6 +21,7 @@ Figure graphics and image-only tables may be absent or flattened. Check the sour
 - [Paper index](./README.md) — F · How many useful tokens does a proposal buy after all its costs?
 - [Sequoia: Scalable and Robust Speculative Decoding](./sequoia-scalable-and-robust-speculative-decoding.md) — Charge each extra branch to a fixed proposal and verification budget.
 - [The Budget Decides the Drafter: Cross-Entropy Rates for Speculative Decoding](./the-budget-decides-the-drafter-cross-entropy-rates-for-speculative-decoding.md) — Charge each extra branch to a fixed proposal and verification budget.
+- **Papers:** [PlateauTree: Hardware-Tile-Aligned Draft-Tree Speculative Decoding on Ascend NPUs](./plateautree-hardware-tile-aligned-draft-tree-speculative-decoding-on-ascend-npus.md) — cites this paper (arXiv:2609.24698)
 
 ---
 
