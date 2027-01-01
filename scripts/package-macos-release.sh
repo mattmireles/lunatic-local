@@ -67,8 +67,12 @@ for bin in "${BINS[@]}"; do
     minos_exceeds() {
       awk -v g="$1" -v r="$2" 'BEGIN{
         split(g, a, "."); split(r, b, ".");
-        gm = a[1] + 0; gn = a[2] + 0; rm = b[1] + 0; rn = b[2] + 0;
-        exit !(gm > rm || (gm == rm && gn > rn))
+        for (i = 1; i <= 3; i++) {
+          gv = a[i] + 0; rv = b[i] + 0;
+          if (gv > rv) exit 0;
+          if (gv < rv) exit 1;
+        }
+        exit 1
       }'
     }
     if minos_exceeds "${minos}" "${CHECK_MACOS_MIN}"; then

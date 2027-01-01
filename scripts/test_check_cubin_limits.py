@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for scripts/check-cubin-limits.py and package-macos-release.sh minos check."""
 
-import os
+import importlib.util
 import stat
 import subprocess
 import sys
@@ -10,10 +10,10 @@ import unittest
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPTS))
-import importlib.util
+SCRIPT_PATH = SCRIPTS / "check-cubin-limits.py"
+PKG_SCRIPT = SCRIPTS / "package-macos-release.sh"
 
-spec = importlib.util.spec_from_file_location("check_cubin_limits", SCRIPTS / "check-cubin-limits.py")
+spec = importlib.util.spec_from_file_location("check_cubin_limits", SCRIPT_PATH)
 ccl = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ccl)
 
@@ -34,14 +34,18 @@ Resource usage:
 """
 
 
+def write_exec(path: Path, body: str) -> None:
+    path.write_text(body)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
 def write_fake_cuobjdump(path: Path) -> None:
-    path.write_text(
+    write_exec(
+        path,
         "#!/usr/bin/env python3\n"
         "import sys\n"
-        "cubin = sys.argv[-1]\n"
-        "print(open(cubin).read())\n"
+        "print(open(sys.argv[-1]).read())\n",
     )
-    path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
 class CubinLimitsTest(unittest.TestCase):
@@ -51,57 +55,121 @@ class CubinLimitsTest(unittest.TestCase):
         self.assertEqual(recs[0], {"function": "_Z11good_kernelPf", "reg": 64, "stack": 0, "smem": 16384})
         self.assertEqual(recs[1], {"function": "_Z12other_kernelPf", "reg": 128, "stack": 512, "smem": 49152})
 
-    def test_rejects_over_limit_cubin_and_ignores_unlisted_file(self):
+    def test_cli_exit_codes_and_ignores_unlisted_file(self):
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
             fake = d / "cuobjdump"
             write_fake_cuobjdump(fake)
             good = d / "good.cubin"
             bad = d / "bad.cubin"
+            empty = d / "empty.cubin"
             unlisted = d / "stale_cache_over_limit.cubin"
             good.write_text(SAMPLE_OK)
             bad.write_text(SAMPLE_OVER_LIMIT)
+            empty.write_text("Resource usage:\n")
             unlisted.write_text(SAMPLE_OVER_LIMIT)
 
-            manifest_ok = d / "ok.tsv"
-            manifest_ok.write_text(f"sm_120a\tgood\t{good}\n")
-            count, violations = ccl.check_entries(ccl.load_manifest(manifest_ok), str(fake))
-            self.assertEqual(count, 2)
-            self.assertEqual(violations, [])
+            m_ok = d / "ok.tsv"
+            m_ok.write_text(f"sm_120a\tgood\t{good}\n")
+            r_ok = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "--manifest", str(m_ok), "--cuobjdump", str(fake)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+            self.assertIn("2 kernels", r_ok.stdout)
 
-            manifest_bad = d / "bad.tsv"
-            manifest_bad.write_text(f"sm_120a\tbad\t{bad}\n")
-            _, violations = ccl.check_entries(ccl.load_manifest(manifest_bad), str(fake))
-            self.assertEqual(len(violations), 3)
-            self.assertTrue(any("REG 256 > 255" in v for v in violations))
-            self.assertTrue(any("SHARED 65536 > 49152" in v for v in violations))
-            self.assertTrue(any("STACK 20000 > 16384" in v for v in violations))
+            m_bad = d / "bad.tsv"
+            m_bad.write_text(f"sm_120a\tbad\t{bad}\n")
+            r_bad = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "--manifest", str(m_bad), "--cuobjdump", str(fake)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(r_bad.returncode, 1)
+            self.assertIn("REG 256 > 255", r_bad.stderr)
+            self.assertIn("SHARED 65536 > 49152", r_bad.stderr)
+            self.assertIn("STACK 20000 > 16384", r_bad.stderr)
 
-    def test_missing_cuobjdump_fails(self):
-        with self.assertRaises(FileNotFoundError):
-            ccl.resolve_cuobjdump("/nonexistent/cuobjdump")
+            # Fail closed when cuobjdump exits 0 with zero parsed kernels.
+            m_empty = d / "empty.tsv"
+            m_empty.write_text(f"sm_120a\tempty\t{empty}\n")
+            r_empty = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "--manifest", str(m_empty), "--cuobjdump", str(fake)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(r_empty.returncode, 1)
+            self.assertIn("no kernels parsed", r_empty.stderr)
 
-    def test_macos_minos_major_minor_comparison(self):
-        script = (SCRIPTS / "package-macos-release.sh").read_text()
-        self.assertIn("minos_exceeds", script)
-        # Extract the shell helper logic verbatim from package-macos-release.sh and test it directly.
-        def check(got: str, req: str) -> int:
-            cmd = [
-                "bash", "-c",
-                "minos_exceeds() { "
-                "awk -v g=\"$1\" -v r=\"$2\" 'BEGIN{split(g,a,\".\");split(r,b,\".\");"
-                "gm=a[1]+0;gn=a[2]+0;rm=b[1]+0;rn=b[2]+0;"
-                "exit !(gm>rm || (gm==rm && gn>rn))}'; }; "
-                "if minos_exceeds \"$1\" \"$2\"; then exit 1; else exit 0; fi",
-                "_", got, req,
-            ]
-            return subprocess.run(cmd, check=False).returncode
+            # Forced limit override negative control.
+            r_lim = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "--manifest", str(m_ok), "--cuobjdump", str(fake), "--max-reg", "32"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(r_lim.returncode, 1)
+            self.assertIn("REG 64 > 32", r_lim.stderr)
 
-        self.assertEqual(check("15.0", "15.0"), 0)
-        self.assertEqual(check("14.7", "15.0"), 0)
-        self.assertEqual(check("15.5", "15.0"), 1)
-        self.assertEqual(check("16.0", "15.0"), 1)
-        self.assertEqual(check("15.10", "15.2"), 1)
+            # Missing cuobjdump fails with exit 2.
+            r_miss = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "--manifest", str(m_ok), "--cuobjdump", "/nonexistent/cuobjdump"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(r_miss.returncode, 2)
+
+    def test_real_package_macos_script_enforces_full_minos(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            bin_dir = d / "bin"
+            stub_dir = d / "stubs"
+            out_dir = d / "dist"
+            bin_dir.mkdir()
+            stub_dir.mkdir()
+            out_dir.mkdir()
+
+            for name in ("lunatic-local", "perf_graph", "perf_inkling", "perf_tts"):
+                write_exec(
+                    bin_dir / name,
+                    "#!/usr/bin/env bash\n"
+                    "if [[ \"${1:-}\" == \"--version\" ]]; then echo 'lunatic-local 0.9.0'; fi\n"
+                    "exit 0\n",
+                )
+            write_exec(stub_dir / "lipo", "#!/usr/bin/env bash\necho arm64\n")
+            write_exec(
+                stub_dir / "otool",
+                "#!/usr/bin/env bash\n"
+                "if [[ \"$1\" == \"-L\" ]]; then\n"
+                "  echo \"$2:\"\n"
+                "  echo '    /usr/lib/libSystem.B.dylib (compatibility version 1.0.0)'\n"
+                "else\n"
+                "  echo 'cmd LC_BUILD_VERSION'\n"
+                "  echo \"    minos ${STUB_MINOS}\"\n"
+                "fi\n",
+            )
+            write_exec(stub_dir / "strip", "#!/usr/bin/env bash\nexit 0\n")
+            write_exec(stub_dir / "codesign", "#!/usr/bin/env bash\nexit 0\n")
+
+            def run_pkg(minos: str) -> subprocess.CompletedProcess:
+                env = {
+                    "PATH": f"{stub_dir}:/usr/bin:/bin",
+                    "BIN_DIR": str(bin_dir),
+                    "OUT_DIR": str(out_dir),
+                    "CHECK_MACOS_MIN": "15.0",
+                    "STUB_MINOS": minos,
+                }
+                return subprocess.run(
+                    ["bash", str(PKG_SCRIPT), "v0.9.0", "aarch64-apple-darwin"],
+                    cwd=str(SCRIPTS.parent),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+            self.assertEqual(run_pkg("15.0").returncode, 0)
+            self.assertEqual(run_pkg("14.7").returncode, 0)
+            for bad_minos in ("15.5", "15.0.1", "16.0"):
+                with self.subTest(minos=bad_minos):
+                    r = run_pkg(bad_minos)
+                    self.assertNotEqual(r.returncode, 0, f"expected {bad_minos} to fail CHECK_MACOS_MIN=15.0")
+                    self.assertIn(f"minos '{bad_minos}' exceeds CHECK_MACOS_MIN='15.0'", r.stderr)
 
 
 if __name__ == "__main__":

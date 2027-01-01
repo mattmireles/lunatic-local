@@ -37,3 +37,7 @@ Traps found while making Lunatic's checks fail when they should (Plan 002). Link
 **Symptom:** a hardware lane that inherited `LUNATIC_FORCE_NO_GPU` passed every CUDA test by skipping it, and the Metal lanes tests ignored both variables and skipped whenever NAX was missing.
 
 **Fix:** `cuda::runtime::has_cuda_gpu()` and the Metal lanes `Server::start` panic when both are set, and panic on a missing device or missing NAX when `LUNATIC_REQUIRE_GPU=1`. `scripts/hw-verify.sh` runs the serial hardware lane (`--test-threads=1`, because some CUDA tests set process-wide variables).
+
+## Release Test Profile Timing (Plan 002 Phase 3)
+
+- `gguf` + `prefix-cache` + `serve --lib --no-default-features` on M5 Ultra: warm debug `3.96s` real (`0.10s + 0.00s + 0.20s` test runtime) vs cold `--release` with `ci.yml` flags (`CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`) `19.49s` real (`0.02s + 0.00s + 0.06s` test runtime, 3.75× faster). Switching `release.yml` to `--release` eliminates building and immediately deleting `target/debug` before packaging.

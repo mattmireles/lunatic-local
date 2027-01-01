@@ -16,8 +16,10 @@ from pathlib import Path
 
 # Hard per-SM CUDA hardware limits (not diff-based rubber-stamping):
 # - Static shared memory per CTA cannot exceed 48 KiB (49,152 B).
-# - Registers per thread cannot exceed 255.
-# - Local stack spill ceiling guards against runaway register spilling.
+# - Registers per thread cannot exceed the 255 architectural ceiling (`ptxas` spills above 255).
+# - `cuobjdump --dump-resource-usage` does not statically report launch-bounds threads-per-block,
+#   so this gate checks per-thread REG, static SHARED, and STACK spill bytes directly.
+# - `stack <= 16_384` is a runaway-spill guard pending calibration from the first Linux CI run.
 DEFAULT_LIMITS = {
     "smem": 49_152,
     "reg": 255,
@@ -97,6 +99,9 @@ def check_entries(
             violations.append(f"{arch}/{name}: cuobjdump failed (exit {proc.returncode}): {detail}")
             continue
         records = parse_resource_usage(proc.stdout)
+        if not records:
+            violations.append(f"{arch}/{name}: no kernels parsed from cuobjdump output (fail-closed)")
+            continue
         for rec in records:
             kernel_count += 1
             fn = rec["function"]
