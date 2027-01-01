@@ -1,7 +1,7 @@
 #!/bin/bash
 # paired timing of two engine shader builds (engine:PATH mode of kq3), interleaved; R = rows per lane (1 or 2)
 A=$1; B=$2; R=${3:-1}; rows=${4:-9216}; nb=${5:-10}; N=${6:-5}
-cd ~/.borg/worktrees.noindex/lunatic-local/m2-ultra-herbs
+cd <a checkout with the binaries built in target/release>
 ta=(); tb=()
 for i in $(seq 1 $N); do
   ta+=($(KQ2_NB=$nb KQ2_ROWS=$R ./kq3 engine:$A $rows 128 2>&1 | grep -o '[0-9.]* us/dispatch' | grep -o '[0-9.]*'))

@@ -1,0 +1,4 @@
+Which papers report measured NVMe/SSD streaming or offloading for local MoE or LLM inference, including throughput, latency, hit rate and I/O amplification?
+Which papers establish or falsify prefetch/lookahead, cache sizing, routing-profile or speculative-decoding benefits under real storage bandwidth?
+Which papers cover Apple Silicon unified memory, mmap versus pread/O_DIRECT/F_NOCACHE, unified buffer cache/compressor effects, or safe demand paging for model weights?
+Which negative controls and break-even models should a practitioner measure before claiming an SSD-streaming win on a 16 GiB M1?
