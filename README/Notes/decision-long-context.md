@@ -91,5 +91,6 @@ Through the server on the M5 Ultra (Q4_K_M, one run each, answers byte for byte 
 
 - Not measured: 64K and 100K states, `StateSeesNoQuestions`, other devices with the accelerators (the M6), the pplx decider (head size 256, which keeps the stock path).
 - The request layout multiplies the attention work by the number of questions; the kernel does not change that.
+- After the tiled 1,024-row workspace of PR 460 lands, the 16-bit copies of PR 465 must be decided per bound tile (a one-row tail never dequantizes), and each tile refills its copies, so the flat long rows above do not cover the tiled path; a 2,049-row parity and timed pair on an allowlisted chip is the gate before any tiled default.
 
 Receipts: `README/Notes/receipts/plan-001/decode-roofline/dec_engine.mm` drives the shader on synthetic rows and checks it against a float reference.
