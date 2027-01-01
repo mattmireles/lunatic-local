@@ -55,6 +55,10 @@ The attention kernel with two heads sharing one key-value head in each threadgro
 - **In the server the response is the same bytes.** The M1 lane's HTTP probe on this chip: at its short lengths both layouts, both routes, one and eight questions, every response digest, workspace byte count and tracked allocation count matched between the stock and paired pipelines of one binary; at 28,197 tokens (its filler sentence repeated 950 times) the eight-question `/v1/systemone` response digest is the same and the request takes 99.0 s instead of 124.0 s.
 - **The gain grows with the state,** as the attention share does: 8.2 percent of a forward at 9,507 tokens, 20.2 percent of a request at 28,197. The kernel fits a 32 KB threadgroup only with 24 rows per head and 384 threads together; under the stock 32-row, 256-thread pipe the same shader asks for 39,424 bytes and fails to compile on this chip.
 
+### Status: pull request
+
+[PR 467](https://github.com/lunaroute/lunatic-local/pull/467) makes the paired tile a specialization of the kernel (constant 4: heads a threadgroup covers), opt-in with `LUNATIC_DECISION_PAIRED=1` on a Metal device without the M5 matrix path, with a test that builds both pipes on the real constructors and finds every packed output word equal. Through the server on this chip with one build: 9,507 tokens 21.5 against 19.7 s for one question and 23.0 against 21.1 s for eight; 28,197 tokens with eight questions 124.3 against 98.6 s, the whole response identical; the stock tile's times unchanged.
+
 ### Executable memory
 
 - **The default layout multiplies the state by the question count.** At 30,915 tokens eight questions would pack 247,320 tokens: about 57 GB of workspace on this machine, not attempted. `LUNATIC_NEMOTRON_DECISION_LAYOUT=state_sees_no_questions` packed 31,528 tokens for the same request in 149 s.
