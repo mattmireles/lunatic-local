@@ -1072,6 +1072,20 @@ fn render_systemone_state(state: &Value, images: &mut Vec<ImageAsset>) -> Result
     }
 }
 
+/// Whether a decision-engine error is the client-correctable workspace fit refusal (HTTP 400). Only the
+/// Vulkan/Metal decision engine raises it, so builds without that backend have nothing to match.
+fn is_workspace_fit_error(e: &anyhow::Error) -> bool {
+    #[cfg(feature = "vulkan")]
+    {
+        e.downcast_ref::<model::nemotron_decision_gpu::WorkspaceFitError>().is_some()
+    }
+    #[cfg(not(feature = "vulkan"))]
+    {
+        let _ = e;
+        false
+    }
+}
+
 pub fn format_systemone_response(
     model_name: &str,
     questions: &[DecisionQuestion],
@@ -2610,10 +2624,7 @@ pub fn evaluate_decisions(
             let (all_logits, n_toks, temp_choice, temp_score, temp_noul) = eng
                 .eval_nemotron_decision_batch(&state_ids, &suffix_refs)
                 .map_err(|e| {
-                    let status = if e
-                        .downcast_ref::<model::nemotron_decision_gpu::WorkspaceFitError>()
-                        .is_some()
-                    {
+                    let status = if is_workspace_fit_error(&e) {
                         StatusCode::BAD_REQUEST
                     } else {
                         StatusCode::INTERNAL_SERVER_ERROR
