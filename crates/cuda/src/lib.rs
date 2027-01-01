@@ -40,6 +40,8 @@ pub mod glimmer_q4k;
 #[cfg(feature = "cuda")]
 pub mod glm5_runner;
 #[cfg(feature = "cuda")]
+pub mod glm5_vision;
+#[cfg(feature = "cuda")]
 pub mod glm5_weights;
 #[cfg(feature = "cuda")]
 pub mod hunyuan;
