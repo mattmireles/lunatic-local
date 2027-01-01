@@ -1,0 +1,13 @@
+full | {"ttft_s": 0.193, "completion_tokens": 190, "decode_s": 2.03, "decode_tok_s": 93.1} | {"ttft_s": 0.007, "completion_tokens": 190, "decode_s": 2.052, "decode_tok_s": 92.1}
+dup=kq_dense | {"ttft_s": 0.192, "completion_tokens": 190, "decode_s": 2.249, "decode_tok_s": 84.0} | {"ttft_s": 0.009, "completion_tokens": 190, "decode_s": 2.251, "decode_tok_s": 84.0}
+dup=mm_dense_hc | {"ttft_s": 0.192, "completion_tokens": 190, "decode_s": 2.043, "decode_tok_s": 92.5} | {"ttft_s": 0.007, "completion_tokens": 190, "decode_s": 2.041, "decode_tok_s": 92.6}
+dup=mm_dense_gdn | {"ttft_s": 0.192, "completion_tokens": 190, "decode_s": 2.084, "decode_tok_s": 90.7} | {"ttft_s": 0.008, "completion_tokens": 190, "decode_s": 2.088, "decode_tok_s": 90.5}
+dup=mm_dense_shexp | {"ttft_s": 0.374, "completion_tokens": 190, "decode_s": 2.161, "decode_tok_s": 87.5} | {"ttft_s": 0.008, "completion_tokens": 190, "decode_s": 2.029, "decode_tok_s": 93.2}
+dup=mm_dense_other | {"ttft_s": 0.192, "completion_tokens": 190, "decode_s": 2.038, "decode_tok_s": 92.7} | {"ttft_s": 0.007, "completion_tokens": 190, "decode_s": 2.011, "decode_tok_s": 94.0}
+dup=mm_moe_gu | {"ttft_s": 0.193, "completion_tokens": 190, "decode_s": 2.186, "decode_tok_s": 86.5} | {"ttft_s": 0.007, "completion_tokens": 190, "decode_s": 2.225, "decode_tok_s": 84.9}
+dup=mm_moe_dn | {"ttft_s": 0.193, "completion_tokens": 190, "decode_s": 2.235, "decode_tok_s": 84.6} | {"ttft_s": 0.006, "completion_tokens": 190, "decode_s": 2.214, "decode_tok_s": 85.4}
+dup=hc_ops | {"ttft_s": 0.194, "completion_tokens": 190, "decode_s": 2.107, "decode_tok_s": 89.7} | {"ttft_s": 0.007, "completion_tokens": 190, "decode_s": 2.093, "decode_tok_s": 90.3}
+dup=misc_ops | {"ttft_s": 0.192, "completion_tokens": 190, "decode_s": 2.076, "decode_tok_s": 91.0} | {"ttft_s": 0.007, "completion_tokens": 190, "decode_s": 2.043, "decode_tok_s": 92.5}
+dup=moe_ops | {"ttft_s": 0.194, "completion_tokens": 190, "decode_s": 2.256, "decode_tok_s": 83.8} | {"ttft_s": 0.007, "completion_tokens": 190, "decode_s": 2.189, "decode_tok_s": 86.3}
+dup=router_ops | {"ttft_s": 0.195, "completion_tokens": 190, "decode_s": 2.056, "decode_tok_s": 91.9} | {"ttft_s": 0.007, "completion_tokens": 190, "decode_s": 2.002, "decode_tok_s": 94.4}
+dup=other | {"ttft_s": 0.194, "completion_tokens": 190, "decode_s": 2.214, "decode_tok_s": 85.3} | {"ttft_s": 0.007, "completion_tokens": 190, "decode_s": 2.242, "decode_tok_s": 84.3}

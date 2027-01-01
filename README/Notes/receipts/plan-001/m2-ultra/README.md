@@ -42,6 +42,8 @@ The dense Qwen3.5 rows are `lm-qwen35-4b-256k.json` and `lm-qwen35-9b-256k.json`
 
 `nd_attn_ablate.rs` does the same for the decision attention kernel (`nd-attn-ablate-16k.txt`). `paired_decode_block.metal` and `attn-split16.patch` are the two scratch forms of the long-context decode attention against PR 462's head (`d691d95a`); `qwen35_paired_decode.rs` is the test that compares their logits with the one-head threadgroup's step by step and times the step.
 
+`qwen4-breakdown-hook.patch` is the scratch hook that lists, duplicates, keeps or drops classes of dispatch in the Qwen4 decode step (`QWEN4_BREAKDOWN=list|dup=<class>|only=<class>|drop=<class>`); `qwen4-dup.txt` and `qwen4-breakdown.txt` are its M2 Ultra rows; `srv_decode.py` times a streaming reply.
+
 `attn_pf_ablate.rs` (scratch binary of the `cli` crate) times the dense prefill attention kernel with one phase left out; `attn-ablate.txt` is its M2 Ultra output.
 
 `nd_cache.py` sends three requests over one long state (eight questions, four other questions, the same four again) and reads the footprint peak; `nd-rows-466-cache.json` holds its two M2 Ultra rows.

@@ -206,9 +206,27 @@ Both on PR 462's staged loop for the fused gated decode attention (op 3), measur
 ## Qwen4-35B-A3B decode on this chip: a quarter of the weight-read bound
 
 **First spotted:** 2027-01-01
-**Status:** Measured once through the server; not split into phases.
+**Status:** Measured through the server and split by duplicated dispatch classes; no change built.
 
 - **Row:** UD-IQ4_XS with its Engram table mapped zero-copy, served at an 8,192-token context, greedy, a 190-token reply twice: 92 and 96 tokens a second after the first token (about 10.7 ms a token); the first token 0.21 s on a cold graph and 0.007 s on a warm one. Qwen3.5-4B Q4_K_M in the same run: 103 tokens a second.
 - **The bound:** about 3.5 billion of the model's weights take part in a token, 8.6 percent of the 20.5 GB trunk shard (about 1.8 GB) plus the rows of the 11.5 GB table; at 757 GB/s that is 2.4 to 2.6 ms a token, 385 to 400 tokens a second. The model decodes at about a quarter of it.
-- **Not yet done:** the step's cost split (the breakdown tool speaks the Qwen3.5 graph only); the decode-roofline lane's cross-chip roofline has no row for this model on this chip.
+- **The cost split** (plan lead approved; a scratch hook in the engine's step recording, `qwen4_gpu.rs`, that lists the classes of a recorded step, duplicates one class, or keeps and drops classes; `QWEN4_BREAKDOWN`). A token is 1,066 dispatches. Duplicating a class in the recorded step keeps the data flow intact, and the step's extra time is the class's cost (190-token reply, two runs each; `qwen4-dup.txt`):
+
+| Class | Dispatches a token | ms a token |
+| --- | ---: | ---: |
+| Routed experts, gate-up multiplies (`mm_moe_gu`) | 80 | 0.87 |
+| Routed experts, down multiplies (`mm_moe_dn`) | 40 | 0.97 |
+| Dense and attention matvecs (`kq_dense`) | 110 | 1.11 |
+| Mixture-of-experts scatter and combine (`moe_ops`) | 120 | 0.96 |
+| Unclassified (`other`; most likely the Engram table's row reads and gathers) | 80 | 0.99 |
+| Hyper-connection operations (`hc_ops`) | 200 | 0.31 |
+| Shared expert (`mm_dense_shexp`) | 80 | 0.29 (one noisy run) |
+| Gated-delta projections (`mm_dense_gdn`) | 70 | 0.24 |
+| Small operations (`misc_ops`) | 150 | 0.10 |
+| Hyper-connection multiplies (`mm_dense_hc`) | 82 | 0.01 |
+| Router, the rest | 154 | within noise |
+
+- **Where the 10.8 ms go:** the classes sum to 5.7 ms; the other 5.1 ms is 4.8 µs for each of the 1,066 dispatches, the time between dependent dispatches on this chip (the Qwen3.5-4B graph shows 4.3 µs over 436 dispatches). The expert weight reads are 1.84 ms against a bound of about 2.5 ms for every read.
+- **The lever is the number of dispatches.** The hyper-connection operations, the small operations and the hyper-connection multiplies are 432 dispatches for 0.42 ms of work; fused into fewer kernels they would save about 1.8 ms a token (17 percent) with the same arithmetic, and the same fusion serves the Qwen3.5 graph. Leaving a class out instead of duplicating it is not a measurement here: the classes that feed the router change which experts the token activates, and a step with a class left out ran slower than the whole step.
+- **Not built:** the measuring hook only. The fusion is the small-operations work the M6 lane holds for the Qwen3.5 graph.
 
