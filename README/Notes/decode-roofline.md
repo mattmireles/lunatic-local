@@ -115,24 +115,9 @@ The rule by width keeps only part of the gain and was slower on the 4B on the M4
 
 **What the pull request does.** [PR 421](https://github.com/lunaroute/lunatic-local/pull/421) takes one row per simdgroup only where it was paired-measured and won: on an M1, an M2 Ultra and an M5 Ultra, matched by device name, and only for a hidden size of at most 2560. The M5 Ultra is enabled on local pairs with the GPU lock held (4B 5.65 to 5.48 ms, 0.8B 2.41 to 2.28 ms, faster in 5 of 6 pairs each), because its fleet lane has not run. Every other GPU keeps two rows: the M2 Air and the M4 Max because they measured, and M6, M1 Air, M1 Pro, M1 Max, M1 Ultra, M3 Ultra, M2 Max, M2 Pro and the other M3 and M4 parts because they are not measured.
 
-The M2 Air lane also measured its matvecs at about 42 GB/s against a streaming read of 71 to 81 GB/s, 52 to 59 percent. The M2 Ultra's matvecs run at 51 to 58 percent of their streaming read. Both are Apple family 8; the M1 reaches 87 to 90 percent and the M4 Max 81 to 88. The cause is not isolated; the Qween guide on the M2 Ultra (`README/guides/apple-silicon/metal-quantized-gemv-bandwidth.md`) attributes it to that generation's static register allocation and low memory-level parallelism per core. On an M2 Air, where 92 percent of a 4B token is matvec time, closing that gap is worth up to 40 percent; the M2 Air lane is testing a load-ahead variant of the matvec there.
+**The M2 Air with a cool GPU is near its roof.** The M2 Air lane's final rows (GPU cool for eight minutes, PR 420's tool): the 4B token is 39.68 ms, of which the matvecs are 35.84 ms at 76.2 GB/s against an 84 GB/s streaming read, 91 percent; drain at barriers 1.68 ms; small kernels 2.02 ms. The 0.8B token is 9.08 ms with 21 percent outside the matvecs. The same Mac throttles: after about 2 min 45 s of continuous decode the 4B token rises from 39 to 46 to 55 ms while a streaming read in the same minute still shows 88 GB/s, and 30 s idle restores 39.2 ms. An earlier reading from that Mac put the matvecs at 52 to 59 percent of the streaming read; it was taken on a warm GPU, so it does not describe the chip's sustained limit. Every absolute number from a fanless Mac needs its GPU state. The M2 Air lane also found that one row, a load-ahead, 8- or 4-block tiles, direct activation reads and Metal 3 are all no faster there, and that an external MTP drafter (`mtp-Qwen3.5-4B-Q8_0.gguf`) is not discovered on macOS although the Vulkan and CUDA engines take it; on a chip where 90 percent of the token is weight reading, a second token per pass is the largest remaining lever. Its notes are `README/Notes/m2-air-decode-notes.md` on branch `notes/m2-air-decode-roofline` of the fork.
 
-### Matvec duration by shape
-
-`perf_graph --matvec-bench` repeats one matvec of the decode graph with the buffer barrier between repeats, so each repeat drains as it does in the graph. Stock 0.9.0 with two rows per simdgroup, isolated runs, Qwen3.5-4B:
-
-| Tensor | Size | Threadgroups | M2 Ultra (758 GB/s read) | M4 Max (387 GB/s read) |
-| --- | ---: | ---: | ---: | ---: |
-| `ffn_gate`, `ffn_up` (32 each) | 12.7 MiB | 576 | 51 to 54 us, 247 to 258 GB/s | 95 to 96 us, 138 to 139 GB/s |
-| `attn_qkv` (24) | 13.8 MiB | 512 | 67 us, 214 GB/s | 97 us, 149 GB/s |
-| `attn_gate` (24) | 5.6 MiB | 256 | 42 us, 139 GB/s | 85 us, 69 GB/s |
-| `ffn_down` (16 + 16) | 12.7 and 18.5 MiB | 160 and 320 | 64 and 53 us | 56 and 53 us |
-| `ssm_alpha`, `ssm_beta` (24 each) | 0.08 MiB | 32 | 18 to 20 us each | 13 us each |
-| `token_embd` (the head, 1) | 497 MiB | 31,040 | 746 us, 699 GB/s | 1,376 us, 379 GB/s |
-
-The head streams at 92 percent of the measured read on the M2 Ultra and 98 percent on the M4 Max. Every medium matrix takes a nearly fixed 40 to 100 us whatever its size between 5.6 and 18.5 MiB: at the head's rate the 12.7 MiB matvecs would take 17 us on the M2 Ultra and 34 us on the M4 Max. A 4B token has 144 such medium dispatches, so this floor is the largest remaining cost on those chips. The two 80 KiB projections in each linear layer cost 0.9 ms per token on the M2 Ultra and 0.6 ms on the M4 Max when drained one by one; in the graph they share a submission with the larger input projection.
-
-Removing four block pairs of loads in flight per lane in `gemv_kq` (loads issued four pairs ahead of their math, same arithmetic order) made the 4B token 22 percent slower on the M5 Ultra (median 5.52 against 6.77 ms in five pairs); two pairs ahead changed nothing. `#pragma unroll 4` on the same loop made an M4 Max 2.9 percent slower on the 4B (slower in 5 of 5 pairs) and 5.0 percent slower on the 0.8B (slower in 4 of 5). More loads in flight per lane is not the fix. The cause was not measured; the plausible one is register pressure, since both changes add live registers and the threadgroup size sweep moved nothing. A larger activation tile (one tile of up to 40 blocks for the longest matrices, one staging and one barrier per matvec instead of three) was also slower: on an M2 Ultra the 4B token went from 9.29 to 9.78 ms (+5.3 percent, slower in 4 of 5 pairs), with greedy output unchanged. Under these knobs the kernel sits at a local optimum; the floor needs a different kernel structure, and the obvious one (more lanes per row with a cross-warp reduction) changes the summation order.
+The M2 Ultra's matvecs run at 51 to 58 percent of the streaming read in isolated Botnet jobs of about a minute each. Those jobs ran one after the other on the same host, so their GPU state is unknown; treat the M2 Ultra numbers as taken on a GPU that was not verified cool.
 
 ### Prefill throughput
 
@@ -150,7 +135,31 @@ Removing four block pairs of loads in flight per lane in `gemv_kq` (loads issued
 
 A 16K-token prompt into the 4B model takes 170 s on an M1, 23 s on an M2 Ultra and 18 s on an M4 Max before the first token.
 
-**The matrix multiplies are far from what the M5 Ultra can do.** Each prefill token of the 4B model is about 6.4 GFLOP of matrix multiplies, so the stock 5,150 tok/s is about 33 TFLOPS end to end. Apple's MLX on the same GPU and OS, FP16 matrix multiplies over the same 289 weight shapes at 512 tokens, reaches 95.4 TFLOPS, which would be 10,850 tokens per second for the multiplies alone (97.4 TFLOPS and 11,090 at 4,096 tokens); the script is `mlx_roof.py` in the receipts below. The repository's own bench (`cargo test --release --locked -p kernels --test qwen4_mm_nax bench_qwen4_mm_nax_shapes -- --ignored --nocapture`) reports 17.4 to 18.9 TFLOPS for its dense 64 by 64 tiles at 512 tokens on this GPU, and `LUNATIC_ENABLE_NAX=0` changes neither that bench nor the whole prefill by more than 0.7 percent. So the matrix-multiply kernel of the dense prefill runs at about one fifth of the rate MLX reaches on this chip, and that is the largest gap found on an M5 Ultra. The kernel dequantizes each weight tile into threadgroup memory as 16-bit on every call (`qwen4_mm.metal`, the `USE_DIRECT_MPP` path for quantized formats), so a prefill pass dequantizes most weights several times; the split of the prefill between these multiplies, the gated-deltanet chunk scan, attention and the small kernels was not measured. A kernel that dequantizes each tensor once into a 16-bit scratch and multiplies from there would change the order of the additions, so it is not a bit-identical change.
+**Where a 512-token prefill chunk goes on the M5 Ultra.** The fork's `perf_graph` can drop one class of dispatch from a prefill chunk (`LUNATIC_PF_ABLATE=gemm|gdn|other|op:N`) and list them (`LUNATIC_PF_LIST=<file>`); prefill runs in chunks of 512 tokens whose dispatch lists are identical (437 dispatches for the 4B model), so the ablation at 512 tokens describes every chunk. Two repetitions each, GPU lock held, agreement within 3 percent:
+
+| Dropped | tok/s | ms per chunk left | Cost of what was dropped |
+| --- | ---: | ---: | ---: |
+| nothing | 4,707 to 5,203 | 101 | |
+| the matrix multiplies (216 dispatches) | 15,247 to 15,310 | 33.5 | 67 ms, 66 percent |
+| the gated-deltanet chunk scan (24) | 5,947 to 5,993 | 86 | 15 ms, 15 percent |
+| the full-attention prefill of the 8 attention layers | 5,686 to 5,763 | 89 | 12 ms, 12 percent |
+| the RMS norms (64) | 5,122 to 5,142 | 100 | 1 ms |
+| the SwiGLU (32) and the other elementwise kernels | within noise of the full pass | | under 4 ms in total |
+
+A wider token tile for the trunk multiplies (`LUNATIC_PF_TRUNK_BN=128`, a fork switch) gains 4 to 6 percent at 512 tokens and 3 percent at 4,096; 256 loses 5 percent.
+
+**The matrix multiplies are held back by dequantizing per tile.** Drained one by one through the trunk pipe (best of 4; the probe is `pf_gemm_probe` in the receipts), the `ffn_gate` multiply of the 4B model (Q4_K, 9,216 by 2,560, 512 tokens) runs at 20.1 TFLOPS with the quantized weights, 19.6 at 128 tokens and 62.7 at 4,096 tokens; `attn_qkv` (Q5_K, 8,192 by 2,560) 33.0 and `ffn_down` (Q6_K, 2,560 by 9,216) 24.6 at 512 tokens. The same shape with plain 16-bit weights through the pipe's direct Metal 4 `matmul2d` path (`Q4_MM_F16`) runs at 44.8, 45.1 and 46.9 TFLOPS at 512 tokens with a 64 by 128 token tile, and 93.9, 93.1 and 87.1 TFLOPS at 4,096 tokens with the stock 64 by 64 tile, which is the rate Apple's MLX reaches on this GPU (95.4 TFLOPS over the model's weight shapes at 512 tokens, `mlx_roof.py` in the receipts). The quantized path dequantizes each 64-row weight tile into threadgroup memory for every 64-token tile, so a 512-token chunk dequantizes every weight eight times, and at 64 tokens the same multiply takes 187 µs for 23.6 million weights. Dequantizing each tensor once into a 16-bit scratch and multiplying from there would take the multiplies from 67 ms toward about 40 ms per chunk, a third of the chunk, if the dequantizing itself costs under 5 ms; it doubles the weight bytes a chunk reads, so it has to be measured on a memory-bound chip, and whether it keeps the sums bit for bit (the 16-bit weights are the same values the quantized path forms; only the tile width would differ) is untested. The fork's probe has been sent to the M1, M1 Air, M2 Air, M2 Ultra, M4 Max and M6 lanes for the first question.
+
+**The full-attention prefill is quadratic and slow, and at long context it is most of the time.** Dropping the 8 attention layers' prefill attention (`op:2`) leaves a rate that does not depend on the context, 5,783 to 5,896 tok/s at every length:
+
+| Prompt | Full pass | Without the attention prefill | Attention prefill | Share |
+| --- | ---: | ---: | ---: | ---: |
+| 1,024 tokens | 4,683 to 4,722 tok/s (217 ms) | 174 ms | 43 ms | 20 percent |
+| 2,048 | 3,980 to 3,982 (514 ms) | 348 ms | 166 ms | 32 percent |
+| 4,096 | 3,013 to 3,016 (1,359 ms) | 699 ms | 660 ms | 49 percent |
+| 8,192 | 2,018 to 2,028 (4,057 ms) | 1,395 ms | 2,662 ms | 66 percent |
+
+The attention prefill is 8,192 n² FLOP per layer for n tokens (16 query heads of 256 with 4 key-value heads, causal), so the kernel (`attn.metal`, `ATTEND_PREFILL`, `simdgroup_float8x8` tiles of 8 queries by 16 keys with every 16 keys loaded into threadgroup memory twice, once as keys and once as values) runs at about 1.7 to 2.5 TFLOPS (the quadratic term fitted on the four rows), against 6.4 TFLOPS for a plain `simdgroup_matrix` multiply on this GPU and about 95 for Metal 4 `matmul2d`. On an M5 Ultra an 8K prompt spends 2.7 s in this one kernel; a kernel at the `matmul2d` rate would cut the 4K prefill by about 45 percent and the 8K prefill by about 60 percent, and on chips without `matmul2d` larger tiles with fewer threadgroup loads are the lever. This changes the order of the sums, so it is not a bit-identical change.
 
 ### Root cause
 

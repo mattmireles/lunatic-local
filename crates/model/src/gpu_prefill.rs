@@ -11,6 +11,16 @@ use quant::Canonical;
 use sidecar::Sidecar;
 use vk::{Buf, Gpu, Item, Pipe};
 
+/// Experiment switch (fork only): the token tile of the trunk matrix multiplies, `LUNATIC_PF_TRUNK_BN`
+/// (64 by default). A larger tile dequantizes each weight tile fewer times per pass.
+static TRUNK_BN: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
+    std::env::var("LUNATIC_PF_TRUNK_BN").ok().and_then(|v| v.parse().ok()).filter(|b| matches!(b, 64 | 128 | 256)).unwrap_or(64)
+});
+
+fn first_u32(push: &[u8]) -> u32 {
+    u32::from_le_bytes([push[0], push[1], push[2], push[3]])
+}
+
 pub enum PfCmd<'a> {
     Copy(&'a Buf, u64, &'a Buf, u64, u64),
     Dispatch(&'a Pipe, usize, u32, u32, bool),
@@ -295,7 +305,7 @@ impl GpuPrefill {
             })
         };
         let make_mm_opt = |pipes: &mut Vec<Pipe>, keep: &[Buf], name: &str, x_idx: usize, y_idx: usize, out_f16: bool, _f16_acc: bool| -> Result<MmOp> {
-            make_mm_bn(pipes, keep, name, x_idx, y_idx, out_f16, 64)
+            make_mm_bn(pipes, keep, name, x_idx, y_idx, out_f16, *TRUNK_BN)
         };
         let make_mm_tiers = |pipes: &mut Vec<Pipe>, keep: &[Buf], name: &str, x_idx: usize, y_idx: usize, out_f16: bool| -> Result<(SpecTiers, u32, u32)> {
             let p16 = make_mm_bn(pipes, keep, name, x_idx, y_idx, out_f16, 16)?;
@@ -733,7 +743,7 @@ impl GpuPrefill {
             let chunk_len = (tokens.len() - offset).min(self.max_batch);
             let is_last_chunk = offset + chunk_len == tokens.len();
             let n_tok = chunk_len as u32;
-            let gy = n_tok.div_ceil(64);
+            let gy = n_tok.div_ceil(*TRUNK_BN);
 
             let mut h_host = vec![0f32; chunk_len * e];
             for (ti, &tok) in tokens[offset..offset + chunk_len].iter().enumerate() {
@@ -937,6 +947,73 @@ impl GpuPrefill {
                 let pipe = if is_dec { &dec.pipes[pi] } else { &self.pipes[pi] };
                 Item::Dispatch2(pipe, &pushes[push_i], gx, gy, bar)
             }));
+            if let Ok(path) = std::env::var("LUNATIC_PF_LIST") {
+                // Fork-only measurement: this chunk's dispatch list (first push word, push length, grid, origin).
+                let mut out = String::new();
+                for (i, it) in items.iter().enumerate() {
+                    let (op, push_len, gx, gy, is_dec) = match it {
+                        Item::Dispatch2(_, p, x, y, _) => (first_u32(p), p.len(), *x, *y, false),
+                        Item::Dispatch(_, p, x) => (first_u32(p), p.len(), *x, 1, true),
+                        _ => (u32::MAX, 0, 0, 0, false),
+                    };
+                    out.push_str(&format!("{}\n", serde_json::json!({"i": i, "op": op, "push": push_len, "gx": gx, "gy": gy, "dec": is_dec})));
+                }
+                std::fs::write(path, out)?;
+            }
+            if let Ok(path) = std::env::var("LUNATIC_PF_TRACE") {
+                // Fork-only measurement: cumulative GPU time over prefixes of this chunk's
+                // dispatch list, with each item's push length, grid and origin, written as
+                // JSON lines. Later items read whatever earlier prefix items left; timing only.
+                let full = gpu.run_items(&items, 2)?;
+                let n = items.len();
+                let step = (n / 300).max(1);
+                let mut out = String::new();
+                let mut prev = 0usize;
+                for i in (0..=n).step_by(step).chain(std::iter::once(n)) {
+                    let t = if i == 0 { 0.0 } else if i == n { full } else { gpu.run_items(&items[..i], 1)? };
+                    for (j, it) in items[prev..i].iter().enumerate() {
+                        let (push_len, gx, gy, is_dec) = match it {
+                            Item::Dispatch2(_, p, x, y, _) => (p.len(), *x, *y, false),
+                            Item::Dispatch(_, p, x) => (p.len(), *x, 1, true),
+                            _ => (0, 0, 0, false),
+                        };
+                        out.push_str(&format!("{}\n", serde_json::json!({"i": prev + j, "push": push_len, "gx": gx, "gy": gy, "dec": is_dec, "cum_ms": t * 1e3})));
+                    }
+                    prev = i;
+                }
+                std::fs::write(path, out)?;
+                total_gpu += full;
+                cur_pos += n_tok;
+                offset += chunk_len;
+                continue;
+            }
+            if let Ok(ablate) = std::env::var("LUNATIC_PF_ABLATE") {
+                // Fork-only measurement: drop dispatches of one class from this chunk and time the rest.
+                // Classes: gemm, other, gdn, or `op:N` (dispatches whose first push word is N).
+                let drop_item = |push: &[u8], is_dec: bool| {
+                    if ablate.starts_with("op:") {
+                        !is_dec && first_u32(push).to_string() == ablate[3..]
+                    } else if push.len() == 20 && !is_dec {
+                        ablate == "gemm"
+                    } else if push.len() == 24 {
+                        ablate == "gdn"
+                    } else {
+                        ablate == "other"
+                    }
+                };
+                let kept: Vec<Item> = cmds
+                    .iter()
+                    .filter(|&&(is_dec, _, push_i, _, _, _)| !drop_item(&pushes[push_i], is_dec))
+                    .map(|&(is_dec, pi, push_i, gx, gy, bar)| {
+                        let pipe = if is_dec { &dec.pipes[pi] } else { &self.pipes[pi] };
+                        Item::Dispatch2(pipe, &pushes[push_i], gx, gy, bar)
+                    })
+                    .collect();
+                total_gpu += gpu.run_items(&kept, 1)?;
+                cur_pos += n_tok;
+                offset += chunk_len;
+                continue;
+            }
             total_gpu += gpu.run_items(&items, 1)?;
 
             cur_pos += n_tok;
@@ -1046,7 +1123,7 @@ impl GpuPrefill {
         gpu.write_buf(&self.keep[self.i_frame], bytemuck::cast_slice(&frame))?;
 
         let n_tok = sub_n as u32;
-        let gy = n_tok.div_ceil(64);
+        let gy = n_tok.div_ceil(*TRUNK_BN);
         let mut pushes: Vec<Vec<u8>> = Vec::with_capacity(self.layers.len() * 14 + 64);
         let mut cmds: Vec<(bool, usize, usize, u32, u32, u32, bool)> = Vec::with_capacity(self.layers.len() * 14 + 64);
 
