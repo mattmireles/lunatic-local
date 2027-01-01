@@ -1,0 +1,41 @@
+07:28:15 == main: bench Q5_K_M (per-format matvec bandwidth)
+lunatic-local: laid out 2.92 GiB of weights in memory in 0.3s, no .qsc written (tmp/models/Qwen3.5-4B-Q5_K_M.gguf)
+composed (chunked one-submission, sequential dispatches):
+  2.61 GB of weights in 38.1 ms  ->  68.4 GB/s  =  26.23 tok/s of pure matvec
+  Q5_K         1.66 GB     53.3 GB/s
+  Q8_0         0.00 GB      2.3 GB/s
+07:28:16 == main: server decode, greedy, chat and list
+{"tag": "main-chat", "kind": "chat", "prompt_tokens": 38, "tokens": 256, "decode_s": 10.55, "tok_s": 24.3, "sha": "6b5fa95bc1b3"}
+{"tag": "main-list", "kind": "list", "prompt_tokens": 5085, "tokens": 256, "decode_s": 3.58, "tok_s": 71.5, "sha": "e7b38db2c605"}
+{"tag": "main-chat", "kind": "chat", "prompt_tokens": 38, "tokens": 256, "decode_s": 10.37, "tok_s": 24.7, "sha": "6b5fa95bc1b3"}
+07:29:18 == pr471: bench Q5_K_M (per-format matvec bandwidth)
+lunatic-local: laid out 2.92 GiB of weights in memory in 0.3s, no .qsc written (tmp/models/Qwen3.5-4B-Q5_K_M.gguf)
+composed (chunked one-submission, sequential dispatches):
+  2.61 GB of weights in 33.9 ms  ->  76.8 GB/s  =  29.46 tok/s of pure matvec
+  Q5_K         1.66 GB     51.8 GB/s
+  Q8_0         0.00 GB      1.4 GB/s
+07:29:19 == pr471: server decode, greedy, chat and list
+{"tag": "pr471-chat", "kind": "chat", "prompt_tokens": 38, "tokens": 256, "decode_s": 9.58, "tok_s": 26.7, "sha": "6b5fa95bc1b3"}
+{"tag": "pr471-list", "kind": "list", "prompt_tokens": 5085, "tokens": 256, "decode_s": 3.47, "tok_s": 73.7, "sha": "e7b38db2c605"}
+{"tag": "pr471-chat", "kind": "chat", "prompt_tokens": 38, "tokens": 256, "decode_s": 9.44, "tok_s": 27.1, "sha": "6b5fa95bc1b3"}
+07:30:20 == main: bench Q5_K_M (per-format matvec bandwidth)
+lunatic-local: laid out 2.92 GiB of weights in memory in 0.3s, no .qsc written (tmp/models/Qwen3.5-4B-Q5_K_M.gguf)
+composed (chunked one-submission, sequential dispatches):
+  2.61 GB of weights in 35.8 ms  ->  72.9 GB/s  =  27.96 tok/s of pure matvec
+  Q5_K         1.66 GB     54.6 GB/s
+  Q8_0         0.00 GB      1.7 GB/s
+07:30:21 == main: server decode, greedy, chat and list
+{"tag": "main-chat", "kind": "chat", "prompt_tokens": 38, "tokens": 256, "decode_s": 10.48, "tok_s": 24.4, "sha": "6b5fa95bc1b3"}
+{"tag": "main-list", "kind": "list", "prompt_tokens": 5085, "tokens": 256, "decode_s": 3.55, "tok_s": 72.2, "sha": "e7b38db2c605"}
+{"tag": "main-chat", "kind": "chat", "prompt_tokens": 38, "tokens": 256, "decode_s": 10.35, "tok_s": 24.7, "sha": "6b5fa95bc1b3"}
+07:31:22 == pr471: bench Q5_K_M (per-format matvec bandwidth)
+lunatic-local: laid out 2.92 GiB of weights in memory in 0.3s, no .qsc written (tmp/models/Qwen3.5-4B-Q5_K_M.gguf)
+composed (chunked one-submission, sequential dispatches):
+  2.61 GB of weights in 35.3 ms  ->  73.8 GB/s  =  28.29 tok/s of pure matvec
+  Q5_K         1.66 GB     53.9 GB/s
+  Q8_0         0.00 GB      1.9 GB/s
+07:31:23 == pr471: server decode, greedy, chat and list
+{"tag": "pr471-chat", "kind": "chat", "prompt_tokens": 38, "tokens": 256, "decode_s": 9.51, "tok_s": 26.9, "sha": "6b5fa95bc1b3"}
+{"tag": "pr471-list", "kind": "list", "prompt_tokens": 5085, "tokens": 256, "decode_s": 3.48, "tok_s": 73.5, "sha": "e7b38db2c605"}
+{"tag": "pr471-chat", "kind": "chat", "prompt_tokens": 38, "tokens": 256, "decode_s": 9.43, "tok_s": 27.2, "sha": "6b5fa95bc1b3"}
+SEQ30_DONE

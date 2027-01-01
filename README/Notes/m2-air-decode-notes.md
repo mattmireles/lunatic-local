@@ -255,6 +255,10 @@ Qwen3.6-35B-A3B UD-IQ2_M (MoE) at context 32768 on the same local build ([seq12.
 
 [PR 464](https://github.com/lunaroute/lunatic-local/pull/464) at `69147f59` (the per-row rescale of the prefill attention accumulators through a diagonal tile) against main `42d14e94`, two builds from the same main, Qwen3.5-4B Q4_K_M, context 65536, a cold 19.6K-token prompt, time to the first token, alternating: 127.6 s main, 111.0 s with the change, 127.6 s main, 110.9 s with the change, 13.0 percent less ([seq29.txt](receipts/plan-001/m2-air/seq29.txt)).
 
+### A Q5_K decode change measured here
+
+[PR 471](https://github.com/lunaroute/lunatic-local/pull/471) at `1e8a685c` (the fast decode block for Q5_K weights) against main `42d14e94`, Qwen3.5-4B Q5_K_M, `--no-draft`, greedy replies of 256 tokens, alternating: a chat reply 24.3 and 24.4 tok/s on main against 26.7 and 26.9 with the change (about 10 percent faster; the same change measured 2.2 percent on an M4 Max); a copy-heavy reply over a 5,085-token document 71.5 and 72.2 against 73.7 and 73.5; texts identical in every pair ([seq30.txt](receipts/plan-001/m2-air/seq30.txt)). `lunatic-local bench` on the same weights gave a composed 68.4 and 72.9 GB/s against 76.8 and 73.8 GB/s, within the spread between runs.
+
 ### Second turn of a conversation (context 65536)
 
 | Build | Conversation tokens | Cached tokens on the second turn | Second turn, seconds to first token | Third turn |
