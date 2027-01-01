@@ -37,6 +37,7 @@ First measured 2026-12-31 on stock LunaRoute `7ad0bdc2` for [Plan 001](../Plans/
 - **16-bit copies of six dense projections (PR 465, branch `9f104268`, `LUNATIC_DEC_F16=1` against `0` on one build).** Query, key, value, output, gate and up read 16-bit copies dequantized into a shared scratch for requests of 1,024 tokens or more; the down projection stays quantized. At 9,507 tokens with the shared layout: one question 17.92 and 17.91 s with copies against 21.49 and 21.49 s without (16.6 percent less); eight questions 19.27 and 19.25 s against 23.01 and 23.01 s (16.3 percent less); the eight answers identical across all four runs; `phys_footprint` 5.57 GB after load in both and 10.24 GB peak with copies against 9.94 GB without.
 
 - **The same copies at 31,528 tokens, eight questions, shared layout:** 136.7 and 137.1 s against 149.0 and 148.5 s (8.0 percent less), identical answers, `phys_footprint` 5.57 GB after load and 12.3 GB peak in both arms. The dense layers are about 49 s of the 149 s at this length and about 14 s of the 22.9 s at 9,507, which is the shape of the two gains.
+- **Both together: PR 465's copies (head `a26a8db5`) with PR 467's paired tile on top (scratch build `51c6b026d142a120`, alternating pairs, identical answers in every row):** at 9,507 tokens 16.13 s for one question and 17.34 s for eight, against 17.9 and 19.3 s with copies alone and 21.5 and 23.0 s stock; at 31,528 tokens with eight questions 105.9 s against 137.5 s with copies alone and 149.0 s stock. 25 and 29 percent less than stock, with the footprint unchanged (12.3 GB peak at 31,528 tokens).
 - **PR 445's default on this chip (measured on the PR 465 stack, head `bfa44c73`):** a 4,096-token prefill of Qwen3.5-4B takes 3,164 ms of GPU time with `LUNATIC_PF_F16` unset against 3,936 ms forced off (19.6 percent less, two alternating pairs, greedy text identical); the 9B shows no difference (6,705 against 6,707 ms), which is that pull request's scope. Memory: served at a 32,768-token context, `phys_footprint` is 4.27 GB after load against 4.18 GB with copies forced off, and 4.71 against 4.62 GB at peak after a 4,097-token prompt: 91 MB more in every row, one scratch buffer, not a copy of the weights.
 - **The default on this chip (head `bfa44c73`, one build `ab4e9170e1c01834`):** with `LUNATIC_DEC_F16` unset one question takes 17.90 s and eight 19.26 and 19.25 s; forced off (`LUNATIC_DEC_F16=0`) 21.48 and 21.47 s, and 23.00 and 22.99 s; identical answers; `phys_footprint` 5.57 GB after load in both and 10.24 GB peak with the default against 9.94 GB.
 
@@ -57,7 +58,77 @@ The attention kernel with two heads sharing one key-value head in each threadgro
 
 ### Status: pull request
 
-[PR 467](https://github.com/lunaroute/lunatic-local/pull/467) makes the paired tile a specialization of the kernel (constant 4: heads a threadgroup covers), opt-in with `LUNATIC_DECISION_PAIRED=1` on a Metal device without the M5 matrix path, with a test that builds both pipes on the real constructors and finds every packed output word equal. Through the server on this chip with one build: 9,507 tokens 21.5 against 19.7 s for one question and 23.0 against 21.1 s for eight; 28,197 tokens with eight questions 124.3 against 98.6 s, the whole response identical; the stock tile's times unchanged.
+[PR 467](https://github.com/lunaroute/lunatic-local/pull/467) makes the paired tile a specialization of the kernel (constant 4: heads a threadgroup covers), opt-in with `LUNATIC_DECISION_PAIRED=1` on a Metal device without the M5 matrix path, with a test that builds both pipes on the real constructors and finds every packed output word equal. Through the server on this chip with one build: 9,507 tokens 21.5 against 19.7 s for one question and 23.0 against 21.1 s for eight; 28,197 tokens with eight questions 124.3 against 98.6 s, the whole response identical; the stock tile's times unchanged. CI is green on both runners at `05c64608`; the M1 lane's Apple7 check found every packed word and every HTTP response of the real model equal there. It waits behind PR 460 and PR 466, which touch the same engine file.
+
+A rebase is prepared in a local scratch branch against PR 466's head `b283c3bf`: the paired pipe binds PR 466's full query, key, value and output rows; the push constant keeps the model's head count; the attention step template carries the heads a threadgroup covers and PR 466's shape binding divides the grid's head axis by it, for the flat and the tiled schedules; the rows a threadgroup covers are chosen where PR 466 counts the query tiles. On this chip that build (fingerprint `baf6292918b5f6aa`), through the server with the state cache off, takes 22.1 s for one question and 23.6 s for eight at 9,507 tokens with the tile off and 20.3 and 21.7 s with it on, the same answers. With the tile off this build takes 22.1 s for one question where upstream `41130dbe` took 21.5 s; that is a comparison between two builds, not a timed pair, so it suggests rather than measures a cost of about 3 percent for PR 460's tiled workspace at this length.
+- **A CPU-only test build of the model crate (`--no-default-features --tests`) fails to resolve imports in eight older test files** (`llama_parity`, `pplx_decider`, `gdn_block`, `caramel2_cpu_steps`, `inkling_cpu`, the sidecar test common module and others); this predates PR 467 and is not changed by it.
+
+### PR 466: the state's keys and values cached between requests
+
+[PR 466](https://github.com/lunaroute/lunatic-local/pull/466) (head `b283c3bf`, which contains PR 460) keeps the exact 16-bit key and value rows of the state from one request for the next one over the same state, opt-in with `LUNATIC_NEMOTRON_DECISION_STATE_CACHE=1` in the shared layout. Decision-8B Q4_K_M, a 31,528-token state, one build (`661d3f00bd936423`):
+
+| Request | Cache on | Cache off |
+| --- | ---: | ---: |
+| Eight questions (first request, builds the cache) | 153.2 s | 151.4 s |
+| Four other questions over the same state | 2.22 s | 149.0 s |
+| The same four again | 2.23 s | 148.8 s |
+
+The four answers the requests share are equal in all three, and the eight facts of the first request are all answered. `phys_footprint` peak 11 GB with the cache against 7.2 GB without: about 3.8 GB more for a 31,500-token state. A rotating set of states gets nothing from the cache and keeps the last state's rows until the next one replaces them.
+
+### PR 460: the projection and feed-forward scratch bounded by tile
+
+[PR 460](https://github.com/lunaroute/lunatic-local/pull/460) (head `6b2205cb`) runs the Metal projections and feed-forward layers in 1,024-row tiles once the workspace exceeds 2,048 rows. The same 65,790-token request with eight questions on this chip: `phys_footprint` peak 8.6 GB against 33.8 GB on upstream `41130dbe`, the same eight answers, and 574.9 s against 563.9 s on the other build (1.9 percent more; the first request 577.5 against 566.2 s; two builds compared, each measured once at this length, not a timed pair). The state's memory is no longer its whole length times a few hundred kilobytes; a 100,000-token state that needed about 48 GB should now need about 13 GB.
+
+### Thirty-two keys a step: 7 to 10 percent less kernel time, outputs not identical (rejected)
+
+The plan lead approved measuring this in scratch. With the softmax and the rescale run once per 32 keys instead of once per 16 (`attn.k32.metal`; the scores and probabilities of 32 keys in shared memory, the keys and the values staged in two halves), against the stock kernel on the same random buffers:
+
+| Shape | Stock | 32 keys a step | Share of stock | Output halves that differ | Largest difference |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 128 new tokens after no keys | 0.255 ms | 0.237 ms | 93% | 12,533 of 262,144 | 0.00195 |
+| 257 new after 1,000 keys | 3.329 ms | 3.086 ms | 93% | 9,986 of 2,574,336 | 0.00195 |
+| 512 new after no keys | 1.324 ms | 1.219 ms | 92% | 39,082 of 1,048,576 | 0.00195 |
+| 512 new after 35,550 keys | 157.9 ms | 144.5 ms | 92% | 2,381 of 73,854,976 | 0.00195 |
+| 4,096 new after no keys | 58.9 ms | 53.0 ms | 90% | 136,149 of 8,388,608 | 0.00195 |
+
+- **Not enough for a path that is not bit-identical:** 7 to 10 percent of the kernel's time is 3 to 5 percent of a first token, under every gate in the plan, for outputs that differ by one 16-bit unit in about 5 percent of the halves.
+- **Why the removal measurements overstated it:** the softmax's work is per key, not per round; larger rounds halve only the rescale.
+
+### The diagonal-tile rescale built in registers: 33 to 36 percent of the kernel (PR 464, head `69147f59`)
+
+The decode-roofline lane rebuilt the rescale of PR 464 as one matrix multiply by a diagonal tile built in registers (no specialization, no switch), and the owner asked for pairs on every Metal chip. On this chip, two builds alternating:
+
+| Where | Shape | Stock `42d14e94` | Head `69147f59` | Less |
+| --- | --- | ---: | ---: | ---: |
+| Drained kernel, one layer | 4,096 new tokens after no keys | 58.4 and 59.2 ms | 37.3 and 37.5 ms | 36% |
+| Drained kernel | 4,096 new after 35,550 keys | 1,021 ms | 654 ms | 36% |
+| Drained kernel | 512 new after 16,384 keys | 73.2 ms | 48.8 ms | 33% |
+| Drained kernel | 512 new after 35,550 keys | 158.1 ms | 105.3 ms | 33% |
+| Engine (`perf_graph`) | 4,096-token prefill | 3,937 ms | 3,748 ms | 4.8% |
+| Engine | 16,384-token prefill | 22,636 ms | 19,631 ms | 13.2% |
+| Server, first token | 37,657-token prompt | 81.62 and 81.67 s | 65.58 and 65.64 s | 19.6% |
+
+- **No regression on a short prompt and a third of the kernel on a long one.** The fact was found in all four server runs. Builds: stock `8d331396ab0eca87`, branch `b52a35789bcc9962`.
+- **Why this form and not the one timed here before:** the diagonal multiply measured earlier in this note (101 percent of stock) built its tile in shared memory and loaded it back; this one builds it in registers, which takes the shared-memory round trip and the per-element access out of every step. The earlier reading that the rescale costs nothing in any exact form was wrong: it costs nothing in this form.
+- **Word for word on this chip:** the two shaders compiled from source and run on the same random buffers (`attn_pf_words` with `SHADERS`): zero differing packed output words at six shapes (128 new tokens after no keys, 257 after 1,000 keys, 512 after none, 512 after 16,384 keys, 512 after 35,550 keys, 4,096 after none; 262,144 to 73,854,976 words each). The logits and greedy-text checks were not run here for this head.
+
+### Where the decision attention kernel's time goes
+
+The stock kernel with one phase left out, drained for one layer of all 32 heads at 16,384 tokens (stock 841 ms; `nd_attn_ablate`):
+
+| Phase left out | Share of the stock time |
+| --- | ---: |
+| The query-times-key multiply | 43% |
+| The row statistics of the softmax (maximum, exponentials, sum) | 86% |
+| The value multiply | 85% |
+| The rescale of the accumulators (a simdgroup multiply by a diagonal tile) | 97% |
+| The 16-bit conversion of the probabilities | 99% |
+| The reads of keys and values | 100% |
+| The second and fourth barrier of each step | 100% |
+| The transposed load of the key tile in the query-times-key multiply | 99% |
+
+- **This kernel is matrix work:** the two multiplies are 72 percent of its time, with the query-times-key multiply three and a half times the cost of the value multiply for the same number of products. The likely reason is the length of the dependent chain: sixteen multiplies accumulate into one score tile, four into each output tile. Shortening that chain would change the order of the sums.
+- **Nothing else is worth a change here:** the rescale is already a matrix multiply, the statistics run on every simdgroup, and the reads and barriers cost nothing measurable. The paired tile (PR 467) is what raises the share of useful work; after it this kernel is within about 30 percent of the chip's matrix rate, which is as close as an exact kernel of this shape gets.
 
 ### Executable memory
 
@@ -172,9 +243,58 @@ The guard that skips the output rescale when a row's running maximum did not ris
 - **In the engine the attention runs near its drained rate on this chip.** Doubling every attention dispatch and removing it agree: at 4,096 tokens one pass is 570 ms of a 3,935 ms prefill (8 layers, 71 ms a layer against 58 ms drained); at 16,384 tokens 9,150 to 9,190 ms of 22,650 (1,146 ms a layer against 880 drained). The factor is 1.2 to 1.3, where the decode-roofline lane measures 9 on the M5 Ultra because there the drained rate is a burst rate.
 - **The first server pair for this guard was void.** The row script took its binary from a fixed path, so both arms ran the stock build and agreed to 0.01 s. The scripts now record the SHA-256 of the binary with every row; the pair above ran binaries `74e3778a7dd70f01` (stock) and `7312ca1e981b1c17` (guard).
 
-### Root cause
+### Root cause: two serial phases, not the barriers or the reads
 
-TBD. The kernel is a flash-attention loop over 16 keys at a time with four threadgroup barriers per step and its softmax on one warp of eight; PR 458 overlaps part of that.
+Each line below is the stock kernel with one phase left out, drained for one layer of all 16 heads (`attn_pf_ablate`, eight back-to-back dispatches, best of three). The time a removed phase takes is what its line saves.
+
+| Phase left out | 4,096 new tokens after no keys (stock 58.6 ms) | 4,096 new after 35,550 keys (stock 1,018 ms) |
+| --- | ---: | ---: |
+| Nothing (stock) | 100% | 100% |
+| The key and value reads from device memory | 93% | 93% |
+| The second and fourth barrier of each step | 97% | 98% |
+| The query-times-key multiply | 84% | 86% |
+| The value multiply | 74% | 75% |
+| The softmax block (one simdgroup of eight for all 32 rows) | 66% | 67% |
+| The rescale of every row's accumulator | 60% | 60% |
+
+- **The matrix work is not the limit.** The query-times-key and the value multiplies together are the kernel's useful arithmetic and removing either saves 14 to 26 percent; the two phases overlap, so the savings do not add.
+- **Two phases of scalar work run serially and cost more than the arithmetic.** The softmax runs on one simdgroup while seven wait; the rescale touches every element of every row's accumulator from each thread's scalar path. Removing them saves 33 and 40 percent of the kernel's time.
+- **Barriers and reads are small.** Two of the four barriers of a step cost 2 to 3 percent, and all reads of keys and values 7 percent. An earlier plan here (more rows a threadgroup to do more work between barriers, with the query rows in registers) attacked the wrong cost.
+
+### Two exact changes that gain nothing (scratch, no pull request)
+
+The plan lead released a scratch build with word-for-word tests. Three variants of the kernel, each compared with the stock kernel on the same random buffers (`attn_pf_words`, with a CPU reference agreeing with both to 16-bit rounding), all with every packed output word equal at 257 new tokens after 1,000 keys, 512 after no keys, 4,096 after no keys and 512 after 35,550 keys:
+
+| Variant | 4,096 new tokens | 512 new after 35,550 keys |
+| --- | ---: | ---: |
+| Stock | 58.5 ms a layer | 158.0 ms |
+| The softmax over all eight simdgroups (A) | 101% | 101% |
+| The rescale as a matrix multiply by a diagonal tile (B) | 101% | 101% |
+| A, with the row factors passed by a warp shuffle instead of shared memory (C) | 101% | 101% |
+| A and B together | 114% | 105% |
+
+- **The removal variants overstated what the phases cost.** Leaving a phase out also leaves out the writes it makes to shared memory and the dependency they create for the next phase; doing the same arithmetic in another way keeps that dependency. Further variants, timing only: with the exponentials replaced by their arguments 99 percent; with all four barriers of a step removed 87 percent; with the row factors read as constants 61 percent, the same as leaving the rescale out; with the softmax block and the rescale both left out 29 percent, when the two multiplies alone run at 8.2 TFLOPS against the chip's 10.6.
+- **What that says.** The multiplies are not the limit and neither are the exponentials, the barriers or the reads of keys and values. The cost is in the per-step dependencies through shared memory between the softmax on one simdgroup and the multiplies and rescale on all eight, which the removal variants dissolve and a change of arithmetic form does not.
+- **A design that would dissolve them was then built in scratch** (the plan lead released it) and is no faster either; see the next section. The earlier plan here (more rows a threadgroup, fewer barriers) attacked a 2 to 3 percent cost and is withdrawn.
+
+### Two more exact kernels for the dense prefill attention, also no faster (scratch, no pull request)
+
+Two forms were built and compared with the stock kernel word for word (`attn_pf_words`), both with every packed output word equal at 128 new tokens after no keys, 257 after 1,000 keys, 512 after none, 512 after 35,550 keys and 4,096 after none:
+
+| Kernel | 4,096 new tokens (stock 58.5 ms a layer) | 512 new after 35,550 keys (stock 158 ms) |
+| --- | ---: | ---: |
+| Register-resident: a threadgroup of 64 rows, each simdgroup owning eight rows end to end with its query rows in registers | 139% | 134% |
+| The stock threadgroup, every warp scoring its eight rows with all sixteen keys (the other half-warp's scores recomputed), the softmax on each warp's own rows, the rescale as a diagonal multiply | 134% | 120% |
+
+- **The register-resident kernel is bound by its registers.** Leaving its two multiplies out saves two thirds of its time (81.5 to 27.2 ms), where the stock kernel's multiplies alone take 16.8 ms: 32 matrix tiles of accumulators and 32 of query rows a thread do not stay in registers.
+- **The second kernel removes every cross-simdgroup dependency for the scores and probabilities and is still slower**, by about the cost of the redundant query-key multiply. The dependency through shared memory that the removal variants pointed at is not what the stock kernel pays for: it pays for the softmax and the rescale whatever form they take.
+- **Five exact forms of these two phases have now been timed against the stock kernel and none is faster.** The exact lever on this kernel found so far is PR 464's guard (7 percent of a first token in the server at 37,646 tokens). A larger one would have to change the order of the softmax's sums (for example 32 keys a step instead of 16), which the plan's identical-output gate does not allow as a default.
+
+### Executable memory
+
+- **A faster prefill with the same greedy text can still be wrong.** The first version of this change made every trunk pipe wide and cut every trunk grid in half, including the fused gate and up projection, which kept its 64-token pipe: half of its tokens were never computed. `perf_graph --pp` printed the same greedy text, because its greedy check prefills a separate five-token prompt. The pass looked 14 to 31 percent faster; the correct change gains 4 to 9 percent. Compare the logits after the long prefill itself; the committed test now does.
+- **A wider tile costs more on a short chunk.** Drained, a 16-token chunk took 1.4 to 2.3 times longer and a 64-token chunk 1.3 to 1.7 times with the 128-token tile, which is why the dispatch picks by chunk length.
+- **The spec tiers share the trunk builder.** Its NVFP4 adjustment widens a 4-token tier to 8; a change there broke the 16-bit-prefill test with a zero-length shader array until the tier kept that adjustment.
 
 ---
 
@@ -227,6 +347,10 @@ LUNATIC_PF_TRUNK_BN=128 perf_graph --model Qwen3.5-4B-Q4_K_M.gguf --pp 512   # a
 ```
 
 The second command is the committed check for the fault below: it builds the same model with each tile and requires equal logits for a 2,000-token prefill and for a segmented call. With the fault reintroduced it fails with 128 of 128 logits differing.
+
+### On other chips
+
+M1: 6.7 percent at 512 tokens; M2 Air: 7.5 to 11.0 percent at 512 tokens (those lanes' rows). M4 Max with Qwen3.5-4B Q5_K_M: 2.2 percent slower at 512 tokens and 2.0 percent slower at 4,096 (alternating pairs, identical text; the M4 lane's row, 2027-01-01), so the M4 stays on the 64-token tile until a Q4_K_M row shows otherwise. The tile is opt-in (`LUNATIC_PF_TRUNK_BN=128`).
 
 ### Executable memory
 

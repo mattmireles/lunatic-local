@@ -1,0 +1,12 @@
+{"case":"cold512","digest":"31737614a818d0a8f83fd7b0d8edf8ff32d2af519b37af4518de8b10b13f447a","gpu_ms":3085.282,"wall_ms":3087.313,"trial":"scalar-1"}
+{"case":"cold4096","digest":"e53c6b395aee27ea2828988e21761f064f6e7d4807f3d5acc9b0c02c3447b985","gpu_ms":28611.129,"wall_ms":28651.846,"trial":"scalar-1"}
+{"case":"append512","digest":"4edcce3b698b4a901315bb4f2ddb887609b6d14bcddd7e4904047dc1d0286536","gpu_ms":4249.841,"wall_ms":4256.277,"trial":"scalar-1"}
+{"case":"cold512","digest":"31737614a818d0a8f83fd7b0d8edf8ff32d2af519b37af4518de8b10b13f447a","gpu_ms":3047.614,"wall_ms":3050.685,"trial":"diagonal-1"}
+{"case":"cold4096","digest":"e53c6b395aee27ea2828988e21761f064f6e7d4807f3d5acc9b0c02c3447b985","gpu_ms":26173.156,"wall_ms":26211.920,"trial":"diagonal-1"}
+{"case":"append512","digest":"4edcce3b698b4a901315bb4f2ddb887609b6d14bcddd7e4904047dc1d0286536","gpu_ms":3617.069,"wall_ms":3621.702,"trial":"diagonal-1"}
+{"case":"cold512","digest":"31737614a818d0a8f83fd7b0d8edf8ff32d2af519b37af4518de8b10b13f447a","gpu_ms":3034.657,"wall_ms":3036.630,"trial":"diagonal-2"}
+{"case":"cold4096","digest":"e53c6b395aee27ea2828988e21761f064f6e7d4807f3d5acc9b0c02c3447b985","gpu_ms":26170.089,"wall_ms":26214.181,"trial":"diagonal-2"}
+{"case":"append512","digest":"4edcce3b698b4a901315bb4f2ddb887609b6d14bcddd7e4904047dc1d0286536","gpu_ms":3599.426,"wall_ms":3604.377,"trial":"diagonal-2"}
+{"case":"cold512","digest":"31737614a818d0a8f83fd7b0d8edf8ff32d2af519b37af4518de8b10b13f447a","gpu_ms":3079.149,"wall_ms":3081.291,"trial":"scalar-2"}
+{"case":"cold4096","digest":"e53c6b395aee27ea2828988e21761f064f6e7d4807f3d5acc9b0c02c3447b985","gpu_ms":28567.560,"wall_ms":28611.351,"trial":"scalar-2"}
+{"case":"append512","digest":"4edcce3b698b4a901315bb4f2ddb887609b6d14bcddd7e4904047dc1d0286536","gpu_ms":4250.609,"wall_ms":4256.930,"trial":"scalar-2"}

@@ -1,0 +1,53 @@
+diff --git a/crates/model/src/qwen4_gpu.rs b/crates/model/src/qwen4_gpu.rs
+index 36551c9c..e067a33e 100644
+--- a/crates/model/src/qwen4_gpu.rs
++++ b/crates/model/src/qwen4_gpu.rs
+@@ -4490,8 +4490,48 @@ impl Qwen4Gpu {
+         };
+ 
+         let record_steps = |steps: &[Q4Step], pipes: &[Pipe]| -> Result<RecordedCmd> {
++            // SCRATCH: `QWEN4_BREAKDOWN=list|only=<class>|drop=<class>`; timing only, the outputs are not used.
++            let mode = std::env::var("QWEN4_BREAKDOWN").ok();
++            if mode.as_deref() == Some("list") {
++                let mut counts: Vec<(&'static str, usize)> = Vec::new();
++                for st in steps {
++                    let c = classify_pass_step(st, pipes, false, false);
++                    match counts.iter_mut().find(|(k, _)| *k == c) {
++                        Some(e) => e.1 += 1,
++                        None => counts.push((c, 1)),
++                    }
++                }
++                eprintln!("QWEN4_BREAKDOWN list: {} steps: {:?}", steps.len(), counts);
++                // the op codes of the small classes: which kernels the 32-byte pushes are
++                let mut ops: Vec<(&'static str, u32, usize)> = Vec::new();
++                for st in steps {
++                    let Q4Step(_, push, gx, _, _, _) = st;
++                    if push.len() == 32 {
++                        let op = u32::from_le_bytes(push[0..4].try_into().unwrap());
++                        let c = classify_pass_step(st, pipes, false, false);
++                        match ops.iter_mut().find(|(k, o, _)| *k == c && *o == op) {
++                            Some(e) => e.2 += 1,
++                            None => ops.push((c, op, 1)),
++                        }
++                    }
++                }
++                ops.sort_by_key(|o| (o.0, o.1));
++                for (c, op, n) in ops { eprintln!("QWEN4_BREAKDOWN op: {c} op {op:#x} x{n}"); }
++            }
++            let keep_step = |st: &Q4Step| {
++                let m = std::env::var("QWEN4_BREAKDOWN").unwrap_or_default();
++                let c = classify_pass_step(st, pipes, false, false);
++                if let Some(x) = m.strip_prefix("only=") { c == x } else if let Some(x) = m.strip_prefix("drop=") { c != x } else { true }
++            };
++            let dup_class = std::env::var("QWEN4_BREAKDOWN").ok().and_then(|m| m.strip_prefix("dup=").map(str::to_string));
+             let items: Vec<Item> = steps
+                 .iter()
++                .filter(|st| keep_step(st))
++                .flat_map(|st| {
++                    let once = st;
++                    let twice = dup_class.as_deref() == Some(classify_pass_step(st, pipes, false, false));
++                    std::iter::once(once).chain(if twice { Some(once) } else { None })
++                })
+                 .map(|Q4Step(pi, push, gx, gy, bar, ind)| {
+                     if let Some((ibuf, ioff)) = ind {
+                         Item::DispatchIndirect(&pipes[*pi], push, &keep[*ibuf], *ioff, *bar)

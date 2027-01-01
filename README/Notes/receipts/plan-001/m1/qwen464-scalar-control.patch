@@ -1,0 +1,75 @@
+diff --git a/crates/kernels/src/lib.rs b/crates/kernels/src/lib.rs
+index 79de2fb1..9764577a 100644
+--- a/crates/kernels/src/lib.rs
++++ b/crates/kernels/src/lib.rs
+@@ -712,6 +712,14 @@ pub struct AttnPush {
+     pub meta: u32,
+ }
+ 
++fn scratch_scalar_attn() -> &'static [(u32, u32)] {
++    if cfg!(target_os = "macos") && std::env::var("LUNATIC_AB_SCALAR_ATTN").as_deref() == Ok("1") {
++        &[(3, 1)]
++    } else {
++        &[]
++    }
++}
++
+ /// Bindings: A, K cache, V cache, OUT, scores (+ optional dynamic pos_buf at slot 6 on Metal).
+ pub fn attn_pipe(
+     gpu: &Gpu,
+@@ -722,7 +730,7 @@ pub fn attn_pipe(
+     out: &Buf,
+     scores: &Buf,
+ ) -> Result<Pipe> {
+-    gpu.new_pipe(ATTN_SPV, &[a, b, k, v, out, scores], std::mem::size_of::<AttnPush>() as u32, 256, &[])
++    gpu.new_pipe(ATTN_SPV, &[a, b, k, v, out, scores], std::mem::size_of::<AttnPush>() as u32, 256, scratch_scalar_attn())
+ }
+ 
+ pub fn attn_pipe_pos(
+@@ -735,7 +743,7 @@ pub fn attn_pipe_pos(
+     scores: &Buf,
+     pos_buf: &Buf,
+ ) -> Result<Pipe> {
+-    gpu.new_pipe(ATTN_SPV, &[a, b, k, v, out, scores, pos_buf], std::mem::size_of::<AttnPush>() as u32, 256, &[])
++    gpu.new_pipe(ATTN_SPV, &[a, b, k, v, out, scores, pos_buf], std::mem::size_of::<AttnPush>() as u32, 256, scratch_scalar_attn())
+ }
+ 
+ /// A generic-f32 GEMV bound to caller-owned input/output buffers: the decode
+diff --git a/crates/vk/metal_shaders/attn.metal b/crates/vk/metal_shaders/attn.metal
+index 200dcc39..2a1ec66e 100644
+--- a/crates/vk/metal_shaders/attn.metal
++++ b/crates/vk/metal_shaders/attn.metal
+@@ -19,6 +19,9 @@ constexpr constant uint ATTEND_PLAIN_PREFILL = 5u; // packed Q, pos = full-width
+ #endif
+ // Specialize the matrix tile at pipeline compilation; decode and DFlash keep the default.
+ constexpr constant uint FA_HD = SPEC_0;
++#ifndef SPEC_3
++#define SPEC_3 0u
++#endif
+ constexpr constant uint KV_WARPS = 8u;
+ constexpr constant uint KV_STRIDE = (FA_HD == 128u) ? 64u : 128u;
+ 
+@@ -240,6 +243,15 @@ kernel void main0(
+             // multiply makes them addressable, and under sustained load that costs more than the
+             // rest of the step: on an M5 Ultra sixty back-to-back batches of eight dispatches of
+             // this kernel take 336 ms with the scalar loop and 114 ms with this form.
++            #if SPEC_3
++            float a_r0 = sh_alpha[q0 + tr0];
++            float a_r1 = sh_alpha[q0 + tr1];
++            #pragma unroll
++            for (uint d8 = 0u; d8 < tiles; ++d8) {
++                o_acc[d8].thread_elements()[0] *= a_r0;
++                o_acc[d8].thread_elements()[1] *= a_r1;
++            }
++            #else
+             simdgroup_float8x8 dmat;
+             dmat.thread_elements()[0] = (tr0 == tc0) ? sh_alpha[q0 + tr0] : 0.0f;
+             dmat.thread_elements()[1] = (tr1 == tc1) ? sh_alpha[q0 + tr1] : 0.0f;
+@@ -247,6 +259,7 @@ kernel void main0(
+             for (uint d8 = 0u; d8 < tiles; ++d8) {
+                 simdgroup_multiply(o_acc[d8], dmat, o_acc[d8]);
+             }
++            #endif
+ 
+             // 4. P @ V: each warp owns half of the head's output channels.
+             simdgroup_half8x8 mp0, mp1;

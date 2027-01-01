@@ -138,3 +138,117 @@ TBD in part. A single-threadgroup norm over 2560 floats (`op 23`) costs 30 µs p
 - **The unrolled norm path is within noise in the engine on this chip.** The `add_rms_norm_quant_fixed` path from `perf/decode-roofline-01a2` gave 9.32 against 9.26 ms for the 4B, faster in 4 of 6 pairs, with identical text.
 
 [Back to the notes index](README.md)
+
+## Decode at long context: the attention over the context is most of a token
+
+**First spotted:** 2027-01-01
+**Status:** Measured on PR 462's branch (`d691d95a`), which is opt-in (`LUNATIC_ATTN_STAGE=4`).
+
+### Symptom
+
+A decode token of Qwen3.5-4B costs 9.5 ms at 100 tokens of context and 61.8 ms at 16,384 on this chip. The difference is the fused decode attention's walk over the context: one dependent key load, dot, warp reduction, softmax update and value load per position.
+
+```text
+position 16384: step plain 61.772 ms, staged 15.653 ms; matvecs only plain 5.882 ms; logits identical after every step
+```
+
+### Method
+
+The pull request's test `qwen35_decode_position` (two graphs of the same weights prefilled from scratch to each position; the recorded step of each timed; 16 greedy steps with the logits compared after each), run with `QWEN35_TEST_POSITIONS=512,2048,8192` and again with `16384,32768`, `QWEN35_TEST_STAGE=4`.
+
+| Context | Plain step | Staged step | Ratio |
+| ---: | ---: | ---: | ---: |
+| 2,048 | 16.8 ms | 9.9 ms | 1.69 |
+| 8,192 | 36.6 ms | 12.4 ms | 2.95 |
+| 16,384 | 61.8 ms | 15.7 ms | 3.95 |
+| 32,768 | 114.1 ms | 22.9 ms | 4.99 |
+
+### Reading
+
+- The staged loop keeps the plain loop's dot and its order of updates, and the logits were identical after every one of the 16 steps at every position.
+- At 16,384 the plain step spends 52 ms of 61.8 in the attention over the context; at 32,768, 105 of 114. The staged loop leaves about 6 and 13 ms of it.
+- In tokens a second: 8.8 becomes 43.7 at 32,768; 16.2 becomes 63.9 at 16,384.
+- Through the server (same build `a8d0456c9f624ac2`, a 16,000-token prompt at a 32,768 context, two output tokens): the first token takes 27.74 s either way; the second takes about 137 ms plain and about 34 ms staged.
+- **What is left at 32,768:** the staged step still spends about 13 ms in the attention over the context. Reading the keys and values of the eight attention layers at that length is 1.07 GB, 1.4 ms at 757 GB/s, so the loop is bound by its dependent loads and warp reductions, not by reading. Splitting the context over more warps or threadgroups would need its partial sums merged, which changes the order of the softmax sums and so the bits of the result.
+
+## Other families on this chip, stock build, default context
+
+| Model | Dispatches a token | Decode | Prefill of 512 tokens |
+| --- | ---: | ---: | ---: |
+| Hy-MT3-1.8B Q4_K_M | 388 | 5.30 ms (188.8 tokens a second) | 2,559 tokens a second |
+| Qwen3.5-0.8B Q4_K_M | 328 | 4.49 ms (222.8 tokens a second) | 5,274 tokens a second |
+| Qwen3.5-4B Q4_K_M | 436 | 9.4 ms | 1,184 tokens a second |
+
+## Two more forms of the long-context decode attention, neither kept (scratch)
+
+Both on PR 462's staged loop for the fused gated decode attention (op 3), measured with two graphs of the same weights prefilled to the same tokens and timed step by step; logits compared after each of 16 greedy steps.
+
+**The paired-head threadgroup** (one threadgroup serves the two or the four query heads of a key-value head and reads each key and value row once for all of them; `paired_decode_block.metal`):
+
+| Context | One head a threadgroup | Two heads | Four heads | Logits |
+| ---: | ---: | ---: | ---: | --- |
+| 2,048 | 9.83 ms | 11.03 ms | 12.28 ms | identical after every step |
+| 16,384 | 15.67 ms | 16.65 ms | 30.82 ms | identical after every step |
+
+- It is exact and slower: with fewer threadgroups fewer warps are in flight, and the rows that four threadgroups read again come from the cache, so those reads were not the cost. The M2 Air lane had the same result on its chip.
+
+**The context split over sixteen warps** (a threadgroup of 512 threads; sixteen partials merged where the stock loop merges eight, so the outputs are not identical; `attn-split16.patch`):
+
+| Context | Eight warps | Sixteen warps (two runs) | Largest logit difference | Greedy token changes in 16 steps |
+| ---: | ---: | ---: | ---: | ---: |
+| 2,048 | 9.89 ms | 9.86 and 11.37 ms | 0.29 | 0 |
+| 16,384 | 15.64 ms | 13.92 and 16.91 ms | 0.18 | 0 |
+| 32,768 | 22.23 ms | 18.66 and 18.64 ms | 0.16 | 0 |
+
+- **Rejected:** 16 percent less at 32,768 tokens, none at 16,384, for outputs that differ.
+- **Where this leaves long-context decode on this chip:** PR 462's staged loop is the lever (4.99 times at 32,768 tokens); neither an exact nor an order-changing reorganisation of the loop beyond it paid.
+
+## Qwen4-35B-A3B decode on this chip: a quarter of the weight-read bound
+
+**First spotted:** 2027-01-01
+**Status:** Measured through the server and split by duplicated dispatch classes; no change built.
+
+- **Row:** UD-IQ4_XS with its Engram table mapped zero-copy, served at an 8,192-token context, greedy, a 190-token reply twice: 92 and 96 tokens a second after the first token (about 10.7 ms a token); the first token 0.21 s on a cold graph and 0.007 s on a warm one. Qwen3.5-4B Q4_K_M in the same run: 103 tokens a second.
+- **The bound:** about 3.5 billion of the model's weights take part in a token, 8.6 percent of the 20.5 GB trunk shard (about 1.8 GB) plus the rows of the 11.5 GB table; at 757 GB/s that is 2.4 to 2.6 ms a token, 385 to 400 tokens a second. The model decodes at about a quarter of it.
+- **The cost split** (plan lead approved; a scratch hook in the engine's step recording, `qwen4_gpu.rs`, that lists the classes of a recorded step, duplicates one class, or keeps and drops classes; `QWEN4_BREAKDOWN`). A token is 1,066 dispatches. Duplicating a class in the recorded step keeps the data flow intact, and the step's extra time is the class's cost (190-token reply, two runs each; `qwen4-dup.txt`):
+
+| Class | Dispatches a token | ms a token |
+| --- | ---: | ---: |
+| Routed experts, gate-up multiplies (`mm_moe_gu`) | 80 | 0.87 |
+| Routed experts, down multiplies (`mm_moe_dn`) | 40 | 0.97 |
+| Dense and attention matvecs (`kq_dense`) | 110 | 1.11 |
+| Mixture-of-experts scatter and combine (`moe_ops`) | 120 | 0.96 |
+| Unclassified (`other`; most likely the Engram table's row reads and gathers) | 80 | 0.99 |
+| Hyper-connection operations (`hc_ops`) | 200 | 0.31 |
+| Shared expert (`mm_dense_shexp`) | 80 | 0.29 (one noisy run) |
+| Gated-delta projections (`mm_dense_gdn`) | 70 | 0.24 |
+| Small operations (`misc_ops`) | 150 | 0.10 |
+| Hyper-connection multiplies (`mm_dense_hc`) | 82 | 0.01 |
+| Router, the rest | 154 | within noise |
+
+- **Where the 10.8 ms go:** the classes sum to 5.7 ms; the other 5.1 ms is 4.8 µs for each of the 1,066 dispatches, the time between dependent dispatches on this chip (the Qwen3.5-4B graph shows 4.3 µs over 436 dispatches). The expert weight reads are 1.84 ms against a bound of about 2.5 ms for every read.
+- **The lever is the number of dispatches.** The hyper-connection operations, the small operations and the hyper-connection multiplies are 432 dispatches for 0.42 ms of work; fused into fewer kernels they would save about 1.8 ms a token (17 percent) with the same arithmetic, and the same fusion serves the Qwen3.5 graph. Leaving a class out instead of duplicating it is not a measurement here: the classes that feed the router change which experts the token activates, and a step with a class left out ran slower than the whole step.
+- **What the small dispatches are** (the hook's list of op codes in the step): per layer the hyper-connection chain is two `HC_LO_SILU_Q`, two `HC_GATE_MIX_Q` and one `HC_COMBINE_NORM_Q` (200 dispatches a token); in the thirty gated-delta layers one `GDN_CONV_SILU`, one `GDN_QK_NORM_GB` and one `GDN_NORM_GATE_Q` each (90); in every layer two `SWIGLU_Q` and, around the experts, `MOE_SHEXP_COMBINE` and `MOE_COMBINE_NORM_Q` (160); plus the router (40), two unclassified codes and the two table operations. Each does about 1.5 µs of work and waits about 4.8 µs.
+- **The order of a layer's dispatches** (the hook's list of the first seventy of the token; a gated-delta layer): the up-mix matvec, `HC_LO_SILU_Q`, the projection matvec, `HC_GATE_MIX_Q`, the gated-delta chain (projection matvec, `GDN_CONV_SILU`, `GDN_QK_NORM_GB`, the state step, `GDN_NORM_GATE_Q`, the output matvec), `HC_COMBINE_NORM_Q`; then the same three hyper-connection steps around the mixture of experts (up-mix matvec, `HC_LO_SILU_Q`, the gate-up matvec, `HC_GATE_MIX_Q`, the shared expert and the router, the experts' gate-up, `SWIGLU_Q`, their down multiply, the combine). A sparse-attention layer puts the indexer's matvecs, two copies, the indexer's three small kernels and the sparse attention in the place of the gated-delta chain.
+- **Most small dispatches stand alone between matvecs.** Each of the three hyper-connection operations sits between two matvecs, and the activation and combine steps sit between expert matvecs: about 280 of the 432 small dispatches. Fusing one of them means a matvec with the small operation as its epilogue, and these operations mix four whole residual streams across the full row width, which a matvec's threadgroups cannot do without a sync across threadgroups; the fused up-mix kernel the graph already has for 16-bit weights is disabled in exact mode for that reason. So the earlier estimate here (1.8 ms, 17 percent, by fusing 432 dispatches) was an overcount.
+- **The consecutive runs that can be fused exactly:** in each of the thirty gated-delta layers the convolution, the query-key norm, the state step and the gated norm run back to back, 120 dispatches a token; one kernel for the four saves about 90 dispatches, 0.43 ms, 4 percent of the token (the first two already have a fused kernel for the multi-row verify path that a single-token path could reuse: 30 dispatches, 0.14 ms). In each of the ten sparse-attention layers the indexer's three small kernels run back to back: about 20 dispatches, 0.1 ms.
+- **Reading:** the dispatch overhead is structural to this graph on this chip (1,066 dependent dispatches at 4.8 µs); the exact fusion work available is a few percent, in two or three kernel projects on the state recurrence and the indexer. Reported to the plan lead before any kernel was built; the plan lead ruled that the fusion is not built now and the lane stays on queue checks (Borg room, 2027-01-01 05:03).
+- **Not built:** the measuring hook only (`qwen4-breakdown-hook.patch`), pending the plan lead's release of a scratch build.
+
+## The PR 443 pattern on the Q6_K matvec: exact and slower (scratch, rejected)
+
+**First spotted:** 2027-01-01
+**Status:** Measured once in the engine on both Qwen3.5 models; reverted.
+
+PR 443 converts two Q4_K weights per conversion from 16-bit lanes and tables the block scales for the two-row tile. A Q6_K weight is signed: the kernel keeps it as a signed byte holding four times the weight (the packed bits exclusive-or 128), so a 16-bit lane form has to sign-extend every lane after the exclusive-or, which is about three times the integer work of the byte unpacking it replaces.
+
+| Model | Stock | Two weights per 16-bit conversion | Pairs faster | Greedy text |
+| --- | ---: | ---: | ---: | --- |
+| Qwen3.5-9B Q4_K_M | 14.92 ms a token | 15.72 ms (+5.4%) | 1 of 8 | identical |
+| Qwen3.5-4B Q4_K_M | 9.15 ms a token | 9.52 ms (+4.0%) | 1 of 8 | identical |
+
+- **Exact and slower:** the form gives the same text and costs more; the sign extension is the whole difference from the Q4_K case.
+- **The scale table does not transfer:** in the Q6_K block the eight lanes of a half read different sub-block scales; the one value they share is the block's own scale, one half load and one multiply a lane.
+- **The multi-row verify block is a separate item:** speculative decoding alone runs it, the standalone bench measures single-row shapes, and an engine gate needs a drafter.
+- Receipts: `kq6-lane-pairs.patch` (the shader change that was measured).
+

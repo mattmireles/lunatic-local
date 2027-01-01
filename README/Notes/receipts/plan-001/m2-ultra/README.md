@@ -38,6 +38,16 @@ The dense Qwen3.5 rows are `lm-qwen35-4b-256k.json` and `lm-qwen35-9b-256k.json`
 
 `nd_rows.py` and `lm_rows.py` are the row scripts (they read the binary from `LUNATIC_BIN` and record its SHA-256 as `bin_sha` in every row); `lm464b.sh` is the corrected PR 464 server pair and `lm-464-*.json` its rows; `ablate.sh` times one pass of the dense prefill attention in the engine through a scratch hook in `crates/vk/src/metal.rs` (`LUNATIC_PF_ABLATE=dup:2` runs every dispatch whose push constant is 32 bytes and starts with the attention code twice, `drop:2` leaves it out).
 
+`decode-position-462-{short,long}.txt` are the outputs of PR 462's `qwen35_decode_position` test on the M2 Ultra at 512 to 8,192 and at 16,384 and 32,768 tokens of context.
+
+`nd_attn_ablate.rs` does the same for the decision attention kernel (`nd-attn-ablate-16k.txt`). `paired_decode_block.metal` and `attn-split16.patch` are the two scratch forms of the long-context decode attention against PR 462's head (`d691d95a`); `qwen35_paired_decode.rs` is the test that compares their logits with the one-head threadgroup's step by step and times the step.
+
+`qwen4-breakdown-hook.patch` is the scratch hook that lists, duplicates, keeps or drops classes of dispatch in the Qwen4 decode step (`QWEN4_BREAKDOWN=list|dup=<class>|only=<class>|drop=<class>`); `qwen4-dup.txt` and `qwen4-breakdown.txt` are its M2 Ultra rows; `srv_decode.py` times a streaming reply.
+
+`attn_pf_ablate.rs` (scratch binary of the `cli` crate) times the dense prefill attention kernel with one phase left out; `attn-ablate.txt` is its M2 Ultra output.
+
+`nd_cache.py` sends three requests over one long state (eight questions, four other questions, the same four again) and reads the footprint peak; `nd-rows-466-cache.json` holds its two M2 Ultra rows.
+
 `nd_attn_probe.rs` (scratch binary of the `cli` crate) times the decision model's bidirectional attention kernel drained for one layer at one state length.
 
 Set `LUNATIC_BIN` to the `lunatic-local` binary and replace `<models dir>` and `<scratch dir>` with local paths; the decision rows need the lock held for the whole run, since one 65,790-token request takes 9.5 minutes.

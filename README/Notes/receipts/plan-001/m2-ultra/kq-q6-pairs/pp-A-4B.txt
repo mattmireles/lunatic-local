@@ -1,0 +1,13 @@
+lunatic-local: laid out 2.54 GiB of weights in memory in 0.4s, no .qsc written (/Users/mm/GitHub/lunatic-local/tmp/models/Qwen3.5-4B-Q4_K_M.gguf)
+graph built in 247.463417ms (436 dispatches/token)
+prefill->decode greedy verify: The capital of France is Paris.
+A. True
+B. False
+Answer:
+A
+
+
+pp512 trial 1: wall 433.2 ms (1181.78 tok/s) | gpu 431.8 ms (1185.75 tok/s)
+pp512 trial 2: wall 433.4 ms (1181.26 tok/s) | gpu 432.0 ms (1185.09 tok/s)
+pp512 trial 3: wall 433.4 ms (1181.41 tok/s) | gpu 432.1 ms (1185.01 tok/s)
+pp512 avg: wall 1181.49 tok/s | gpu 1185.28 tok/s
