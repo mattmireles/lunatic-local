@@ -6,6 +6,31 @@ Quick filter: `grep -n "— Active" README/Notes/decode-roofline.md`
 
 ---
 
+## Issue: Exact diagonal-tile rescale for Qwen3.5 prefill attention (PR #464 rewrite) — Active
+
+**First spotted:** 2027-01-01  
+**Status:** Active default candidate. Exact, no switch; same-binary M1/M6/M2 Ultra/M4 pairs and CI remain.
+
+### Summary
+
+The per-row rescale of the prefill attention accumulator is now one simdgroup multiply by a diagonal tile built in registers instead of a scalar multiply on each accumulator thread element. Taking the thread elements had made the accumulators addressable; on M5 Ultra that was the sustained-load cost. Outputs are byte-for-byte identical to scalar rescale after prefilling 130 to 4,096 tokens; eight greedy prompts are identical through the server; three real-checkpoint `qwen35_metal` tests pass.
+
+### Measurements (same-binary pairs)
+
+- M5 Ultra, 16,384-token prefill: 13.2 → 4.6 s.
+- M5 Ultra server, first token: 17,322 tokens 15.0 → 5.3 s; 43,313 tokens 80 → 20 s (65–75 percent less).
+- Kernel alone, sixty sustained batches: 336 → 114 ms (the prior skip-unity variant reached 173 ms).
+
+### Root cause and fix
+
+Scalar rescale read/wrote every accumulator thread element, forcing addressable/register-spilled state under sustained load. A diagonal tile built in registers and consumed by one simdgroup multiply performs the same row factors with identical arithmetic and removes that cost. No environment switch; replaces the specialization-constant skip variant (`LUNATIC_ATTN_RESCALE_SKIP` opt-in) with a simpler exact default candidate.
+
+### Verification and next steps
+
+Head `69147f59`; CI running. Same-binary M1 and M6 pairs requested (M6 no longer pays the removed runtime-branch loss), plus M2 Ultra/M4 no-regression pairs. Promote to default on all Metal chips after pairs show no regression and CI is green. M2 Studio's exact softmax work composes separately.
+
+---
+
 ## Issue: More than half of a decode token is not weight reading — Active
 
 **First spotted:** 2026-12-31
