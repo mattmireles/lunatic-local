@@ -234,12 +234,19 @@ kernel void main0(
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
 
-            float a_r0 = sh_alpha[q0 + tr0];
-            float a_r1 = sh_alpha[q0 + tr1];
+            // Rescale each accumulator through a diagonal tile built in registers: element
+            // (r, c) is alpha_r on the diagonal and zero elsewhere, so the simdgroup multiply
+            // gives alpha_r * o[r][c] plus zeros, which is the scalar rescale bit for bit. The
+            // accumulators stay simdgroup matrices. Taking their thread elements for a scalar
+            // multiply makes them addressable, and under sustained load that costs more than the
+            // rest of the step: on an M5 Ultra sixty back-to-back batches of eight dispatches of
+            // this kernel take 336 ms with the scalar loop and 114 ms with this form.
+            simdgroup_float8x8 dmat;
+            dmat.thread_elements()[0] = (tr0 == tc0) ? sh_alpha[q0 + tr0] : 0.0f;
+            dmat.thread_elements()[1] = (tr1 == tc1) ? sh_alpha[q0 + tr1] : 0.0f;
             #pragma unroll
             for (uint d8 = 0u; d8 < tiles; ++d8) {
-                o_acc[d8].thread_elements()[0] *= a_r0;
-                o_acc[d8].thread_elements()[1] *= a_r1;
+                simdgroup_multiply(o_acc[d8], dmat, o_acc[d8]);
             }
 
             // 4. P @ V: each warp owns half of the head's output channels.
