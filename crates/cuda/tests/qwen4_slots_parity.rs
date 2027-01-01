@@ -410,7 +410,11 @@ fn qwen4_tp2_batched_slots_parity() -> Result<()> {
     if !cuda::runtime::has_cuda_gpu() {
         return Ok(());
     }
-    if cuda::runtime::Device::count().unwrap_or(0) < 2 {
+    let count = cuda::runtime::Device::count().unwrap_or(0);
+    if count < 2 {
+        if cuda::runtime::require_gpu_requested() {
+            panic!("qwen4 TP=2 slots test requires at least 2 CUDA GPUs, found {count}");
+        }
         eprintln!("skipping qwen4 TP=2 slots test: fewer than 2 CUDA GPUs");
         return Ok(());
     }
