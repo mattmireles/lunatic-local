@@ -35,18 +35,22 @@ def post(body):
     t0 = time.perf_counter()
     c.request('POST', '/v1/chat/completions', json.dumps(body), {'Content-Type': 'application/json'})
     r = c.getresponse()
-    first = None; usage = None
+    first = None; usage = None; usage_at = None
     for line in r:
         if not line.startswith(b'data:'): continue
         d = line[5:].strip()
         if d == b'[DONE]': break
         ev = json.loads(d)
-        if ev.get('usage'): usage = ev['usage']
+        now = time.perf_counter() - t0
+        if ev.get('usage'):
+            usage = ev['usage']; usage_at = now
         ch = ev.get('choices') or []
-        if first is None and ch and (ch[0].get('delta') or {}).get('content'):
-            first = time.perf_counter() - t0
+        d0 = (ch[0].get('delta') or {}) if ch else {}
+        if first is None and (d0.get('content') or d0.get('reasoning_content')):
+            first = now
     end = time.perf_counter() - t0
     c.close()
+    if first is None: first = usage_at   # the only token was hidden (for example a think marker)
     return first, end, usage
 
 def req(suffix):
