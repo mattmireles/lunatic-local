@@ -314,6 +314,7 @@ fn main() {
         "qwen4_lm_head_nax",
         "qwen4_gdn_nax",
         "qwen4_qsa_nax",
+        "attn_tail",
         "qwen4_prefill_nax",
         "qwen4_prefill_int8_nax",
         "qwen4_pf_ops_nax",

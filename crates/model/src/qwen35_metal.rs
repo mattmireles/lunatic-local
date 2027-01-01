@@ -327,6 +327,176 @@ fn replayed_prime_restores_the_recomputed_kv() -> Result<()> {
 }
 
 #[cfg(all(test, target_os = "macos"))]
+struct GroupedAttnEnv {
+    previous: Option<std::ffi::OsString>,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(all(test, target_os = "macos"))]
+impl GroupedAttnEnv {
+    fn new(mode: Option<&str>) -> Self {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = std::env::var_os("LUNATIC_Q35_GROUPED_ATTN");
+        unsafe {
+            match mode {
+                Some(mode) => std::env::set_var("LUNATIC_Q35_GROUPED_ATTN", mode),
+                None => std::env::remove_var("LUNATIC_Q35_GROUPED_ATTN"),
+            }
+        }
+        Self { previous, _lock: lock }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+impl Drop for GroupedAttnEnv {
+    fn drop(&mut self) {
+        unsafe {
+            match self.previous.take() {
+                Some(value) => std::env::set_var("LUNATIC_Q35_GROUPED_ATTN", value),
+                None => std::env::remove_var("LUNATIC_Q35_GROUPED_ATTN"),
+            }
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+#[ignore = "requires Metal and QWEN35_GGUF pointing to Qwen3.5-0.8B Q4_K_M"]
+fn grouped_short_tail_attention_matches_stock() -> Result<()> {
+    let path = std::env::var("QWEN35_GGUF")?;
+    let g = Gguf::open(Path::new(&path))?;
+    let gpu = Gpu::new()?;
+    let sc = crate::weight_image::open(&g, &gpu, 16384, 0)?;
+    let run = |mode: Option<&str>, ids: &[u32]| -> Result<(Vec<f32>, Vec<f32>)> {
+        let _env = GroupedAttnEnv::new(mode);
+        let e = Qwen35MetalEngine::open(&g, &sc, &gpu, 2048, None, false)?;
+        e.dec.reset_state(&gpu)?;
+        let first = e.pf.run_logits(&e.dec, &gpu, &g, ids, 0)?.0;
+        let next = e
+            .pf
+            .run_logits(&e.dec, &gpu, &g, &[15, 16, 17, 18], ids.len() as u32)?
+            .0;
+        Ok((first, next))
+    };
+    for &n in &[1usize, 4, 8, 18, 31, 32, 33, 64, 114, 511] {
+        let ids = vec![15u32; n];
+        let (stock, stock_next) = run(None, &ids)?;
+        for mode in ["staged", "direct", "auto"] {
+            let (got, next) = run(Some(mode), &ids)?;
+            assert_eq!(got.len(), stock.len());
+            assert_eq!(next.len(), stock_next.len());
+            for (i, (&a, &b)) in stock.iter().zip(&got).enumerate() {
+                assert!(a.to_bits() == b.to_bits(), "{mode} first logits[{i}] at n={n}: {a} vs {b}");
+            }
+            for (i, (&a, &b)) in stock_next.iter().zip(&next).enumerate() {
+                assert!(a.to_bits() == b.to_bits(), "{mode} next logits[{i}] at n={n}: {a} vs {b}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+#[ignore = "requires Metal and QWEN35_GGUF pointing to Qwen3.5-0.8B Q4_K_M"]
+fn grouped_long_prefix_attention_matches_stock() -> Result<()> {
+    let path = std::env::var("QWEN35_GGUF")?;
+    let g = Gguf::open(Path::new(&path))?;
+    let gpu = Gpu::new()?;
+    let sc = crate::weight_image::open(&g, &gpu, 16384, 0)?;
+    let run = |mode: Option<&str>, n: usize| -> Result<(Vec<f32>, Vec<f32>)> {
+        let _env = GroupedAttnEnv::new(mode);
+        let e = Qwen35MetalEngine::open(&g, &sc, &gpu, 32768, None, false)?;
+        e.dec.reset_state(&gpu)?;
+        e.pf.run_logits(&e.dec, &gpu, &g, &vec![15u32; 16366], 0)?;
+        let tail = e.pf.run_logits(&e.dec, &gpu, &g, &vec![16u32; n], 16366)?.0;
+        // Continue across the matched cut: this checks the KV/recurrent state,
+        // not just the logits of the tail that produced it.
+        let next_pos = 16366u32 + n as u32;
+        let next = e.pf.run_logits(&e.dec, &gpu, &g, &[17], next_pos)?.0;
+        Ok((tail, next))
+    };
+    for n in [1usize, 18, 32, 114, 511] {
+        let (stock, stock_next) = run(None, n)?;
+        for mode in ["staged", "direct", "auto"] {
+            let (got, next) = run(Some(mode), n)?;
+            assert_eq!(got.len(), stock.len());
+            assert_eq!(next.len(), stock_next.len());
+            for (i, (&a, &b)) in stock.iter().zip(&got).enumerate() {
+                assert!(a.to_bits() == b.to_bits(), "{mode} logits[{i}] at long-prefix n={n}: {a} vs {b}");
+            }
+            for (i, (&a, &b)) in stock_next.iter().zip(&next).enumerate() {
+                assert!(a.to_bits() == b.to_bits(), "{mode} matched-cut state logits[{i}] at n={n}: {a} vs {b}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+#[ignore = "requires Metal and QWEN35_GGUF; set GROUPED_BENCH_MODE=off|staged|direct"]
+fn bench_grouped_short_tail_attention() -> Result<()> {
+    use std::time::Instant;
+    let path = std::env::var("QWEN35_GGUF")?;
+    let mode = std::env::var("GROUPED_BENCH_MODE").unwrap_or_else(|_| "off".to_string());
+    let _env = GroupedAttnEnv::new((mode != "off").then_some(mode.as_str()));
+    let g = Gguf::open(Path::new(&path))?;
+    let gpu = Gpu::new()?;
+    let sc = crate::weight_image::open(&g, &gpu, 16384, 0)?;
+    let e = Qwen35MetalEngine::open(&g, &sc, &gpu, 32768, None, false)?;
+    e.dec.reset_state(&gpu)?;
+    let prefix_len = std::env::var("GROUPED_BENCH_PREFIX")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(16366);
+    let suffix_len = std::env::var("GROUPED_BENCH_SUFFIX")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(18);
+    let prefix = vec![15u32; prefix_len];
+    let suffix = vec![16u32; suffix_len];
+    let prime = || -> Result<()> {
+        e.dec.reset_state(&gpu)?;
+        e.pf.run_logits(&e.dec, &gpu, &g, &prefix, 0)?;
+        Ok(())
+    };
+    let warmups = std::env::var("GROUPED_BENCH_WARMUPS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(1);
+    let samples = std::env::var("GROUPED_BENCH_SAMPLES")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(5);
+    for _ in 0..warmups {
+        prime()?;
+        e.pf
+            .run_logits(&e.dec, &gpu, &g, &suffix, prefix_len as u32)?;
+    }
+    let mut ms = Vec::new();
+    let mut checksum = 0.0f32;
+    for _ in 0..samples {
+        prime()?;
+        let t0 = Instant::now();
+        let (logits, _) = e
+            .pf
+            .run_logits(&e.dec, &gpu, &g, &suffix, prefix_len as u32)?;
+        ms.push(t0.elapsed().as_secs_f64() * 1e3);
+        checksum += logits.iter().sum::<f32>();
+    }
+    ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    println!(
+        "GROUPED_BENCH mode={mode} prefix={prefix_len} suffix={suffix_len} median_ms={:.4} min_ms={:.4} max_ms={:.4} checksum={checksum:.6} times={ms:?}",
+        ms[ms.len() / 2],
+        ms[0],
+        ms[ms.len() - 1],
+    );
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
 #[test]
 #[ignore = "requires Metal and QWEN35_GGUF pointing to Qwen3.5-0.8B Q4_K_M"]
 fn scoring_an_interior_prime_keeps_both_endpoints() -> Result<()> {
