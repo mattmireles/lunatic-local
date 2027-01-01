@@ -30,6 +30,9 @@ using namespace metal;
 #ifndef SPEC_7
 #define SPEC_7 0u
 #endif
+#ifndef SPEC_8
+#define SPEC_8 0u
+#endif
 
 constexpr constant uint FORMAT = SPEC_0;
 constexpr constant uint CB     = SPEC_1;
@@ -147,7 +150,7 @@ kernel void main0(
 ) {
 #if SPEC_0 == 5u || SPEC_0 == 6u || SPEC_0 == 7u
     constexpr uint SB_STRIDE = 17u;
-    constexpr uint TILE_K    = (M == 1u) ? 16u : ((M == 2u) ? 8u : ((M <= 4u) ? 4u : 2u));
+    constexpr uint TILE_K    = (SPEC_8 != 0u) ? SPEC_8 : ((M == 1u) ? 16u : ((M == 2u) ? 8u : ((M <= 4u) ? 4u : 2u)));
     constexpr uint SH_SB     = M * ((SPEC_5 != 0u && SPEC_5 < TILE_K) ? SPEC_5 : TILE_K) * 8u; // <= 128 sub-blocks (9.5 KiB -> 3 WGs/core across all M=1..8!)
     threadgroup half2 sh_af[SH_SB * SB_STRIDE];
     threadgroup float sh_sa[SH_SB];
@@ -292,7 +295,7 @@ kernel void main0(
                         qw1_c = *reinterpret_cast<device const uint2*>(codes + cbase1_u32 + (k_tile + lb2) * 32u + sub16 * 2u);
                     }
                 }
-                if (SPEC_7 == 2u && n_it > 1u) {
+                if (n_it > 1u) {   // iteration 1 feeds the first rotation (depth 1 or 2)
                     pv_n = *reinterpret_cast<device const uint4*>(params + pbase_u32 + (k_tile + lb2 + 2u) * 4u);
                     qw_n = *reinterpret_cast<device const uint2*>(codes + cbase_u32 + (k_tile + lb2 + 2u) * 32u + sub16 * 2u);
                     if (has1) {

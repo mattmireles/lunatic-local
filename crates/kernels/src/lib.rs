@@ -772,6 +772,17 @@ static MV_PF: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
         .unwrap_or(0)
 });
 
+/// `LUNATIC_MV_TILEK=2|4|8` caps the number of 256-weight blocks one M = 1 threadgroup
+/// stages per tile (`SPEC_8` in `gemv_kq.metal`); unset or `0` keeps 16. A smaller tile needs
+/// less threadgroup memory per threadgroup.
+static MV_TILEK: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
+    std::env::var("LUNATIC_MV_TILEK")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|v| matches!(v, 2 | 4 | 8))
+        .unwrap_or(0)
+});
+
 #[allow(clippy::too_many_arguments)]
 pub fn matvec_with_metal_tiles_opts(
     gpu: &Gpu, sc: &Sidecar, plan: &Plan, x: &Buf, q8: &Buf, sa: &Buf, out: &Buf,
@@ -827,7 +838,7 @@ pub fn matvec_with_metal_tiles_opts(
         };
         let wg = if hy_q6_512 { 512 } else { 256 };
         let use_specs = hy_q6_512 || nb1_q6 || two_rows || spec5 > 0;
-        let specs = [(0, fmt), (1, plan.cb), (2, plan.pb), (5, spec5), (6, two_rows as u32), (7, *MV_PF)];
+        let specs = [(0, fmt), (1, plan.cb), (2, plan.pb), (5, spec5), (6, two_rows as u32), (7, *MV_PF), (8, *MV_TILEK)];
         if hy_q6_512 || nb1_q6 || two_rows {
             groups = plan.rows.div_ceil(16);
         }
@@ -880,7 +891,7 @@ pub fn matvec_with_metal_tiles_opts(
             if nb1_q6 || two_rows {
                 groups = plan.rows.div_ceil(16);
             }
-            let specs = [(0, fmt), (1, cb), (2, pb), (5, spec5), (6, two_rows as u32), (7, *MV_PF)];
+            let specs = [(0, fmt), (1, cb), (2, pb), (5, spec5), (6, two_rows as u32), (7, *MV_PF), (8, *MV_TILEK)];
             let use_specs = nb1_q6 || two_rows || spec5 > 0;
             let p = gpu.new_pipe(
                 KQ_SPV,
