@@ -8,6 +8,61 @@ workstream. Timings are M6-only; do not transfer them across Macs.
 
 ---
 
+## Issue: Physics-limit claim is not established across supported models — Active
+
+**First spotted:** 2026-12-31
+**Status:** Active (owner challenged the closeout claim; scope correction)
+
+### Summary
+
+The M6 Mini workstream proved large memory and prefill gains for
+Qwen3.5-0.8B/4B Q4_K_M on Metal, but it did **not** establish the hardware
+physics limit across Lunatic Local's supported models, quantizations,
+backends, modalities, or contexts. The earlier goal completion marked the
+delivered slice and its checks, not a machine-wide roofline claim.
+
+### Evidence
+
+- Only Qwen3.5-0.8B and 4B Q4_K_M were measured on M6 Mini. No M6 rows exist
+  for other architectures, MoE models, quantizations, vision/audio/TTS paths,
+  or CUDA/Vulkan backends.
+- M6 decode breakdown (PR 420 tool, 0.8B/4B): 4.524 / 20.612 ms per token
+  against the stated 3.37 / 17.45 ms floors — ~1.34x / 1.18x floor. Matvecs
+  run at ~87–88% of the ~156 GB/s streaming read, and ~20–25% of token time is
+  outside matvecs (small kernels/drain).
+- Prefill remains behind the packed reference at longer prompts: 4B `pp512`
+  ~1.62k tok/s vs ~1.79k reference; long-prompt HTTP is ~13–23% behind those
+  reference points. `PF_CHUNK=1024` and the `qwen4_mm` grid swap were rejected
+  on M6.
+- Most final speed claims are single-run A/Bs; only `paired1a2` had the
+  five-pair alternating gate. PR #424 is a draft under audit; `52c44f8`'s
+  lazy-verify/snap work is separate (`64990827`), not in #424. GDN NAX fast
+  path is tolerance-based (greedy hashes matched, not bit-identical FP32).
+- Unresolved observations: M2 Air one-run 5.16 s ready time with `.qsc`
+  present (room #238/#240; Auto reuses valid `.qsc` before disk checks) and
+  M6 `exact_1_i0` 0.40→0.46 ms (+0.06 ms) paired result.
+
+### Fix or current status
+
+No code fix. Scope and evidence limits are recorded here so the note's
+resolved items are not read as a whole-machine claim. Keep PR #424 draft
+until its audit and the remaining roofline work land.
+
+### Next step
+
+For any future "physics limit" claim: freeze per-model, per-quantization,
+per-context paired gates; measure decode against bytes/bandwidth and prefill
+against measured MMA/flops floors; include resident/runtime memory floors;
+and land or account for direct-cache attention, decode matvec/instruction
+efficiency, quantization prefetch, and external drafter paths.
+
+### Related Guides
+
+- [Plan 001 — Faster inference per prompt and per weight read](../Plans/001-inference-throughput-and-latency-plan.md)
+- [Hybrid inference serving guide](../Guides/inference/hybrid-inference-serving-guide.md)
+
+---
+
 ## Issue: Adopted resident memory reductions on M6 Mini — Resolved
 
 **First spotted:** 2026-12-31
