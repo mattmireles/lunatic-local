@@ -57,7 +57,8 @@ The attention kernel with two heads sharing one key-value head in each threadgro
 
 ### Status: pull request
 
-[PR 467](https://github.com/lunaroute/lunatic-local/pull/467) makes the paired tile a specialization of the kernel (constant 4: heads a threadgroup covers), opt-in with `LUNATIC_DECISION_PAIRED=1` on a Metal device without the M5 matrix path, with a test that builds both pipes on the real constructors and finds every packed output word equal. Through the server on this chip with one build: 9,507 tokens 21.5 against 19.7 s for one question and 23.0 against 21.1 s for eight; 28,197 tokens with eight questions 124.3 against 98.6 s, the whole response identical; the stock tile's times unchanged.
+[PR 467](https://github.com/lunaroute/lunatic-local/pull/467) makes the paired tile a specialization of the kernel (constant 4: heads a threadgroup covers), opt-in with `LUNATIC_DECISION_PAIRED=1` on a Metal device without the M5 matrix path, with a test that builds both pipes on the real constructors and finds every packed output word equal. Through the server on this chip with one build: 9,507 tokens 21.5 against 19.7 s for one question and 23.0 against 21.1 s for eight; 28,197 tokens with eight questions 124.3 against 98.6 s, the whole response identical; the stock tile's times unchanged. CI is green on both runners at `05c64608`; the M1 lane's Apple7 check found every packed word and every HTTP response of the real model equal there. It waits behind PR 460 and PR 466, which touch the same engine file.
+- **A CPU-only test build of the model crate (`--no-default-features --tests`) fails to resolve imports in eight older test files** (`llama_parity`, `pplx_decider`, `gdn_block`, `caramel2_cpu_steps`, `inkling_cpu`, the sidecar test common module and others); this predates PR 467 and is not changed by it.
 
 ### Executable memory
 
