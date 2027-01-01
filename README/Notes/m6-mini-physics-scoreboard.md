@@ -125,6 +125,7 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | Nemotron-3.5-Decision-8B Q4_K_M, same binary, **five alternating pairs** (ten fresh servers: stock, kernel, repeated five times), single-question default layout | 8,035 tokens | 32,768 | **19.96 s stock -> 15.40 s kernel** (median of case medians over five pairs; every case 1.29-1.30x) | — | no answer change in any pair; largest stock-vs-kernel probability difference 0.0017; each arm returns the identical probability on all five passes |
 | Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `5bb5d358`, **five alternating pairs** (ten fresh servers: stock, kernel, repeated five times), single-question default layout | 16,000 tokens | 32,768 | **56.51 s stock -> 39.08 s kernel** (median of case medians over five pairs; every case 1.44-1.45x) | — | no answer change in any pair; largest stock-vs-kernel probability difference 0.0007; each arm returns the identical probability on all five passes; zero new swap-outs |
 | Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `5bb5d358`, **five alternating pairs** (ten fresh servers: stock, kernel, repeated five times), single-question default layout | 32,000 tokens | 32,768 | **183.33 s stock -> 119.56 s kernel** (median of case medians over five pairs; every case 1.53x) | — | no answer change in any pair; largest stock-vs-kernel probability difference 0.0008; each arm returns the identical probability on all five passes; zero new swap-outs over the 4.6-hour run |
+| Nemotron-3.5-Decision-8B Q4_K_M, merged tree `bdeee4c0` (PR 452 and PR 460 landed), **five alternating pairs** (ten fresh servers: stock, kernel, repeated five times), single-question default layout | 16,000 tokens | 32,768 | **54.32 s stock -> 37.36 s kernel** (median of case medians over five pairs; every case 1.45-1.46x; stock passes 53.86-54.59 s, kernel passes 36.88-37.73 s) | — | no answer change in any pair; largest stock-vs-kernel probability difference 0.0007; each arm returns the identical probability on all five passes; zero new swap-outs |
 | Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to the current head `6360ab15`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 16,035 tokens | 32,768 | 56.9 s stock -> 39.8 s kernel (medians of nine frozen cases; every case faster, 1.42-1.46x) | — | ~5.9 GB resident, zero new swap-outs |
 | Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to the current head `6360ab15`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 32,000 tokens | 32,768 | 184.2 s stock -> 121.6 s kernel (medians of nine frozen cases; every case 1.45-1.52x faster) | — | ~6.2 GB resident, zero new swap-outs |
 | Qwen4-35B-A3B UD-IQ4_XS, ctx 65,536, engine `metal4 (plain+f16gdn+kv_nvfp4)` | 60,000 tokens | 65,536 | 19.7 s (first token; about 3,000 tok/s) | 3,237 MB | 12,988 MB |
@@ -174,7 +175,11 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
   the M6 pair is in the fleet table below.
 - This branch was merged with upstream/main at `8cca84e5`, after PRs 460 and 465 landed. Those two
   change the Decision-8B engine's scratch sizing and the small Qwen3.5 models' prefill, so the
-  decision rows above describe the code before PR 460 and have not been rerun on the merged tree.
+  decision rows above describe the code before PR 460, except the merged-tree 16K row. That row
+  was rerun on the merged tree (`bdeee4c0`, binary built from it): 54.32 s stock against 37.36 s
+  kernel, 1.45x, no answer change, largest probability difference 0.0007. Both arms are about 4%
+  faster than before the merge (56.5 -> 39.1 s on the `5bb5d358` head), so the speedup holds. The
+  8K, 32K and multi-question rows have not been rerun on the merged tree.
 
 ### Fleet pull requests measured on M6
 
@@ -254,7 +259,9 @@ Still open on this Mac:
 - The PR 452 default gate as the plan defines it: five alternating pairs per chip. Done on this
   Mac at all three lengths, each with no answer change and identical probabilities on every pass:
   8K state (1.30x, on the older runtime-equivalent head), 16K state (1.45x) and 32K state (1.53x),
-  the last two on the current head `5bb5d358`. Nothing above the 32,768-token limit has a speedup
+  the last two on the current head `5bb5d358`. The 16K five-pair was rerun on the merged tree
+  (`bdeee4c0`, after PR 460): 54.32 -> 37.36 s, 1.45x, no answer change, max probability
+  difference 0.0007. Nothing above the 32,768-token limit has a speedup
   on this path, and the plan room's M5 result at 100K tokens found the stock model's own answers
   do not separate the choices there.
 - The Qwen4-35B-A3B 30K and 60K rows use different cache formats, so the effect of context length
