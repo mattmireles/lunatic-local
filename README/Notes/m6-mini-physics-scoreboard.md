@@ -199,51 +199,31 @@ post-scaling added to `qwen4_mm`. Inkling prefill spends 58% in the grouped expe
 
 ### Next step
 
-- Decision tier on this Mac: the PR 452 gate now has a 16K row (table above). On nine frozen cases
-  at a 16,035-token state the kernel keeps every pick (no case crosses 0.5; the closest, case 70,
-  sits at 0.488 on stock and moves by 0.0007) and the largest probability change is 0.00073. The
-  gate's own `flips` field lists eight cases because it compares probabilities for exact equality;
-  none is a decision change. The path is not exact: any downstream threshold within about 0.0007
-  of a probability can change its pick. The 8K row in the table above is the rerun on the same
-  binary: median 20.3 s stock against 15.6 s kernel, no pick change, largest probability change
-  0.0017. The kernel's advantage grows with the state length on this Mac (1.30x at 8K, 1.43x at
-  16K, 1.52x at 32K). At 32K the kernel keeps every pick; the two cases nearest the threshold (case
-  70 at 0.519 on stock, case 16 at 0.438) each move by under 0.001. The gate took about 84 minutes
-  end to end (nine stock requests, about 184 s each, then nine kernel requests, about 122 s each).
-  The PR 452 paragraph further up records the older head `42ff7762` and is kept as history, not as a
-  current row. Three questions in one 16K request are now measured (see the correction above the
-  PR 452 paragraph).
-- **Eight questions in one 16K request, on near-threshold cases (2027-01-01).** The gate's search
-  stage ran 72 candidates with all eight questions at an 8K state on the stock path and froze 26
-  cases chosen for a small margin on at least one question (the smallest: 0.003 on urgency, 0.008
-  on needs-engineering, 0.012 on priority). Those 26 cases at a 16,035-token state with the
-  shared-state layout, on the same PR 452 binary, give 208 answers: none differs between the stock
-  path and `LUNATIC_DEC_ATTN=1`, and the largest probability change is 0.0018. Of four answers
-  within 0.02 of a threshold, the closest (case 44, priority, margin 0.0076) moves by 0.0012 and
-  keeps its answer. Median request time is 60.4 s stock against 41.9 s kernel (1.44x), with
-  about 6 GB resident and zero new swap-outs. This is the hardest M6 test of the kernel so far,
-  and it is still one run per case at one length: a shift of 0.0012 is real, so a case with a
-  margin smaller than that could change its answer, and the path stays opt-in.
-- Coding tier: Qwen4-35B-A3B at 60K is now measured (table above) and corrects the earlier line
-  that it "does not fit beyond 30K". Its memory barely depends on context (`info` estimates 19.45 GiB
-  at a 30K context and 19.68 GiB at 64K; the KV cache is 0.44 GiB at 64K). The run loads in 31 s,
-  answers short prompts at 47.7 tok/s and takes 19.7 s to the first token on the 60K prompt, with
-  decode at 47.7-47.9 tok/s. Two caveats. First, it fits only by pushing other memory out: the server
-  process peaked at 12,988 MB resident and a 3,237 MB footprint, but the run swapped about 3,000 MB,
-  so the whole-machine cost is near this Mac's 32 GB and a concurrent process would compete. Second,
-  this run used the engine's `kv_nvfp4` cache, which it selected on its own at this context, and the
-  30K row above used a different cache; the 30K row's 10.9 s and this row's 19.7 s are therefore
-  not a like-for-like comparison of context length. The row is a single run and its output was not
-  checked against a reference.
-- Qwen3.5-27B IQ4_XS at 30K is now
-  measured (table above): 221.2 s to first token and 9.4-9.8 tok/s decode, which is 0.98-1.02x this
-  model's memory floor, so plain decode has nothing left to gain on it and only a draft model can.
-  Its first-token time is about 3.3x the 9B's on the same prompt for a 3x larger dense model, and
-  the run swapped about 2,600 pages, so it sits at the edge of the 32 GB Mac. The earlier stall at
-  about 19 GB wired was memory contention from this lane's leftover server, not the model.
-- The 16-row verify kernels: tile-shape changes move the 35 ms verify step by at most 5 percent and
-  the per-thread dequantisation is the remaining cost, so a real gain needs a new small-M kernel.
-- Inkling's dense Q8 path needs a post-scaling variant of `qwen4_mm` before it can be exact.
+Decision and coding rows measured on this Mac on 2027-01-01 (details in the tables above):
+
+- **Decision-8B, PR 452 kernel (`LUNATIC_DEC_ATTN=1`, opt-in).** One question at 8K, 16K and 32K;
+  three questions in one 16K request; eight questions in one 16K request on 26 near-threshold
+  cases. No answer changed in any of them; speedup 1.30x at 8K, 1.43x at 16K, 1.52x at 32K. The path
+  is not exact (probabilities move by up to about 0.002), every run was one per case at one length,
+  and none of it supports a default or a claim about other chips.
+- **Coding at long context.** Qwen3.5-27B IQ4_XS at 30K (221 s to first token, decode at its memory
+  floor) and Qwen4-35B-A3B at 60K in a 65,536 context (19.7 s to first token; fits by swapping about
+  3 GB).
+- **PR 464 on the M6.** The current head is faster than its base on two models at two prefill sizes
+  with identical greedy text; the earlier M6 row that found it slower measured the PR's first version.
+
+Still open on this Mac:
+
+- The PR 452 default gate as the plan defines it: five alternating pairs per chip. Not run; the
+  rows above are one pair per case per length.
+- The Qwen4-35B-A3B 30K and 60K rows use different cache formats, so the effect of context length
+  on that model's first-token time is not established; one pair at a fixed cache setting would
+  settle it. Neither long-context row's output was checked against a reference.
+- Decode on the dense models (Qwen3.5-4B, 9B, 27B) runs at this Mac's memory floor, so plain decode
+  has nothing left to gain there. The remaining decode lever is a draft model, which the owner has
+  paused.
+- No dispatch-count or per-dispatch-cost measurement exists for the Qwen4 graph on this Mac, so
+  whether the small-operation fusion seen on other chips would gain here is unknown.
 
 ### Decision-8B first-request "hang" was a measurement fault (2027-01-01, correction)
 
