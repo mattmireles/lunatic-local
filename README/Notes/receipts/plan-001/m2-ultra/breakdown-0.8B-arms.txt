@@ -1,0 +1,18 @@
+matvecs only: 1.3 ms/token (328 dispatches)
+recorded     3.387 ms/token (gpu 3.328)
+items        3.462 ms/token (gpu 3.313)
+matvecs      1.357 ms/token (gpu 1.266)
+matvecs_bar  2.335 ms/token (gpu 2.243)
+full_bar     3.901 ms/token (gpu 3.753)
+recorded path 3.387 ms/token (gpu 3.328) | item path 3.462 ms/token (gpu 3.313); 5 rounds x 4 tokens at pos 71
+item path 3.462 ms/token: matvecs + fixed 1.676 ms | ablated small ops 1.786 ms across 10 classes
+  op 23         x48    0.822 ms  (   17.1 us each)
+  op attend     x6    0.274 ms  (   45.7 us each)
+  op 21         x24    0.264 ms  (   11.0 us each)
+  op delta      x18    0.204 ms  (   11.3 us each)
+  op 32         x18    0.107 ms  (    6.0 us each)
+  op 20         x18    0.082 ms  (    4.5 us each)
+  op 31         x6    0.047 ms  (    7.8 us each)
+  op argmax1    x1    0.002 ms  (    1.8 us each)
+  op 19         x1   -0.000 ms  (   -0.0 us each)
+  op argmax2    x1   -0.015 ms  (  -15.0 us each)

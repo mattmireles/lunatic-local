@@ -1,5 +1,6 @@
 Local measurements, decisions and debugging results. Use the [notes template](../Templates/Notes-template.md) and link to the relevant [benchmark](../../docs/BENCHMARKS.md).
 
+- [M2 Ultra decode](m2-ultra-decode.md): the K-quant matvec is instruction-bound on the M2 Ultra (PR 443), stock 4B/9B rows, what did not help.
 - [Prefix cache](prefix-cache.md): Metal bank eviction, CUDA request routing and misleading hit counts.
 - [Hybrid inference guide](../Guides/inference/hybrid-inference-serving-guide.md): external evidence behind Plan 001, including failure modes and measurement boundaries.
 - [Papers](../Papers/README.md): external evidence to compare with local measurements.

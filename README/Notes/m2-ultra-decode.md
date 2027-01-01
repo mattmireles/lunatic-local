@@ -1,0 +1,135 @@
+# M2 Ultra decode notes
+
+First measured 2026-12-31 on stock LunaRoute `d29093e5` for [Plan 001](../Plans/001-inference-throughput-and-latency-plan.md) Phase 4. Every number below is from one M2 Ultra (60 GPU cores, 64 GiB, macOS 27.3.1), taken locally on that machine under `/tmp/qween-gpu.lock` inside `heavy.sh --quiet`. They do not describe another chip. The method and the other chips are in `decode-roofline.md` on branch `perf/decode-roofline-01a2`; the programs and raw output are in [the receipts](receipts/plan-001/m2-ultra/README.md).
+
+Models: `Qwen3.5-0.8B-Q4_K_M.gguf` (`bd258782e35f7f45…`), `Qwen3.5-4B-Q4_K_M.gguf` (`00fe7986ff5f6b46…`) and `Qwen3.5-9B-Q4_K_M.gguf` (`unsloth/Qwen3.5-9B-GGUF`, `main`).
+
+**Read every row with its GPU state.** On this Mac the 0.8B token alternates between about 3.2 and about 4.4 ms in runs a few seconds apart, in both arms of a comparison, so the 0.8B cannot separate changes of a few percent. The 4B and 9B tokens were stable within 1 percent inside one batch. Compare builds by alternating them inside one batch.
+
+**Quick filter:** `grep -n "— Active" README/Notes/m2-ultra-decode.md`
+
+---
+
+## Stock decode on this chip
+
+`perf_graph` from stock `d29093e5` (the #420 tool), `LUNATIC_SIDECAR=memory LUNATIC_NO_BURST=1`, `--breakdown` with 5 rounds of 4 tokens at position 71 ([receipts](receipts/plan-001/m2-ultra/breakdown-4B-arms.txt)):
+
+| Model | Recorded | Matvecs, no barrier | Matvecs with every barrier | Every dispatch, the graph's barriers | Small kernels | Drain at barriers |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.8B | 3.39 ms | 1.27 ms (gpu) | 2.24 ms | 3.31 ms | 1.07 ms | 0.98 ms |
+| 4B | 9.44 ms | 5.76 ms (gpu) | 7.62 ms | 9.37 ms | 1.87 ms | 1.87 ms |
+
+The 4B's 2.73 GB of weights against a streaming read of 757 GB/s (`memstream 1 256 8192`) is a floor of 3.60 ms, so the token is 2.6 times its floor. The matvec arm reads at 474 GB/s, 63 percent of the streaming read. Of the 4B's small kernels, `ADD_RMS_NORM_QUANT` (op 23) costs the most: 64 dispatches, 1.92 ms ablated, 30 µs each.
+
+Prefill with the stock binary, 512 tokens: 1,186 tok/s for the 4B (1,181 wall) and 658 tok/s for the 9B.
+
+---
+
+## Issue: The K-quant matvec is bound by per-core instruction work on the M2 Ultra — Fixed for Q4_K with one activation row (PR 443); Q5_K, Q6_K and multi-row open
+
+**First spotted:** 2026-12-31
+**Status:** Fixed for Q4_K by [PR 443](https://github.com/lunaroute/lunatic-local/pull/443), outputs bit-identical. The same treatment for Q5_K, Q6_K and the multi-row verify block is open.
+
+### Summary
+
+The two-row Q4_K decode matvec spends about half its time converting nibbles to floats and extracting 6-bit scales and mins, not reading weights. [PR 443](https://github.com/lunaroute/lunatic-local/pull/443) converts two weights per instruction and, for the two-row tile, unpacks the scales and mins once per threadgroup. Qwen3.5-9B Q4_K_M decodes 16.7 percent faster on this chip with identical text; Qwen3.5-4B, which uses one row per simdgroup here, is unchanged within noise.
+
+### Symptom
+
+```text
+kq3 engine:gemv_kq.metal 9216 128 (two rows, K 2560, matrix repeated in the system cache)
+  38.6 us per dispatch = 344 GB/s, against a 757 GB/s streaming read
+with one row per simdgroup: 21.3 us = 623 GB/s
+```
+
+### Method
+
+Parts of the block removed one at a time from a copy of the engine's loop (`kq3 stock`, 9216 rows, K 2560, two rows, 5 alternating runs; the control was 36.0 to 36.4 µs):
+
+| Removed | Time left | Share of the control |
+| --- | ---: | ---: |
+| nothing | 36.4 µs | |
+| the 6-bit scale and minimum extraction | 27.9 µs | 23 percent |
+| the nibble-to-float conversions | 27.4 µs | 25 percent |
+| the multiplies, reductions and scaled accumulations | 21.9 µs | 40 percent |
+| the threadgroup activation loads | 34.8 µs | 4 percent |
+| all of the above | 10.3 µs | 72 percent (1.29 TB/s from the system cache) |
+
+### Root cause
+
+The M2 Ultra asks 12.6 GB/s of each of its 60 cores to fill 757 GB/s. The stock two-row kernel reaches 6.4 to 6.7 GB/s per core whatever the grid (267 GB/s at 2560 rows, 405 GB/s at 131072 rows, with the weights in the system cache), which is the per-core rate the 10-core M2 Air also reaches, where it is 91 percent of that chip's memory rate. So the gap on the M2 Ultra is instruction work inside the kernel, not the memory system and not a warm GPU. A dependent device load costs about 0.53 µs here (64 hops in 33 µs; [receipts](receipts/plan-001/m2-ultra/occprobe.txt)).
+
+### Fix
+
+**Files:** `crates/vk/metal_shaders/gemv_kq.metal`, `crates/kernels/src/lib.rs` (PR 443).
+
+- With one activation row a weight is a 4-bit integer and a staged activation an 8-bit integer, so every product and partial sum is an exact integer. The dot product can then be grouped differently and still match the `float4` route bit for bit: `kq4_dot` converts two weights at a time from a `ushort2` (nibbles 0 and 2 of a byte quad, then 1 and 3) and re-pairs the staged activations the same way.
+- With the two-row tile the threadgroup unpacks the 8 scales and 8 mins of its rows' blocks to bytes once per tile (`sh_sc`) and each lane reads four bytes instead of extracting four 6-bit fields per block.
+- `matvec_with_metal_tiles_opts` passes `SPEC_7 = 1` to declare 256-thread threadgroups. A caller that does not pass it keeps the stock block, as does a row of at most five blocks with one row per simdgroup.
+
+| Columns per row | Two rows per simdgroup | One row per simdgroup |
+| --- | ---: | ---: |
+| 1024 | 5.9 percent faster | stock block |
+| 2560 | 11.4 percent faster | 4.2 percent faster |
+| 4096 | 12.8 percent faster | 4.8 percent faster |
+| 9216 | 25.2 percent faster | 3.4 percent faster |
+
+Each cell is five alternating pairs of the real shader file against stock, one dispatch drained, 9216 rows, faster in 5 of 5. With the weights rotated through 40 matrices so every read comes from DRAM: two rows at 4096 columns 9.6 percent faster; one row at 2560 columns unchanged (2 of 5), which is memory-bound.
+
+In the engine, stock `d29093e5` against PR 443, alternating pairs ([receipts](receipts/plan-001/m2-ultra/ab-kq8-9B.txt)):
+
+| Model | Stock | PR 443 | |
+| --- | ---: | ---: | --- |
+| Qwen3.5-9B Q4_K_M | 5.935 ms (168.5 tok/s) | 4.945 ms (202.2 tok/s) | 16.7 percent, faster in 7 of 8 pairs |
+| Qwen3.5-4B Q4_K_M | 9.21 ms (108.6 tok/s) | 9.12 ms (109.6 tok/s) | 1.0 percent, faster in 4 of 5 pairs |
+
+The 512-token prefill followed by greedy decode prints the same text with both builds for the 0.8B, 4B and 9B.
+
+### Verification
+
+```bash
+cd ~/.borg/worktrees.noindex/lunatic-local/m2-ultra-herbs   # branch perf/m2-ultra-gemv
+LUNATIC_KQ_CHECK=1 KQ2_SPEC7=1 KQ2_NB=16 KQ2_REF_ENGINE=stock.metal \
+  ./kq3 engine:crates/vk/metal_shaders/gemv_kq.metal 9216 128        # "0 of 9216 rows differ"
+cargo test --release --locked --features metal -p model --test all_models_23_quants
+./perf_graph --model Qwen3.5-9B-Q4_K_M.gguf --pp 512 --n-gen 48
+```
+
+### Executable memory
+
+- **A runtime branch inside the block costs the two-row kernel its whole gain.** The same fast block selected at run time (a threadgroup-size check, with the stock block compiled beside it) ran 41.1 µs against 38.8 µs stock; selected at compile time it runs 34.2 µs. Select the block with a constant the caller declares.
+- **The scale table costs one-row kernels as much residency as it saves.** With one row per simdgroup the table made K 2560 0.5 percent slower and is built only for the two-row tile.
+- **The table needs threadgroup memory beside the staged activations.** It adds 2 to 4 KiB to the 6 to 10 KiB of staged activations; keep three threadgroups per core.
+- **The pair conversions gain nothing on short rows.** With one row per simdgroup and 1024 columns they were 0 to 8 percent slower across 256 to 8192 rows, so rows of at most five blocks keep the stock block.
+- **Two-row and one-row kernels behave differently.** The one-row kernel reads 623 GB/s from the system cache where the two-row kernel reads 344, and changes that help one can hurt the other. Measure both.
+
+---
+
+## Issue: Drain and small kernels are 40 percent of a 4B token — Active
+
+**First spotted:** 2026-12-31
+**Status:** Active. Measured; no change yet.
+
+### Summary
+
+Of the 9.44 ms 4B token, 1.87 ms is the drain before a dependent dispatch and 1.87 ms is small kernels. The weight matvecs, already memory-bound with one row per simdgroup, are 5.76 ms against a 3.60 ms floor.
+
+### Symptom
+
+```text
+4B recorded 9.44 ms/token | matvecs 5.76 ms (gpu) | drain at barriers 1.87 ms | small kernels 1.87 ms
+```
+
+### Root cause
+
+TBD in part. A single-threadgroup norm over 2560 floats (`op 23`) costs 30 µs per dispatch here against 13.4 µs on an M5 Ultra, and 48 of the 249 matvec dispatches are the tiny `ssm_alpha` and `ssm_beta` projections (32 threadgroups, about 19 µs each drained).
+
+### Related work
+
+- The M6 lane's small-kernel fusion covers the same dispatch classes on another chip.
+
+### Executable memory
+
+- **The unrolled norm path is within noise in the engine on this chip.** The `add_rms_norm_quant_fixed` path from `perf/decode-roofline-01a2` gave 9.32 against 9.26 ms for the 4B, faster in 4 of 6 pairs, with identical text.
+
+[Back to the notes index](README.md)
