@@ -7,7 +7,6 @@ warning: unused variable: `gpu`
    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
 
 warning: `kernels` (lib) generated 1 warning (run `cargo fix --lib -p kernels` to apply 1 suggestion)
-   Compiling model v0.9.0 (/Users/matt/.omp/wt/perf-direct-cache-tail-01a2-739993c/crates/model)
 warning: unused import: `Context`
  --> crates/model/src/caramel/model.rs:5:22
   |
@@ -1036,7 +1035,7 @@ warning: method `push_nb` is never used
 
 For more information about this error, try `rustc --explain E0133`.
 warning: `model` (lib test) generated 106 warnings (run `cargo fix --lib -p model --tests` to apply 13 suggestions)
-    Finished `release` profile [optimized] target(s) in 24.58s
+    Finished `release` profile [optimized] target(s) in 0.18s
      Running unittests src/lib.rs (target/release/build/model/5ea10f98bc6d66d2/out/model-5ea10f98bc6d66d2)
 
 running 3 tests
@@ -1046,4 +1045,4 @@ test qwen35_metal::grouped_short_tail_attention_matches_stock has been running f
 test qwen35_metal::grouped_long_prefix_attention_matches_stock ... ok
 test qwen35_metal::grouped_short_tail_attention_matches_stock ... ok
 
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 437 filtered out; finished in 120.55s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 438 filtered out; finished in 139.77s

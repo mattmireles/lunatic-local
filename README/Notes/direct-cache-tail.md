@@ -1,8 +1,8 @@
 # Direct-cache short-tail attention
 
-First measured 2026-12-31 on an M5 Ultra with Qwen3.5-0.8B Q4_K_M. This is an opt-in optimization; the stock kernel remains the default.
+First measured 2026-12-31 on an M5 Ultra with Qwen3.5-0.8B Q4_K_M. The grouped staged path defaults on for eligible NAX (M5/M6) GPUs; `LUNATIC_Q35_GROUPED_ATTN=off` restores stock.
 
-## Issue: Qwen3.5 Metal short extension pays full K/V traffic per query head — Measured, opt-in fix
+## Issue: Qwen3.5 Metal short extension pays full K/V traffic per query head — Measured, default on NAX
 
 **Status:** Measured on M5 Ultra; M6 row still open.
 
@@ -20,7 +20,7 @@ The direct-read variant removes shared-memory staging but repeats each K/V read 
 
 ### Fix
 
-Opt in with `LUNATIC_Q35_GROUPED_ATTN=auto` (or `staged`). `direct` remains available for measurement; unset or `0` keeps the stock path.
+On eligible NAX GPUs the grouped staged path is the default. `LUNATIC_Q35_GROUPED_ATTN=off` (also `0`, `none`, `false`, case-insensitive) restores stock; unknown values also fall back to stock. `auto`/`staged` force the grouped path on non-NAX, and `direct` remains a diagnostic mode.
 
 - `crates/vk/metal_shaders/attn_tail.metal`: one workgroup covers eight positions and all four query heads of one KV head. `staged` shares K/V through threadgroup memory; `direct` uses direct full-tile loads and scalar bounds-checked loads for the final partial tile.
 - `crates/model/src/gpu_prefill.rs`: compiles the tail pipeline only for non-Hunyuan `hd == 256`, `n_heads == 4 * n_kv` layouts. `auto` selects staged; relocation uses the stock path.
@@ -29,7 +29,7 @@ Opt in with `LUNATIC_Q35_GROUPED_ATTN=auto` (or `staged`). `direct` remains avai
 
 ### Verification
 
-Bit-exact logits and continuation state (`to_bits`) for prefix lengths 1, 4, 8, 18, 31, 32, 33, 64, 114, 511 and for a 16,366-token prefix extended by 1, 18, 32, 114 and 511 tokens, then continued across the matched cut.
+Bit-exact logits and continuation state (`to_bits`) against an explicit `off` baseline, including the unset default path on NAX, for prefix lengths 1, 4, 8, 18, 31, 32, 33, 64, 114, 511 and for a 16,366-token prefix extended by 1, 18, 32, 114 and 511 tokens, then continued across the matched cut.
 
 ```bash
 cd /Users/matt/.omp/wt/perf-direct-cache-tail-01a2-739993c
@@ -67,7 +67,7 @@ Both modes emitted ` blue` for the extension and repeat requests. Raw logs are i
 
 - Re-run the parity tests after changing head mapping, tile bounds, barriers, or the `auto` selection.
 - A shorter direct variant must beat staged at the same prefix length; do not infer that from short-prefix runs.
-- M6 needs its own row before `auto` becomes a default.
+- M6 16K short-extension timing and the five-pair HTTP gate remain open before treating the default-on path as fully qualified.
 
 ### Related
 

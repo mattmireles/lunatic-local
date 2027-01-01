@@ -97,7 +97,7 @@ Reconcile [the original cache findings](../Notes/prefix-cache.md) with the contr
 
 **Verification** — Use A and the short-extension test. Require a client-visible improvement. Keep full-prompt prefill and plain decode as controls.
 
-M5 evidence (2026-12-31): the opt-in grouped staged kernel is bit-exact against stock for short suffixes and a 16,366-token prefix with matched-cut continuation; direct reads are correct but slower at long prefixes and remain diagnostic. On Qwen3.5-0.8B Q4_K_M, the HTTP 19,691-token prefix + 11-token extension fell from 106.9 ms to 85.1 ms with unchanged output and ~1.34 GiB peak RSS. See [direct-cache notes](../Notes/direct-cache-tail.md) and [raw evidence](../evidence/direct-cache-tail-01a2/). M6 and plain-decode control rows remain open.
+M5 evidence (2026-12-31): the grouped staged kernel (default on NAX) is bit-exact, including the unset default path, against stock for short suffixes and a 16,366-token prefix with matched-cut continuation; direct reads are correct but slower at long prefixes and remain diagnostic. On Qwen3.5-0.8B Q4_K_M, the HTTP 19,691-token prefix + 11-token extension fell from 106.9 ms to 85.1 ms with unchanged output and ~1.34 GiB peak RSS. See [direct-cache notes](../Notes/direct-cache-tail.md) and [raw evidence](../evidence/direct-cache-tail-01a2/). M6 16K short-extension timing, the five-pair HTTP gate, and plain-decode control rows remain open.
 
 ### Phase 4 Hardware-specific kernels
 

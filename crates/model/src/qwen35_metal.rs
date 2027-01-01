@@ -383,16 +383,16 @@ fn grouped_short_tail_attention_matches_stock() -> Result<()> {
     };
     for &n in &[1usize, 4, 8, 18, 31, 32, 33, 64, 114, 511] {
         let ids = vec![15u32; n];
-        let (stock, stock_next) = run(None, &ids)?;
-        for mode in ["staged", "direct", "auto"] {
-            let (got, next) = run(Some(mode), &ids)?;
+        let (stock, stock_next) = run(Some("off"), &ids)?;
+        for mode in [Some("staged"), Some("direct"), Some("auto"), None] {
+            let (got, next) = run(mode, &ids)?;
             assert_eq!(got.len(), stock.len());
             assert_eq!(next.len(), stock_next.len());
             for (i, (&a, &b)) in stock.iter().zip(&got).enumerate() {
-                assert!(a.to_bits() == b.to_bits(), "{mode} first logits[{i}] at n={n}: {a} vs {b}");
+                assert!(a.to_bits() == b.to_bits(), "{mode:?} first logits[{i}] at n={n}: {a} vs {b}");
             }
             for (i, (&a, &b)) in stock_next.iter().zip(&next).enumerate() {
-                assert!(a.to_bits() == b.to_bits(), "{mode} next logits[{i}] at n={n}: {a} vs {b}");
+                assert!(a.to_bits() == b.to_bits(), "{mode:?} next logits[{i}] at n={n}: {a} vs {b}");
             }
         }
     }
@@ -420,16 +420,16 @@ fn grouped_long_prefix_attention_matches_stock() -> Result<()> {
         Ok((tail, next))
     };
     for n in [1usize, 18, 32, 114, 511] {
-        let (stock, stock_next) = run(None, n)?;
-        for mode in ["staged", "direct", "auto"] {
-            let (got, next) = run(Some(mode), n)?;
+        let (stock, stock_next) = run(Some("off"), n)?;
+        for mode in [Some("staged"), Some("direct"), Some("auto"), None] {
+            let (got, next) = run(mode, n)?;
             assert_eq!(got.len(), stock.len());
             assert_eq!(next.len(), stock_next.len());
             for (i, (&a, &b)) in stock.iter().zip(&got).enumerate() {
-                assert!(a.to_bits() == b.to_bits(), "{mode} logits[{i}] at long-prefix n={n}: {a} vs {b}");
+                assert!(a.to_bits() == b.to_bits(), "{mode:?} logits[{i}] at long-prefix n={n}: {a} vs {b}");
             }
             for (i, (&a, &b)) in stock_next.iter().zip(&next).enumerate() {
-                assert!(a.to_bits() == b.to_bits(), "{mode} matched-cut state logits[{i}] at n={n}: {a} vs {b}");
+                assert!(a.to_bits() == b.to_bits(), "{mode:?} matched-cut state logits[{i}] at n={n}: {a} vs {b}");
             }
         }
     }
@@ -443,7 +443,7 @@ fn bench_grouped_short_tail_attention() -> Result<()> {
     use std::time::Instant;
     let path = std::env::var("QWEN35_GGUF")?;
     let mode = std::env::var("GROUPED_BENCH_MODE").unwrap_or_else(|_| "off".to_string());
-    let _env = GroupedAttnEnv::new((mode != "off").then_some(mode.as_str()));
+    let _env = GroupedAttnEnv::new(Some(mode.as_str()));
     let g = Gguf::open(Path::new(&path))?;
     let gpu = Gpu::new()?;
     let sc = crate::weight_image::open(&g, &gpu, 16384, 0)?;

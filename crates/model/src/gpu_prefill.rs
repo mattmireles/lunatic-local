@@ -190,6 +190,25 @@ fn mm_fmt(c: Canonical) -> Result<u32> {
     Ok(kernels::qwen4::canonical_mm_fmt(c))
 }
 
+/// Resolve `LUNATIC_Q35_GROUPED_ATTN` into (staged, direct) tail-pipeline
+/// requests. NAX defaults to the measured-faster staged kernel; explicit
+/// off/unknown values keep the stock path.
+#[cfg(target_os = "macos")]
+fn grouped_attn_modes(raw: Option<&str>, eligible: bool, has_nax: bool) -> (bool, bool) {
+    if !eligible {
+        return (false, false);
+    }
+    let mode = raw.map(|v| v.trim().to_ascii_lowercase());
+    let staged = match mode.as_deref() {
+        Some("0" | "off" | "none" | "false" | "direct") => false,
+        Some("1" | "true" | "auto" | "staged" | "on") => true,
+        None => has_nax,
+        Some(_) => false,
+    };
+    let direct = matches!(mode.as_deref(), Some("direct"));
+    (staged, direct)
+}
+
 impl GpuPrefill {
     pub fn new(dec: &GpuDecode, g: &Gguf, sc: &Sidecar, gpu: &Gpu, max_batch: usize) -> Result<Self> {
         let cfg = &dec.cfg;
@@ -555,13 +574,12 @@ impl GpuPrefill {
                         {
                             let mode = std::env::var("LUNATIC_Q35_GROUPED_ATTN").ok();
                             let eligible = !cfg.hunyuan && hd == 256 && nh == 4 * nkv;
-                            // The staged tail is the fast path on resident Apple
-                            // GPUs: direct re-reads K/V once per query head, while
-                            // staging shares each cache line across all four. Keep
-                            // direct available as an explicit diagnostic mode.
-                            let want_staged = eligible
-                                && matches!(mode.as_deref(), Some("1" | "auto" | "staged"));
-                            let want_direct = eligible && matches!(mode.as_deref(), Some("direct"));
+                            // The staged tail is the fast path on eligible
+                            // NAX devices: direct re-reads K/V once per query
+                            // head, while staging shares each cache line
+                            // across all four. Keep direct as a diagnostic.
+                            let (want_staged, want_direct) =
+                                grouped_attn_modes(mode.as_deref(), eligible, gpu.has_nax());
                             let mut tails = [None, None];
                             if want_staged {
                                 tails[0] = Some(push_pipe(
@@ -1868,5 +1886,27 @@ impl GpuPrefill {
             }
         }
         Ok(secs)
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod grouped_attn_tests {
+    use super::grouped_attn_modes;
+
+    #[test]
+    fn env_defaults_and_overrides() {
+        assert_eq!(grouped_attn_modes(None, true, true), (true, false));
+        assert_eq!(grouped_attn_modes(None, true, false), (false, false));
+        assert_eq!(grouped_attn_modes(None, false, true), (false, false));
+
+        for off in ["0", "off", "OFF", " none ", "FALSE", "direct", "DIRECT"] {
+            let want = (false, off.eq_ignore_ascii_case("direct"));
+            assert_eq!(grouped_attn_modes(Some(off), true, true), want, "{off}");
+        }
+        for on in ["1", "true", "TRUE", "auto", "Auto", "staged", "STAGED", "on", " On "] {
+            assert_eq!(grouped_attn_modes(Some(on), true, false), (true, false), "{on}");
+        }
+        assert_eq!(grouped_attn_modes(Some("unknown"), true, true), (false, false));
+        assert_eq!(grouped_attn_modes(Some("staged"), false, true), (false, false));
     }
 }
