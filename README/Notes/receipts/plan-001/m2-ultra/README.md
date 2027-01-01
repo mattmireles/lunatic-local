@@ -25,6 +25,10 @@ Long-context rows (2026-12-31, stock `7ad0bdc2`):
 | `bnsweep.sh` | the same multiplies by token-tile width (64, 128, 256) |
 | `pfab.sh` | prefill A/B of the token tile with one `perf_graph` build, `LUNATIC_PF_TRUNK_BN=64` against the default |
 
+| `pfab.sh` | whole-prefill rows of the token tile by `perf_graph --pp`; raw rows in `prefill-tile/pfab-rows.txt`, the greedy line of each run in `prefill-tile/greedy-lines.txt` |
+| `logits_ab.sh` | logits after a long prefill with each tile, exact comparison (`pf_logits_dump.rs` is its scratch binary: copy into `crates/cli/src/bin`) |
+| `lm35ab.sh` | first token of a cold 37,657-token prompt through `lunatic-local serve` with each tile |
+
 Set `LUNATIC_BIN` to the `lunatic-local` binary and replace `<models dir>` and `<scratch dir>` with local paths; the decision rows need the lock held for the whole run, since one 65,790-token request takes 9.5 minutes.
 
 Measured on the M2 Ultra on 2026-12-31: streaming read 757 GB/s (`memstream 1 256 8192`); a dependent device load 0.53 us (64 hops in 33 us) and about 100 threadgroups of 256 threads resident at once; the real two-row kernel alone 267 GB/s at 2560 rows up to 405 GB/s at 131072 rows with the matrix in the system cache.
