@@ -117,6 +117,7 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
 | Nemotron-3.5-Decision-8B Q4_K_M, chunked workspace (`perf/decision-chunked-fit` `83a3d493`), Q=1 | 8,035 tokens | 32,768 | 16.03 s | 605 MB | 5,722 MB |
 | Nemotron-3.5-Decision-8B Q4_K_M, chunked workspace, Q=1 | 16,035 tokens | 32,768 | 47.59 s | 894 MB | 5,824 MB |
 | Nemotron-3.5-Decision-8B Q4_K_M, upstream/main `dfe334b9` (right-sized workspace), Q=1 | 8,035 tokens | 32,768 | 17.41 s | 1,555 MB | 5,721 MB |
+| Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to `58e12a46`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 8,035 tokens | 32,768 | 20.3 s stock -> 15.6 s kernel (medians of nine frozen cases; every case 1.27-1.32x faster) | — | ~5.9 GB resident, zero new swap-outs |
 | Nemotron-3.5-Decision-8B Q4_K_M, PR 452 head `86ecc8f4` (runtime-source equivalent to `58e12a46`), Q=1, stock vs `LUNATIC_DEC_ATTN=1`, single-question default layout | 16,035 tokens | 32,768 | 56.9 s stock -> 39.8 s kernel (medians of nine frozen cases; every case faster, 1.42-1.46x) | — | ~5.9 GB resident, zero new swap-outs |
 | Qwen4-35B-A3B UD-IQ4_XS | 60,000+ tokens | 62,048+ | not attempted: 30K already holds 22.7 GB of 32 GB | — | — |
 
@@ -187,9 +188,11 @@ post-scaling added to `qwen4_mm`. Inkling prefill spends 58% in the grouped expe
   sits at 0.488 on stock and moves by 0.0007) and the largest probability change is 0.00073. The
   gate's own `flips` field lists eight cases because it compares probabilities for exact equality;
   none is a decision change. The path is not exact: any downstream threshold within about 0.0007
-  of a probability can change its pick. The 8K row in the PR 452 paragraph above was measured on the older head
-  `42ff7762`, which predates two attention-path fixes, and needs a rerun on the current head before
-  the two rows are cited together. The 32K gate and eight-question runs above 8K are still unrun.
+  of a probability can change its pick. The 8K row in the table above is the rerun on the same
+  binary: median 20.3 s stock against 15.6 s kernel, no pick change, largest probability change
+  0.0017. The kernel's advantage grows with the state length on this Mac (1.30x at 8K, 1.43x at
+  16K). The PR 452 paragraph further up records the older head `42ff7762` and is kept as history,
+  not as a current row. The 32K gate and eight-question runs above 8K are still unrun.
 - Coding tier: Qwen4-35B-A3B beyond 30K does not fit this Mac; Qwen3.5-27B at long context is
   downloaded but its run stalled at about 19 GB wired.
 - The 16-row verify kernels: tile-shape changes move the 35 ms verify step by at most 5 percent and
