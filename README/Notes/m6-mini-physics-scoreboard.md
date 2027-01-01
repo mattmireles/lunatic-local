@@ -124,7 +124,9 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
   27 frozen cases at an 8,035-token state give 0 flips, max probability delta 0.00096 (nine
   cases with margins at or below 0.14 all keep the stock pick), and 16.1-16.4 s with the
   attention kernel against 21.5-21.7 s on stock. A single-question call on the same build at
-  ctx 32,768 takes 17.6 s with a 1,559 MB footprint (upstream/main: 17.4 s).
+  ctx 32,768 takes 17.6 s with a 1,559 MB footprint (upstream/main: 17.4 s). With each frozen
+  case asked as one question on the default layout: 0 decision flips of 9, largest probability delta
+  0.0017, median 19.9 s stock against 15.0 s with the kernel.
 - `phys_footprint` understates what the decision engine holds: about 9.3 GB stayed wired system-wide
   during the chunked 8K and 16K runs, and a 16K Q=8 run stalled with 13 GB wired while another session
   kept 7.9 GB in swap. Q=8 beyond 8K is not measurable on this Mac in that state.
