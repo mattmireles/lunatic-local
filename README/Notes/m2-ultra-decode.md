@@ -252,3 +252,15 @@ PR 443 converts two Q4_K weights per conversion from 16-bit lanes and tables the
 - **The multi-row verify block is a separate item:** speculative decoding alone runs it, the standalone bench measures single-row shapes, and an engine gate needs a drafter.
 - Receipts: `kq6-lane-pairs.patch` (the shader change that was measured).
 
+## PR 471's Q5_K decode matvec on this chip
+
+PR 471 (head `1e8a685c`, `perf/m4-qwen35-kq-matvec`) speeds up the Q5_K decode matvec. Two builds alternating on Qwen3.5-9B Q5_K_M (`unsloth/Qwen3.5-9B-GGUF`), the stock graph's default decode timing:
+
+| Build | Decode | Pairs faster | Greedy text | Prefill of 512 tokens |
+| --- | ---: | ---: | --- | ---: |
+| Stock `42d14e94` | 16.985 ms a token (58.9 tokens a second) | | identical | 609.4 tokens a second |
+| PR 471 `1e8a685c` | 15.520 ms (64.4 tokens a second) | 8 of 8 | | 609.1 |
+
+- **9.4 percent more tokens a second**, outputs unchanged. The Q4_K_M 9B decodes at 14.9 ms a token here, so Q5_K remains the slower choice on this chip by about 4 percent after the PR (14 percent before).
+- Receipts: `runs/pr471` (`ab.txt`, the two prefill runs).
+
