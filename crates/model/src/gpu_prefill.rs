@@ -131,11 +131,22 @@ struct PfTaps {
     max_tok: usize,
 }
 
+thread_local! {
+    /// Fork-only measurement (`LUNATIC_PF_FRESH`): a pipe compiled for the attention dispatch alone,
+    /// and the fresh buffers it reads when asked for.
+    static PF_FRESH: std::cell::RefCell<Option<(Pipe, Option<(Buf, Buf, Buf)>)>> = const { std::cell::RefCell::new(None) };
+    static PF_FRESH_MS: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+    static PF_FRESH_N: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 pub struct GpuPrefill {
     pub max_batch: usize,
     pub max_spec: usize,
     pipes: Vec<Pipe>,
     keep: Vec<Buf>,
+    /// Fork-only measurement: the query, key and value buffers of the first attention layer,
+    /// when `LUNATIC_PF_DUMP` is set at construction.
+    dbg: Option<(usize, usize, usize, usize, usize, usize)>,
     /// The prefill attention pipe for the Neural Accelerators and its 16-bit Q scratch, when
     /// the device, the head size and `LUNATIC_ATTN_NAX` allow it.
     /// 16-bit copies of the Q4_K and Q6_K trunk tensors (`LUNATIC_PF_F16`), empty otherwise.
@@ -392,6 +403,8 @@ impl GpuPrefill {
         let mut layers: Vec<PfLayer> = Vec::with_capacity(cfg.n_layer() as usize);
         let mut gdn_no = 0u32;
         let mut attn_no = 0usize;
+        let dbg_dump = std::env::var("LUNATIC_PF_DUMP").is_ok() || std::env::var("LUNATIC_PF_FRESH").is_ok();
+        let mut dbg: Option<(usize, usize, usize, usize, usize, usize)> = None;
 
         for il in 0..cfg.n_layer() {
             let anw = upload_f32(&mut keep, gpu, &dequant_1d(g, &format!("blk.{il}.attn_norm.weight"))?)?;
@@ -661,6 +674,9 @@ impl GpuPrefill {
                             attn_pipe(gpu, &keep[i_qg], &keep[i_v], &dec.keep[ikv], &dec.keep[ivv], &keep[i_mid16], &keep[i_frame])?
                         },
                     );
+                    if dbg_dump && attn_no == 1 {
+                        dbg = Some((i_qg, ikv, ivv, i_v, i_mid16, i_frame));
+                    }
                     let mm_out = make_mm_opt(&mut pipes, &keep, &format!("blk.{il}.attn_output.weight"), i_mid16, i_y, true, false, Some((&mut f16_keep, &mut f16_scratch)))?;
 
                     let (mm_fg_s, mm_fu_s) = if let Some(gu_t) = fused_fg_tiers {
@@ -732,6 +748,7 @@ impl GpuPrefill {
             max_spec,
             pipes,
             keep,
+            dbg,
             f16_keep,
             layers,
             i_h,
@@ -1009,7 +1026,83 @@ impl GpuPrefill {
                             meta: n_tok,
                         };
                         let att_gx = if hd == 256 || cfg.hunyuan { n_tok.div_ceil(32) * nh } else { n_tok * nh };
-                        add_pf(nax.unwrap_or(*p_attend), bytemuck::bytes_of(&ap).to_vec(), att_gx, 1, true);
+                        // Fork-only measurement: with LUNATIC_PF_DUMP=<dir> write the query, key and
+                        // value buffers of the first attention dispatch of the chunk that starts at
+                        // LUNATIC_PF_DUMP_POS tokens, so the probe can replay the engine's own data.
+                        static DUMPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                        if let (Ok(dir), Ok(pos_s)) = (std::env::var("LUNATIC_PF_DUMP"), std::env::var("LUNATIC_PF_DUMP_POS")) {
+                            if let Some((iq, ik, iv, _, _, _)) = self.dbg {
+                                if cur_pos as u64 == pos_s.parse::<u64>().unwrap_or(u64::MAX)
+                                    && !DUMPED.swap(true, std::sync::atomic::Ordering::Relaxed)
+                                {
+                                    let rows = (cur_pos + n_tok) as u64;
+                                    let mut k = vec![0u8; (rows * u64::from(nkv * hd * 2)) as usize];
+                                    gpu.read_buf(&dec.keep[ik], &mut k)?;
+                                    std::fs::write(format!("{dir}/k.bin"), &k)?;
+                                    let mut v = vec![0u8; k.len()];
+                                    gpu.read_buf(&dec.keep[iv], &mut v)?;
+                                    std::fs::write(format!("{dir}/v.bin"), &v)?;
+                                    let mut q = vec![0u8; (n_tok as u64 * 2 * u64::from(nh * hd) * 4) as usize];
+                                    gpu.read_buf(&self.keep[iq], &mut q)?;
+                                    std::fs::write(format!("{dir}/q.bin"), &q)?;
+                                    eprintln!("pf dump: pos {cur_pos} n_tok {n_tok} nh {nh} nkv {nkv} hd {hd} scale {} rows {rows}", dec.scale);
+                                }
+                            }
+                        }
+                        // Fork-only measurement: with LUNATIC_PF_FRESH=pipe the attention of this
+                        // dispatch runs at once on a pipe compiled for this dispatch alone over the
+                        // engine's buffers; =pipe+bufs copies the query, key and value into fresh
+                        // buffers first. Its GPU time is summed in PF_FRESH_MS.
+                        let fresh_mode = std::env::var("LUNATIC_PF_FRESH").ok();
+                        if let (Some(mode), Some((iq, ik, iv, ib, io, is))) = (fresh_mode.as_deref(), self.dbg) {
+                            let fresh_bufs = mode.contains("bufs");
+                            let rows = (cur_pos + n_tok) as u64;
+                            let kbytes = rows * u64::from(nkv * hd * 2);
+                            let qbytes = n_tok as u64 * 2 * u64::from(nh * hd) * 4;
+                            PF_FRESH.with(|f| -> Result<()> {
+                                let mut slot = f.borrow_mut();
+                                let rebuild = slot.is_none()
+                                    || (fresh_bufs != slot.as_ref().is_some_and(|s| s.1.is_some()))
+                                    || (fresh_bufs && slot.as_ref().is_some_and(|s| s.1.as_ref().is_some_and(|(_, k, _)| k.size < kbytes)));
+                                if rebuild {
+                                    let copied = if fresh_bufs {
+                                        let q = gpu.alloc(qbytes.max(1))?;
+                                        let k = gpu.alloc(kbytes.max(1))?;
+                                        let v = gpu.alloc(kbytes.max(1))?;
+                                        gpu.copy(&self.keep[iq], &q, qbytes)?;
+                                        gpu.copy(&dec.keep[ik], &k, kbytes)?;
+                                        gpu.copy(&dec.keep[iv], &v, kbytes)?;
+                                        Some((q, k, v))
+                                    } else {
+                                        None
+                                    };
+                                    let (q, k, v): (&Buf, &Buf, &Buf) = match &copied {
+                                        Some((q, k, v)) => (q, k, v),
+                                        None => (&self.keep[iq], &dec.keep[ik], &dec.keep[iv]),
+                                    };
+                                    let pipe = gpu.new_pipe(
+                                        kernels::ATTN_SPV,
+                                        &[q, &self.keep[ib], k, v, &self.keep[io], &self.keep[is]],
+                                        std::mem::size_of::<AttnPush>() as u32,
+                                        256,
+                                        &[(9, 0)],
+                                    )?;
+                                    *slot = Some((pipe, copied));
+                                } else if fresh_bufs {
+                                    let (q, k, v) = slot.as_ref().unwrap().1.as_ref().unwrap();
+                                    gpu.copy(&self.keep[iq], q, qbytes)?;
+                                    gpu.copy(&dec.keep[ik], k, kbytes)?;
+                                    gpu.copy(&dec.keep[iv], v, kbytes)?;
+                                }
+                                let pipe = &slot.as_ref().unwrap().0;
+                                let t = gpu.run_items(&[Item::Dispatch2(pipe, bytemuck::bytes_of(&ap), att_gx, 1, true)], 1)?;
+                                PF_FRESH_MS.with(|m| m.set(m.get() + t));
+                                PF_FRESH_N.with(|n| n.set(n.get() + 1));
+                                Ok(())
+                            })?;
+                        } else {
+                            add_pf(nax.unwrap_or(*p_attend), bytemuck::bytes_of(&ap).to_vec(), att_gx, 1, true);
+                        }
                         project(mm_out, spec_mm.mm_out_s, true, &mut add_pf);
 
                         add_pf(*p_post_norm, elementwise::push(elementwise::PF_RMS_NORM_F16, e as u32, eps, 0.0, 1, 1, 0), n_tok, 1, true);
@@ -1118,13 +1211,20 @@ impl GpuPrefill {
                         ablate == "other"
                     }
                 };
+                let only = ablate.strip_prefix("only:op:").map(|n| n.to_string());
+                let only_item = |push: &[u8], is_dec: bool| {
+                    !is_dec && only.as_ref().is_some_and(|n| first_u32(push).to_string() == *n)
+                };
                 let dup = ablate.strip_prefix("dup:op:").map(|n| n.to_string());
                 let dup_item = |push: &[u8], is_dec: bool| {
                     !is_dec && dup.as_ref().is_some_and(|n| first_u32(push).to_string() == *n)
                 };
                 let kept: Vec<Item> = cmds
                     .iter()
-                    .filter(|&&(is_dec, _, push_i, _, _, _)| dup.is_some() || !drop_item(&pushes[push_i], is_dec))
+                    .filter(|&&(is_dec, _, push_i, _, _, _)| {
+                        (only.is_some() || dup.is_some() || !drop_item(&pushes[push_i], is_dec))
+                            && only.as_ref().map_or(true, |n| !is_dec && first_u32(&pushes[push_i]).to_string() == *n)
+                    })
                     .flat_map(|&(is_dec, pi, push_i, gx, gy, bar)| {
                         let pipe = if is_dec { &dec.pipes[pi] } else { &self.pipes[pi] };
                         let twice = dup_item(&pushes[push_i], is_dec);
@@ -1146,8 +1246,14 @@ impl GpuPrefill {
         if matches!(tail, PfTail::DecodeHead) {
             let mut am = [0u32; 1];
             gpu.read_buf(&dec.keep[dec.i_argmax], bytemuck::cast_slice_mut(&mut am))?;
+            if std::env::var("LUNATIC_PF_FRESH").is_ok() {
+                PF_FRESH_MS.with(|m| PF_FRESH_N.with(|n| eprintln!("fresh attention: {} dispatches, {:.0} ms in total", n.get(), m.get() * 1e3)));
+            }
             Ok((am[0], total_gpu))
         } else {
+            if std::env::var("LUNATIC_PF_FRESH").is_ok() {
+                PF_FRESH_MS.with(|m| PF_FRESH_N.with(|n| eprintln!("fresh attention: {} dispatches, {:.0} ms in total", n.get(), m.get() * 1e3)));
+            }
             Ok((0, total_gpu))
         }
     }
@@ -1415,6 +1521,9 @@ impl GpuPrefill {
         }
 
         gpu.write_buf(&self.keep[self.i_frame], bytemuck::cast_slice(&[0u32; 8]))?;
+        if std::env::var("LUNATIC_PF_FRESH").is_ok() {
+            PF_FRESH_MS.with(|m| eprintln!("fresh attention dispatches: {:.0} ms", m.get()));
+        }
         Ok((out_logits, total_gpu))
     }
 
