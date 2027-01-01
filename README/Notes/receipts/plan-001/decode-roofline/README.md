@@ -14,6 +14,8 @@ Standalone Metal programs behind the claims in [decode roofline](../../decode-ro
 | `pf_gemm_probe.rs` (a scratch binary of the `cli` crate: copy into `crates/cli/src/bin`, build with `--features metal`; `pf_gemm_probe MODEL.gguf TOKENS BN`; `PROBE_F16=1` plain 16-bit weights only, `PROBE_CMP=1` both on the same weights with a count of differing 16-bit outputs, `PROBE_BN16=128` the 16-bit pipe's token tile) | one Qwen3.5 trunk matrix multiply through the stock prefill pipe, drained, best of 4: microseconds per dispatch and TFLOPS for four tensors of the first block |
 | `dflash_host.sh` | Botnet job: plain decode against the Qwen3.5-4B DFlash drafter, three repetitions each |
 | `gemmprobe_host.sh` | Botnet job: the trunk matrix multiplies drained, quantized weights against plain 16-bit weights, at two token tiles |
+| `attn_nax_prototype.mm attn_nax_prototype.metal 512 0 512 20` (clang++ with Metal and Foundation, macOS 26 SDK) | the `matmul2d` attention prototype on synthetic data: maximum error against a float CPU reference, then the drained time of one head's worth of attention for 16 heads as TFLOPS |
+| `attn_engine.mm attn.metal 32 0 32 5` | the engine's own attention shader driven at op 8 on the engine's buffer layout: error against the CPU reference and the drained time |
 | `matmul matmul.metal 4096 5` | a plain simdgroup_matrix FP16 matmul: 6.4 TFLOPS on the M5 Ultra, a lower bound on what the chip can do, not a roof |
 | `m4foot` (in the roofline worktree's `tmp/membench`, not kept here) | the physical footprint after creating each Metal 4 object: 4 MiB in total, so the Metal runtime memory of a Lunatic process appears when pipelines are built and run, not when the device is opened |
 

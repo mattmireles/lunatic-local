@@ -1,9 +1,21 @@
-// LMTL_SLOTS: 0, 1, 2, 3, 4, 5, 6
+// LMTL_SLOTS: 0, 1, 2, 3, 4, 5, 6, 7
 // LMTL_PUSH: 30
 // Native Apple Silicon MSL kernel for Qwen3.5 KV append, coalesced online-softmax GQA decode attention,
 // and hardware `simdgroup_matrix` (`8x8`) Causal GQA Prefill FlashAttention (`ATTEND_PREFILL = 2`)!
 #include <metal_stdlib>
 #include <metal_simdgroup_matrix>
+#if (__METAL_VERSION__ >= 400) && defined(__HAVE_TENSOR__)
+#include <metal_tensor>
+#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+#define HAS_MPP_MATMUL 1
+#else
+#define HAS_MPP_MATMUL 0
+#endif
+#if defined(LUNATIC_HAS_NAX) && LUNATIC_HAS_NAX && HAS_MPP_MATMUL
+#define ATTN_HAS_NAX 1
+#else
+#define ATTN_HAS_NAX 0
+#endif
 using namespace metal;
 
 constexpr constant uint APPEND              = 0u;
@@ -14,6 +26,8 @@ constexpr constant uint ATTEND_DFLASH       = 4u;
 constexpr constant uint ATTEND_PLAIN_QUANT  = 6u; // Hy-MT3, 128-wide, no gate
 constexpr constant uint ATTEND_TRANSLATION_BATCH = 7u; // one query per independent KV slot
 constexpr constant uint ATTEND_PLAIN_PREFILL = 5u; // packed Q, pos = full-width pos0, ctx = token count
+constexpr constant uint ATTEND_PREFILL_NAX = 8u;  // ATTEND_PREFILL on the Neural Accelerators (head dim 256, plain causal chunks)
+
 #ifndef SPEC_0
 #define SPEC_0 256u
 #endif
@@ -41,6 +55,7 @@ kernel void main0(
     device float*       O       [[buffer(4)]],
     device float*       scr     [[buffer(5)]],
     device const uint*  pos_buf [[buffer(6)]],
+    device half*        qh_nax  [[buffer(7)]],   // bound only by the Neural-Accelerator prefill pipe
     constant Pc&        pc      [[buffer(30)]],
     uint3               wg_id [[threadgroup_position_in_grid]],
     uint3               gid   [[thread_position_in_grid]],
@@ -49,9 +64,186 @@ kernel void main0(
     uint                warp  [[simdgroup_index_in_threadgroup]]
 ) {
     (void)scr;
+    (void)qh_nax;
 #ifdef SPEC_1
     if (pc.op != SPEC_1 || pc.hd != FA_HD) return;
 #endif
+    // Shared prefill / decode pool. The byte counts below are for FA_HD=256;
+    // at 128, sh_q and sh_kv shrink to 8704 and 4352 bytes respectively.
+    constexpr uint STRIDE_H = FA_HD + 8u;
+    threadgroup half  sh_q[32u * STRIDE_H];  // 16,896 B (aliased as `sh_o[8][128]` = 8,192 B in `ATTEND`!)
+    threadgroup half  sh_kv[16u * STRIDE_H]; //  8,448 B
+    threadgroup float sh_s[32u * 17u];       //  2,176 B (aliased as `sm[8]` in fallback!)
+    threadgroup half  sh_p[32u * 16u];       //  1,024 B
+    threadgroup float sh_alpha[32];          //    128 B (aliased as `sh_m[8]` in `ATTEND`!)
+    threadgroup float sh_l[32];              //    128 B
+
+    uint op = pc.op;
+    if (op == ATTEND_PREFILL_NAX) {
+#if ATTN_HAS_NAX
+        // Plain causal chunk, full-width pos0 (no frame or slot flag), head dim 256; one
+        // threadgroup of four simdgroups per (head, 32-query tile), 128 threads.
+        if (FA_HD == 256u && (pc.pos & 0xE0000000u) == 0u && (pc.meta & 0xFFFF0000u) == 0u && pc.n_heads % pc.n_kv == 0u) {
+        constexpr uint HD = 256u;
+        constexpr uint KT = 64u;
+        uint n_tok = pc.meta & 0xFFFFu;
+        uint pos0  = pc.pos;
+        uint q_tile = wg_id.x / pc.n_heads;
+        uint h      = wg_id.x - q_tile * pc.n_heads;
+        uint q0     = q_tile * 32u;
+        if (q0 >= n_tok) return;
+        uint kvh    = h / (pc.n_heads / pc.n_kv);
+        uint kvw    = pc.n_kv * HD;
+        uint q_str  = pc.n_heads * HD;
+        uint max_kv = min(pc.ctx, pos0 + min(q0 + 32u, n_tok));
+        device half* K_m = const_cast<device half*>(reinterpret_cast<device const half*>(K));
+        device half* V_m = const_cast<device half*>(reinterpret_cast<device const half*>(V));
+
+        // Carved out of the stock kernel's query tile storage (`sh_q`, 16,896 bytes): 8 KiB of
+        // scores, 4 KiB of P, the per-row partials and the running row state, 12,912 bytes in all.
+threadgroup float* sh_s  = reinterpret_cast<threadgroup float*>(sh_q);                       // 8192 B, halves [0, 4096)
+        threadgroup half*  sh_p  = reinterpret_cast<threadgroup half*>(sh_q + 4096u);                // 4096 B, halves [4096, 6144)
+        threadgroup float* sh_rm = reinterpret_cast<threadgroup float*>(sh_q + 6144u);               //  512 B, halves [6144, 6400)
+        threadgroup float* sh_rs = reinterpret_cast<threadgroup float*>(sh_q + 6400u);               //  512 B, halves [6400, 6656)
+        threadgroup float* sh_m  = reinterpret_cast<threadgroup float*>(sh_q + 6656u);               //  128 B each: [6656, 6720), [6720, 6784), [6784, 6848)
+        threadgroup float* sh_l  = reinterpret_cast<threadgroup float*>(sh_q + 6720u);
+        threadgroup float* sh_a  = reinterpret_cast<threadgroup float*>(sh_q + 6784u);
+
+        // Q as scaled 16-bit, into scratch (the gate stays in A).
+        for (uint idx = t; idx < 32u * HD; idx += 128u) {
+            uint r = idx / HD, c = idx % HD;
+            uint g = q0 + r;
+            qh_nax[g * q_str + h * HD + c] = (g < n_tok) ? half(A[(2u * g) * q_str + h * HD + c] * pc.scale) : 0.0h;
+        }
+        if (t < 32u) { sh_m[t] = -3.4e38f; sh_l[t] = 0.0f; }
+        threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
+
+        constexpr auto descS = mpp::tensor_ops::matmul2d_descriptor(32, 64, 256, false, true, false,
+            mpp::tensor_ops::matmul2d_descriptor::mode::multiply);
+        constexpr auto descP = mpp::tensor_ops::matmul2d_descriptor(32, 32, 32, false, false, false,
+            mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate);
+        mpp::tensor_ops::matmul2d<descS, execution_simdgroups<4>> opS;
+        mpp::tensor_ops::matmul2d<descP, execution_simdgroup> opP;
+
+        float acc[2][32];
+        uint2 pv_coord[2][32];
+        #pragma unroll
+        for (uint k = 0; k < 2; ++k) {
+            #pragma unroll
+            for (uint i = 0; i < 32; ++i) acc[k][i] = 0.0f;
+        }
+        auto tA0 = tensor<threadgroup half, dextents<int32_t, 2>, tensor_inline>(
+            sh_p, dextents<int32_t, 2>(32, 32), array<int32_t, 2>{1, 64});
+        device half* q_ptr = qh_nax + ulong(q0) * q_str + h * HD;
+        for (uint k0 = 0; k0 < max_kv; k0 += KT) {
+            uint valid = min(KT, max_kv - k0);
+            {
+                auto tQ = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
+                    q_ptr, dextents<int32_t, 2>(int(HD), 32), array<int32_t, 2>{1, int(q_str)});
+                auto tK = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
+                    K_m + ulong(k0) * kvw + kvh * HD, dextents<int32_t, 2>(int(HD), int(valid)), array<int32_t, 2>{1, int(kvw)});
+                auto S = opS.get_destination_cooperative_tensor<decltype(tQ), decltype(tK), float>();
+                opS.run(tQ, tK, S);
+                for (uint16_t i = 0; i < S.get_capacity(); ++i) {
+                    if (S.is_valid_element(i)) {
+                        auto c = S.get_multidimensional_index(i);
+                        uint key = uint(c[0]), qr = uint(c[1]);
+                        uint q = q0 + qr;
+                        bool vis = (k0 + key <= pos0 + q) && (key < valid) && (q < n_tok);
+                        sh_s[qr * KT + key] = vis ? S[i] : -3.4e38f;
+                    }
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            {
+                uint r  = t >> 2;
+                uint kq = t & 3u;
+                float mx = -3.4e38f;
+                // Keys beyond `valid` were never written this step (the matmul destination has
+                // fewer columns), so they are skipped rather than read.
+                for (uint j = 0; j < 16u; ++j) {
+                    uint key = kq * 16u + j;
+                    mx = (key < valid) ? max(mx, sh_s[r * KT + key]) : mx;
+                }
+                sh_rm[r * 4u + kq] = mx;
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if ((t & 3u) == 0u) {
+                uint r = t >> 2;
+                float m_new = max(max(sh_rm[r * 4u], sh_rm[r * 4u + 1u]), max(sh_rm[r * 4u + 2u], sh_rm[r * 4u + 3u]));
+                m_new = max(m_new, sh_m[r]);
+                float a = (sh_l[r] > 0.0f) ? exp(sh_m[r] - m_new) : 0.0f;
+                sh_m[r] = m_new;
+                sh_a[r] = a;
+                sh_l[r] = sh_l[r] * a;
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            {
+                uint r  = t >> 2;
+                uint kq = t & 3u;
+                float m_new = sh_m[r];
+                float lsum = 0.0f;
+                for (uint j = 0; j < 16u; ++j) {
+                    uint key = kq * 16u + j;
+                    float pv = (key < valid) ? exp(sh_s[r * KT + key] - m_new) : 0.0f;
+                    lsum += pv;
+                    sh_p[r * KT + key] = half(pv);
+                }
+                sh_rs[r * 4u + kq] = lsum;
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if ((t & 3u) == 0u) {
+                uint r = t >> 2;
+                sh_l[r] += sh_rs[r * 4u] + sh_rs[r * 4u + 1u] + sh_rs[r * 4u + 2u] + sh_rs[r * 4u + 3u];
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            #pragma unroll
+            for (uint k = 0; k < 2; ++k) {
+                auto Co = opP.get_destination_cooperative_tensor<decltype(tA0), decltype(tA0), float>();
+                for (uint16_t i = 0; i < Co.get_capacity(); ++i) {
+                    if (Co.is_valid_element(i)) {
+                        auto c = Co.get_multidimensional_index(i);
+                        if (k0 == 0u) pv_coord[k][i] = uint2(uint(c[0]), uint(c[1]));
+                        Co[i] = acc[k][i] * sh_a[pv_coord[k][i].y];
+                    }
+                }
+                #pragma unroll
+                for (uint kg = 0; kg < 2; ++kg) {
+                    uint vvalid = (valid > kg * 32u) ? min(32u, valid - kg * 32u) : 0u;
+                    if (vvalid == 0u) break;
+                    auto tA = tensor<threadgroup half, dextents<int32_t, 2>, tensor_inline>(
+                        sh_p + kg * 32u, dextents<int32_t, 2>(32, 32), array<int32_t, 2>{1, 64});
+                    auto tV = tensor<device half, dextents<int32_t, 2>, tensor_inline>(
+                        V_m + ulong(k0 + kg * 32u) * kvw + kvh * HD + warp * 64u + k * 32u,
+                        dextents<int32_t, 2>(32, int(vvalid)), array<int32_t, 2>{1, int(kvw)});
+                    opP.run(tA, tV, Co);
+                }
+                for (uint16_t i = 0; i < Co.get_capacity(); ++i) {
+                    if (Co.is_valid_element(i)) acc[k][i] = Co[i];
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+
+        // Normalize, apply the output gate, store 16-bit.
+        device half* O_h = reinterpret_cast<device half*>(O);
+        #pragma unroll
+        for (uint k = 0; k < 2; ++k) {
+            #pragma unroll
+            for (uint16_t i = 0; i < 32; ++i) {
+                uint m = pv_coord[k][i].y, c = pv_coord[k][i].x;
+                uint g = q0 + m;
+                if (g < n_tok && sh_l[m] > 0.0f) {
+                    float sig = 1.0f / (1.0f + exp(-A[(2u * g + 1u) * q_str + h * HD + (warp * 64u + k * 32u + c)]));
+                    O_h[(g * pc.n_heads + h) * HD + warp * 64u + k * 32u + c] = half(acc[k][i] / sh_l[m] * sig);
+                }
+            }
+        }
+            return;
+        }
+#endif
+        op = ATTEND_PREFILL;
+    }
     uint kvw  = pc.n_kv * pc.hd;
     uint kvw2 = kvw >> 1u;
 
@@ -65,17 +257,8 @@ kernel void main0(
         return;
     }
 
-    // Shared prefill / decode pool. The byte counts below are for FA_HD=256;
-    // at 128, sh_q and sh_kv shrink to 8704 and 4352 bytes respectively.
-    constexpr uint STRIDE_H = FA_HD + 8u;
-    threadgroup half  sh_q[32u * STRIDE_H];  // 16,896 B (aliased as `sh_o[8][128]` = 8,192 B in `ATTEND`!)
-    threadgroup half  sh_kv[16u * STRIDE_H]; //  8,448 B
-    threadgroup float sh_s[32u * 17u];       //  2,176 B (aliased as `sm[8]` in fallback!)
-    threadgroup half  sh_p[32u * 16u];       //  1,024 B
-    threadgroup float sh_alpha[32];          //    128 B (aliased as `sh_m[8]` in `ATTEND`!)
-    threadgroup float sh_l[32];              //    128 B
 
-    if ((pc.op == ATTEND_PREFILL || pc.op == ATTEND_PLAIN_PREFILL) && pc.hd == FA_HD) {
+    if ((op == ATTEND_PREFILL || op == ATTEND_PLAIN_PREFILL) && pc.hd == FA_HD) {
         constexpr bool gated = FA_HD == 256u;
 
         bool is_seg   = (pc.pos == 0xFFFFFFFEu);

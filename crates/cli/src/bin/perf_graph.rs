@@ -137,6 +137,12 @@ EXAMPLES:
         let pp_tokens: Vec<u32> = (0..n_pp).map(|i| ((i % 1000) + 10) as u32).collect();
         graph.reset_state(&gpu)?;
         let _ = pf.run(&graph, &gpu, &g, &pp_tokens, 0)?;
+        if let Ok(path) = std::env::var("PERF_DUMP_LOGITS") {
+            // Fork-only measurement: the last prompt token's logits after the warmup prefill.
+            let (logits, _) = pf.run_logits(&graph, &gpu, &g, &pp_tokens, 0)?;
+            let bytes: Vec<u8> = logits.iter().flat_map(|x| x.to_le_bytes()).collect();
+            std::fs::write(path, bytes)?;
+        }
         let mut wall_tps = Vec::new();
         let mut gpu_tps = Vec::new();
         for tr in 1..=3 {

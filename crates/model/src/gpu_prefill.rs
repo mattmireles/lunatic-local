@@ -26,6 +26,11 @@ fn first_u32(push: &[u8]) -> u32 {
 static PF_F16_TILE: std::sync::LazyLock<Option<u32>> =
     std::sync::LazyLock::new(|| std::env::var("LUNATIC_PF_F16").ok().and_then(|v| v.parse().ok()).filter(|b| matches!(b, 64 | 128 | 256)));
 
+/// Smallest chunk that runs its prefill attention on the Neural Accelerators
+/// (`LUNATIC_ATTN_NAX_MIN_TOKENS`; below it the stock tile path is faster).
+static ATTN_NAX_MIN_TOKENS: std::sync::LazyLock<u32> =
+    std::sync::LazyLock::new(|| std::env::var("LUNATIC_ATTN_NAX_MIN_TOKENS").ok().and_then(|v| v.parse().ok()).unwrap_or(1));
+
 pub enum PfCmd<'a> {
     Copy(&'a Buf, u64, &'a Buf, u64, u64),
     Dispatch(&'a Pipe, usize, u32, u32, bool),
@@ -105,6 +110,8 @@ enum PfLayer {
         p_q_prep: usize,
         p_k_prep: usize,
         p_attend: usize,
+        /// The same attention on the Neural Accelerators, for plain causal chunks.
+        p_attend_nax: Option<usize>,
         mm_out: MmOp,
         p_post_norm: usize,
         mm_ffn_gate: MmOp,
@@ -127,6 +134,8 @@ pub struct GpuPrefill {
     pub max_spec: usize,
     pipes: Vec<Pipe>,
     keep: Vec<Buf>,
+    /// The prefill attention pipe for the Neural Accelerators and its 16-bit Q scratch, when
+    /// the device, the head size and `LUNATIC_ATTN_NAX` allow it.
     /// 16-bit copies of the Q4_K and Q6_K trunk tensors (`LUNATIC_PF_F16`), empty otherwise.
     f16_keep: Vec<Buf>,
     layers: Vec<PfLayer>,
@@ -374,6 +383,10 @@ impl GpuPrefill {
             Ok(([p4, p8, (p16.pipe, p16.bm)], p16.rows, p16.k))
         };
 
+        // 16-bit Q scratch for the Neural-Accelerator prefill attention (head-256 models on Apple10+),
+        // opt-in with `LUNATIC_ATTN_NAX=1` until the plan's output gate rules on it.
+        let attn_nax = !cfg.hunyuan && cfg.head_dim == 256 && gpu.has_nax() && std::env::var("LUNATIC_ATTN_NAX").as_deref() == Ok("1");
+        let i_qh = if attn_nax { Some(alloc_bytes(&mut keep, gpu, (bmax * nh * 256 * 2) as u64)?) } else { None };
         let mut layers: Vec<PfLayer> = Vec::with_capacity(cfg.n_layer() as usize);
         let mut gdn_no = 0u32;
         let mut attn_no = 0usize;
@@ -628,6 +641,13 @@ impl GpuPrefill {
                             Elem::new(gpu, &keep[i_k], &keep[i_v], &keep[knw], &dec.keep[ikv], &dec.keep[ivv])?.pipe
                         },
                     );
+                    let p_attend_nax = match i_qh {
+                        Some(iq) => Some(push_pipe(
+                            &mut pipes,
+                            kernels::attn_pipe_nax(gpu, &keep[i_qg], &keep[i_v], &dec.keep[ikv], &dec.keep[ivv], &keep[i_mid16], &keep[i_frame], &keep[iq])?,
+                        )),
+                        None => None,
+                    };
                     let p_attend = push_pipe(
                         &mut pipes,
                         if cfg.hunyuan {
@@ -668,6 +688,7 @@ impl GpuPrefill {
                         p_q_prep,
                         p_k_prep,
                         p_attend,
+                        p_attend_nax,
                         mm_out,
                         p_post_norm,
                         mm_ffn_gate,
@@ -922,6 +943,7 @@ impl GpuPrefill {
                         p_q_prep,
                         p_k_prep,
                         p_attend,
+                        p_attend_nax,
                         mm_out,
                         p_post_norm,
                         mm_ffn_gate,
@@ -965,8 +987,13 @@ impl GpuPrefill {
                         add_pf(*p_q_prep, elementwise::push(elementwise::PF_ATTN_PREP_KV, hd, eps, cfg.rope_base, nh, cfg.rope_dims, cfg.q_prep_pos(cur_pos)), n_tok * nh, 1, true);
                         add_pf(*p_k_prep, elementwise::push(elementwise::PF_ATTN_PREP_KV, hd, eps, cfg.rope_base, nkv, cfg.rope_dims, cur_pos | relocated | 0x8000_0000), n_tok * nkv, 1, false);
 
+                        // Neural-Accelerator attention for a plain causal chunk of a head-256 model:
+                        // full-width position, no frame or slot flag, no draft tree in the batch.
+                        let nax = p_attend_nax
+                            .filter(|_| hd == 256 && ((cur_pos | relocated) & 0xE000_0000) == 0)
+                            .filter(|_| n_tok >= *ATTN_NAX_MIN_TOKENS);
                         let ap = AttnPush {
-                            op: cfg.prefill_op(),
+                            op: if nax.is_some() { kernels::ATTEND_PREFILL_NAX } else { cfg.prefill_op() },
                             pos: cur_pos | relocated,
                             ctx: if cfg.hunyuan { n_tok } else { dec.ctx },
                             n_heads: nh,
@@ -976,7 +1003,7 @@ impl GpuPrefill {
                             meta: n_tok,
                         };
                         let att_gx = if hd == 256 || cfg.hunyuan { n_tok.div_ceil(32) * nh } else { n_tok * nh };
-                        add_pf(*p_attend, bytemuck::bytes_of(&ap).to_vec(), att_gx, 1, true);
+                        add_pf(nax.unwrap_or(*p_attend), bytemuck::bytes_of(&ap).to_vec(), att_gx, 1, true);
                         project(mm_out, spec_mm.mm_out_s, true, &mut add_pf);
 
                         add_pf(*p_post_norm, elementwise::push(elementwise::PF_RMS_NORM_F16, e as u32, eps, 0.0, 1, 1, 0), n_tok, 1, true);
@@ -1281,6 +1308,7 @@ impl GpuPrefill {
                     p_q_prep,
                     p_k_prep,
                     p_attend,
+                    p_attend_nax: _,
                     mm_out,
                     p_post_norm,
                     mm_ffn_gate,
@@ -1569,6 +1597,7 @@ impl GpuPrefill {
                     p_q_prep,
                     p_k_prep,
                     p_attend,
+                    p_attend_nax: _,
                     mm_out,
                     p_post_norm,
                     mm_ffn_gate,

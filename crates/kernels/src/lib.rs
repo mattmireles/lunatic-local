@@ -699,6 +699,28 @@ pub struct AttnPush {
 }
 
 /// Bindings: A, K cache, V cache, OUT, scores (+ optional dynamic pos_buf at slot 6 on Metal).
+/// `AttnPush.op` for the prefill attention on the Neural Accelerators (Metal 4 `matmul2d`, head
+/// dim 256, plain causal chunks); any other shape or path keeps `ATTEND_PREFILL`.
+pub const ATTEND_PREFILL_NAX: u32 = 8;
+
+/// The prefill attention pipe for the Neural Accelerators (opt-in, `LUNATIC_ATTN_NAX=1`, head-256
+/// models on Apple10+): 128 threads per threadgroup (four simdgroups on one head and 32-query
+/// tile) and the 16-bit copy of Q in slot 7.
+pub fn attn_pipe_nax(
+    gpu: &Gpu,
+    a: &Buf,
+    b: &Buf,
+    k: &Buf,
+    v: &Buf,
+    out: &Buf,
+    scores: &Buf,
+    q_half: &Buf,
+) -> Result<Pipe> {
+    // Slot 6 is the decode path's position buffer (unused here, bound to the scratch buffer so
+    // the slot is not null); the 16-bit Q lives in slot 7.
+    gpu.new_pipe(ATTN_SPV, &[a, b, k, v, out, scores, scores, q_half], std::mem::size_of::<AttnPush>() as u32, 128, &[(0, 256), (1, ATTEND_PREFILL_NAX)])
+}
+
 pub fn attn_pipe(
     gpu: &Gpu,
     a: &Buf,

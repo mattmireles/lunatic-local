@@ -163,6 +163,20 @@ A wider token tile for the trunk multiplies (`LUNATIC_PF_TRUNK_BN=128`, a fork s
 
 The attention prefill is 8,192 n² FLOP per layer for n tokens (16 query heads of 256 with 4 key-value heads, causal), so the kernel (`attn.metal`, `ATTEND_PREFILL`, `simdgroup_float8x8` tiles of 8 queries by 16 keys with every 16 keys loaded into threadgroup memory twice, once as keys and once as values) runs at about 1.7 to 2.5 TFLOPS (the quadratic term fitted on the four rows), against 6.4 TFLOPS for a plain `simdgroup_matrix` multiply on this GPU and about 95 for Metal 4 `matmul2d`. On an M5 Ultra an 8K prompt spends 2.7 s in this one kernel; a kernel at the `matmul2d` rate would cut the 4K prefill by about 45 percent and the 8K prefill by about 60 percent, and on chips without `matmul2d` larger tiles with fewer threadgroup loads are the lever. This changes the order of the sums, so it is not a bit-identical change.
 
+**A `matmul2d` attention kernel exists on the fork, opt-in, waiting on the plan's output gate (`LUNATIC_ATTN_NAX=1`).** `attn.metal` gains `ATTEND_PREFILL_NAX`: one 128-thread threadgroup per (head, 32-query tile) on the Neural Accelerators; `matmul2d` forms the scores of 64 keys per step with Q, K and V read straight from device memory; the online softmax runs in FP32 through 8 KiB of threadgroup memory carved out of the stock kernel's query tile storage (12.9 KiB in all, so the kernel still fits the 32 KiB limit); P returns to a second `matmul2d` as 16-bit with 64 keys contiguous per query row; the output gate is applied as the stock kernel applies it. Same storage and accumulation precision as the stock tile path (16-bit products, FP32 sums, FP32 softmax, 16-bit probabilities), a different order of sums. Stock stays for segmented batches, draft-tree batches, head sizes other than 256 and devices without the Neural Accelerators; decode and verification are untouched. Memory: one 4 MiB 16-bit Q scratch for a 512-token chunk. Measured on the M5 Ultra with the 4B model, GPU lock held, paired arms:
+
+| Prompt | Stock prefill | With the kernel | Gain |
+| --- | ---: | ---: | ---: |
+| 32 tokens | 1,360 tok/s | 1,363 tok/s | none |
+| 64 | 2,347 | 2,355 | none |
+| 128 | 3,607 | 3,662 | 1.5 percent |
+| 256 | 4,589 | 4,773 | 4 percent |
+| 512 | 5,438 to 5,439 | 5,646 to 5,712 | 4 to 5 percent |
+| 4,096 | 3,942 to 3,979 | 5,276 to 5,343 | 34 percent |
+| 8,192 | 2,964 to 2,973 | 4,940 to 4,942 | 66 percent |
+
+Against a float CPU reference the kernel is within 1.5e-4 on its 16-bit outputs at 32 to 4,096 tokens and for a 512-token chunk that attends 4,096 keys; the three real-checkpoint tests of the fork (`replayed_prime_restores_the_recomputed_kv`, `scoring_an_interior_prime_keeps_both_endpoints`, `dflash_penalty_keeps_only_the_injected_prefix`) pass with the kernel forced on. Gate measurements: the last-token logits of a 512-token prompt differ from stock by at most 0.040 (mean 0.0068 over 248,320 logits) with the same top two ids and a top-two margin of 1.489 against 1.496; greedy 96-token continuations through the server are identical on 5 to 6 of 8 prompts and diverge after 140 to 240 characters at a near tie on the others, as seeded continuations do; each build is identical to itself run to run. The plan's Phase 4 gate asks for exact greedy and seeded outputs on a frozen set, which a reordered-sum kernel cannot promise over long continuations; the main lane has the measurement and the question.
+
 ### Root cause
 
 - **Barrier bubbles.** Metal must finish every threadgroup of one kernel before it starts the next. The last threadgroups of a matvec finish well after the rest, and nothing else runs meanwhile. With no barrier the next matvec's first threadgroups use those idle cores. The bubble is the tail of the first kernel plus the launch of the second. Halving the rows per threadgroup (`LUNATIC_MV_TWO_ROWS=0`, one row per simdgroup) cut the 4B bubbles from 1.84 to 1.31 ms but made the overlapped matvecs 4 percent slower (3.05 to 3.18 ms): the whole token improved 3.4 percent (5.74 to 5.55 ms).
