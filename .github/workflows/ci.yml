@@ -71,7 +71,7 @@ jobs:
               scripts/check-cubin-limits.py)
                 run_linux=true
                 ;;
-              *.md|docs/*|recipes/*|tools/*|scripts/*.py|.gitignore)
+              *.md|docs/*|recipes/*|tools/*|scripts/*.py|README/Notes/receipts/*.py|.gitignore)
                 ;;
               crates/cuda/cu/*|crates/cuda/src/*|crates/cuda/tests/*|crates/cuda/build.rs|scripts/package-linux-release.sh)
                 run_linux=true

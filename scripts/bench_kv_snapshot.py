@@ -186,6 +186,8 @@ def run_external(a):
 
 
 def run_owned(a, snapshot):
+    if a.restart and a.turn2_file and a.turn2_file.exists():
+        raise ValueError("--restart cannot replay an existing --turn2-file without a reuse verdict")
     argv = [a.bin, "serve", *a.serve_args, "--host", "127.0.0.1", "--port", "0"]
     if snapshot is not None:
         snapshot = snapshot.absolute()

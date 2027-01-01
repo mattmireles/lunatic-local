@@ -131,6 +131,8 @@ impl Meta {
     }
 }
 
+const MAX_ARRAY_ELEMS: u64 = 1 << 22;
+
 pub(crate) fn read_value(r: &mut Reader) -> Result<Value> {
     let t = r.u32()?;
     Ok(match t {
@@ -155,6 +157,9 @@ pub(crate) fn read_value(r: &mut Reader) -> Result<Value> {
                 9 => bail!("nested arrays are not part of GGUF"),
                 _ => bail!("unsupported GGUF array element type {et}"),
             };
+            if n > MAX_ARRAY_ELEMS {
+                bail!("GGUF array count {n} exceeds limit {MAX_ARRAY_ELEMS}");
+            }
             r.check_count(n, min_size)?;
             let mut items = Vec::with_capacity(n.min(1 << 20) as usize);
             for _ in 0..n {

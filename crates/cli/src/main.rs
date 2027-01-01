@@ -1333,14 +1333,14 @@ fn main() -> Result<()> {
             let served_model_name = flag_str("--served-model-name")
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
-            // An explicit flag wins, then a non-empty environment value (including disable
-            // sentinels), then the model-specific path under LUNATIC_KV_SNAPSHOT_DIR.
+            // An explicit flag wins, then any inherited LUNATIC_KV_SNAPSHOT value (including `""`
+            // and disable sentinels), then the model-specific path under LUNATIC_KV_SNAPSHOT_DIR.
             let snapshot_env = lunatic_local::KV_SNAPSHOT_ENV;
             if let Some(p) = flag_str("--kv-snapshot") {
                 let value = if lunatic_local::kv_snapshot_disabled(&p) { "" } else { &p };
                 // FIXME: Audit that the environment access only happens in single-threaded code.
                 unsafe { std::env::set_var(snapshot_env, value) };
-            } else if std::env::var_os(snapshot_env).is_none_or(|v| v.is_empty()) {
+            } else if std::env::var_os(snapshot_env).is_none() {
                 let derived = std::env::var("LUNATIC_KV_SNAPSHOT_DIR")
                     .ok()
                     .filter(|d| !d.trim().is_empty())

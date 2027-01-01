@@ -104,6 +104,14 @@ while True:
             self.assertEqual(children[0].returncode, 0)
             self.assertEqual(flushed.read_text(), "flushed")
 
+    def test_restart_rejects_existing_turn2_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            turn2 = Path(td) / "turn2.json"
+            turn2.write_text("[]")
+            a = type("Args", (), {"restart": True, "turn2_file": turn2, "bin": "lunatic-local", "serve_args": []})()
+            with self.assertRaisesRegex(ValueError, "cannot replay an existing --turn2-file"):
+                bench.run_owned(a, None)
+
 
 if __name__ == "__main__":
     unittest.main()

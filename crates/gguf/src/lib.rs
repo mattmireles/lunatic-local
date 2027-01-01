@@ -1,6 +1,7 @@
 //! GGUF container: mmap, metadata, tensor index, vocab.
 
 mod meta;
+#[doc(hidden)]
 pub mod test_writer;
 mod types;
 mod vocab;
@@ -633,5 +634,24 @@ mod tests {
             bytes[index] = original;
         }
         Ok(())
+    }
+
+    #[test]
+    fn rejects_excessive_metadata_array_count() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0x4655_4747u32.to_le_bytes());
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes()); // n_tensors
+        bytes.extend_from_slice(&1u64.to_le_bytes()); // n_kv
+        bytes.extend_from_slice(&1u64.to_le_bytes()); // key len
+        bytes.push(b'a');
+        bytes.extend_from_slice(&9u32.to_le_bytes()); // array
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // u8 elem
+        bytes.extend_from_slice(&16_777_216u64.to_le_bytes()); // > MAX_ARRAY_ELEMS
+        let err = match parse_header(&mut Reader::new(&bytes)) {
+            Ok(_) => panic!("expected excessive array count error"),
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("exceeds limit"), "{err}");
     }
 }

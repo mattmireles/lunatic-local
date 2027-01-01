@@ -1110,6 +1110,16 @@ pub fn format_systemone_response(
                 "noul": round6(*prob_true),
             }),
             (QuestionKind::Choice { options, .. }, DecisionAnswer::Choice { winner_idx, confidence, probs }) => {
+                if options.len() != probs.len() || *winner_idx >= options.len() {
+                    return Err(DecisionErr::systemone_bad(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!(
+                            "choice answer mismatch for question {qname}: {} options, {} probs, winner_idx {winner_idx}",
+                            options.len(),
+                            probs.len()
+                        ),
+                    ));
+                }
                 let mut pmap = Map::new();
                 for (o, &p) in options.iter().zip(probs.iter()) {
                     pmap.insert(o.key.clone(), json!(round6(p)));
@@ -1122,6 +1132,16 @@ pub fn format_systemone_response(
                 })
             }
             (QuestionKind::Score { levels, .. }, DecisionAnswer::Score { expected, confidence, probs }) => {
+                if levels.len() != probs.len() {
+                    return Err(DecisionErr::systemone_bad(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!(
+                            "score answer mismatch for question {qname}: {} levels, {} probs",
+                            levels.len(),
+                            probs.len()
+                        ),
+                    ));
+                }
                 let mut legend = Map::new();
                 let mut pmap = Map::new();
                 for (i, (l, &p)) in levels.iter().zip(probs.iter()).enumerate() {

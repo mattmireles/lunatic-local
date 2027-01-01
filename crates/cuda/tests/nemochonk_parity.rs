@@ -343,6 +343,9 @@ fn run_tp_parity(tp: usize) -> Result<()> {
     }
     let count = Device::count().unwrap_or(0);
     if count < tp {
+        if cuda::runtime::require_gpu_requested() {
+            panic!("NemoChonk TP={tp} test requires {tp} CUDA GPUs, found {count}");
+        }
         return Ok(());
     }
     let dir = tempfile::tempdir()?;
@@ -469,6 +472,9 @@ fn run_tp_bulk_dma_smoke(tp: usize) -> Result<()> {
     }
     let count = Device::count().unwrap_or(0);
     if count < tp {
+        if cuda::runtime::require_gpu_requested() {
+            panic!("NemoChonk TP={tp} bulk-DMA test requires {tp} CUDA GPUs, found {count}");
+        }
         return Ok(());
     }
     let dir = tempfile::tempdir()?;
@@ -571,6 +577,9 @@ fn nemochonk_cuda_tp_sharded_dsa_topk_matches_tp1() -> Result<()> {
     }
     let count = Device::count().unwrap_or(0);
     if count < 2 {
+        if cuda::runtime::require_gpu_requested() {
+            panic!("NemoChonk TP sharded DSA test requires at least 2 CUDA GPUs, found {count}");
+        }
         return Ok(());
     }
     let dir = tempfile::tempdir()?;
