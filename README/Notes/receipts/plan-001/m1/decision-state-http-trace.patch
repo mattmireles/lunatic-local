@@ -1,0 +1,59 @@
+diff --git a/crates/model/src/nemotron_decision_gpu.rs b/crates/model/src/nemotron_decision_gpu.rs
+index 22bdf917..b6aca629 100644
+--- a/crates/model/src/nemotron_decision_gpu.rs
++++ b/crates/model/src/nemotron_decision_gpu.rs
+@@ -1963,6 +1963,9 @@ impl NemotronDecisionGpu {
+             self.clear_state_cache();
+             return Err(err);
+         }
++        if std::env::var_os("ND_STATE_HTTP_TRACE").is_some() {
++            eprintln!("nd-state capture state={state_len} ws={} cache={}", self.ws.bytes(), self.state_cache.bytes());
++        }
+         let state_segments = [DecisionSegment::new(0, state_len as u32, 0, state_len as u32, 0, 0)];
+         let state_ro = [(state_len - 1) as u32];
+         let captured = Self::eval_in_workspace(
+@@ -2033,9 +2036,13 @@ impl NemotronDecisionGpu {
+         anyhow::ensure!(n_segs > 0, "segments must not be empty");
+         anyhow::ensure!(n_ro > 0, "readout_positions must not be empty");
+ 
++        let trace = std::env::var_os("ND_STATE_HTTP_TRACE").is_some();
+         if cfg!(target_os = "macos") && self.state_cache_enabled {
+             if let Some(plan) = detect_shared_state_plan(input_ids, position_ids, segments, readout_positions) {
+                 if let Some(hidden) = self.try_eval_shared_cached(gpu, &plan, input_ids, position_ids)? {
++                    if trace {
++                        self.trace_state_cache_http(n_tok, n_ro);
++                    }
+                     return Ok(hidden);
+                 }
+             } else {
+@@ -2047,7 +2054,7 @@ impl NemotronDecisionGpu {
+         }
+ 
+         self.ensure_ws_capacity(gpu, n_tok, n_segs, n_ro)?;
+-        Self::eval_in_workspace(
++        let result = Self::eval_in_workspace(
+             gpu,
+             &self.cfg,
+             &self.emb_bytes,
+@@ -2060,7 +2067,20 @@ impl NemotronDecisionGpu {
+             segments,
+             readout_positions,
+             None,
+-        )
++        );
++        if trace {
++            self.trace_state_cache_http(n_tok, n_ro);
++        }
++        result
++    }
++
++    fn trace_state_cache_http(&self, n_tok: usize, n_ro: usize) {
++        let (hits, misses) = self.state_cache_stats();
++        let suffix = self.suffix_ws.as_ref().map_or(0, NdWorkspace::bytes);
++        eprintln!(
++            "nd-state done tokens={n_tok} questions={n_ro} hits={hits} misses={misses} state={} ws={} suffix={suffix} cache={}",
++            self.state_cache.state_len(), self.ws.bytes(), self.state_cache.bytes(),
++        );
+     }
+ 
+     /// Evaluate logits against a preloaded F32 candidate weight matrix `[n_cand, n_embd]`.
