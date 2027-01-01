@@ -544,7 +544,10 @@ fn nemotron_decision_tiled_workspace_preserves_cross_tile_attention() -> Result<
     let qa = [3, 5, 7, 11, 13];
     let qb = [4, 9, 16, 25, 1, 2];
     let mut eval = |suffixes: &[&[u32]]| {
-        let (ids, pos, segs, readouts) = pack_decision_batch(layout, &state, suffixes);
+        let (ids, mut pos, segs, readouts) = pack_decision_batch(layout, &state, suffixes);
+        for p in &mut pos {
+            *p += cfg.rope_orig_ctx.saturating_sub(850);
+        }
         engine.eval_readout_full_logits(&gpu, &g, &ids, &pos, &segs, &readouts)
     };
 
@@ -552,7 +555,14 @@ fn nemotron_decision_tiled_workspace_preserves_cross_tile_attention() -> Result<
     // but evaluating each question alone uses the flat workspace.
     let a = eval(&[&qa])?;
     let b = eval(&[&qb])?;
+    let before = gpu.allocated.load(std::sync::atomic::Ordering::Relaxed);
     let packed = eval(&[&qa, &qb])?;
+    let after = gpu.allocated.load(std::sync::atomic::Ordering::Relaxed);
+    let cap = model::nemotron_decision_gpu::workspace_growth_cap(state.len() * 2 + qa.len() + qb.len(), 0);
+    let expected = model::nemotron_decision_gpu::estimate_workspace_bytes(
+        &gpu, &cfg, cap, model::nemotron_decision_gpu::WORKSPACE_CAP_SEGS, model::nemotron_decision_gpu::WORKSPACE_CAP_B,
+    );
+    assert_eq!(after - before, expected, "fit guard must count the actual tiled workspace");
     assert_eq!(packed[0], a[0]);
     assert_eq!(packed[1], b[0]);
     // Same graph shape, but changed token/position/segment contents on replay.

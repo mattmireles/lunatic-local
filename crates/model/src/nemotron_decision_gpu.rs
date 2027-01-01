@@ -135,6 +135,20 @@ fn ws_u32_bytes(len: usize) -> u64 {
     ws_f32_bytes(len)
 }
 
+fn workspace_tile_tokens(cap_n: usize) -> usize {
+    // Keep stock bindings for short requests. On long Metal requests the
+    // GEMM reduction is unchanged; tile boundaries align with its 64 token rows.
+    if cfg!(target_os = "macos") && cap_n > 2048 { 1024 } else { cap_n }
+}
+
+fn whole_row_strides(e: usize, q: usize, kv: usize) -> [u64; 7] {
+    [e as u64 * 4, e as u64 * 2, q as u64 * 2, kv as u64 * 2, kv as u64 * 2, q as u64 * 2, 4]
+}
+
+fn ws_row_bytes(rows: usize, stride: u64) -> u64 {
+    ws_alloc_bytes((rows as u64).saturating_mul(stride))
+}
+
 /// Whether the Vulkan backend will add its int8 XMX workspace scratch buffers on this device.
 pub fn workspace_uses_int8(gpu: &Gpu) -> bool {
     decider_int8(gpu)
@@ -154,21 +168,21 @@ pub fn estimate_workspace_bytes_for_dims(
     use_i8: bool,
 ) -> u64 {
     let n = |x: usize, y: usize| x.saturating_mul(y);
+    let tile_n = workspace_tile_tokens(cap_n);
     let mut total = 0u64;
-    total = total.saturating_add(ws_f32_bytes(n(cap_n, n_embd))); // i_h
-    total = total.saturating_add(ws_f32_bytes(n(cap_n, n_embd))); // i_sub
-    total = total.saturating_add(ws_u32_bytes(n(cap_n, n_embd / 2))); // i_xn
-    total = total.saturating_add(ws_f32_bytes(n(cap_n, q_dim))); // i_q32
-    total = total.saturating_add(ws_f32_bytes(n(cap_n, kv_dim))); // i_k32
-    total = total.saturating_add(ws_f32_bytes(n(cap_n, kv_dim))); // i_v32
-    total = total.saturating_add(ws_u32_bytes(n(cap_n, q_dim / 2))); // i_q16
-    total = total.saturating_add(ws_u32_bytes(n(cap_n, kv_dim / 2))); // i_k16
-    total = total.saturating_add(ws_u32_bytes(n(cap_n, kv_dim / 2))); // i_v16
-    total = total.saturating_add(ws_u32_bytes(n(cap_n, q_dim / 2))); // i_attn16
-    total = total.saturating_add(ws_f32_bytes(n(cap_n, n_ff))); // i_ff0
-    total = total.saturating_add(ws_f32_bytes(n(cap_n, n_ff))); // i_ff1
-    total = total.saturating_add(ws_u32_bytes(n(cap_n, n_ff / 2))); // i_ff16
-    total = total.saturating_add(ws_u32_bytes(cap_n)); // i_pos
+    for stride in whole_row_strides(n_embd, q_dim, kv_dim) {
+        total = total.saturating_add(ws_row_bytes(cap_n, stride));
+        if tile_n < cap_n {
+            total = total.saturating_add(ws_row_bytes(tile_n, stride));
+        }
+    }
+    total = total.saturating_add(ws_f32_bytes(n(tile_n, n_embd))); // i_sub
+    total = total.saturating_add(ws_f32_bytes(n(tile_n, q_dim))); // i_q32
+    total = total.saturating_add(ws_f32_bytes(n(tile_n, kv_dim))); // i_k32
+    total = total.saturating_add(ws_f32_bytes(n(tile_n, kv_dim))); // i_v32
+    total = total.saturating_add(ws_f32_bytes(n(tile_n, n_ff))); // i_ff0
+    total = total.saturating_add(ws_f32_bytes(n(tile_n, n_ff))); // i_ff1
+    total = total.saturating_add(ws_u32_bytes(n(tile_n, n_ff / 2))); // i_ff16
     total = total.saturating_add(ws_alloc_bytes(
         (cap_segs.saturating_mul(std::mem::size_of::<DecisionSegment>())) as u64,
     )); // i_segs
@@ -176,12 +190,12 @@ pub fn estimate_workspace_bytes_for_dims(
     total = total.saturating_add(ws_u32_bytes(n(cap_b, n_embd / 2))); // i_ro_f16
     total = total.saturating_add(ws_f32_bytes(n(cap_b, n_embd))); // i_ro_f32
     if use_i8 {
-        total = total.saturating_add(ws_alloc_bytes((n(cap_n, n_embd) as u64).max(4))); // i_q8_xn
-        total = total.saturating_add(ws_f32_bytes(n(cap_n, (n_embd / 32).max(1)))); // i_sa_xn
-        total = total.saturating_add(ws_alloc_bytes((n(cap_n, q_dim) as u64).max(4))); // i_q8_at
-        total = total.saturating_add(ws_f32_bytes(n(cap_n, (q_dim / 32).max(1)))); // i_sa_at
-        total = total.saturating_add(ws_alloc_bytes((n(cap_n, n_ff) as u64).max(4))); // i_q8_ff
-        total = total.saturating_add(ws_f32_bytes(n(cap_n, (n_ff / 32).max(1)))); // i_sa_ff
+        total = total.saturating_add(ws_alloc_bytes(n(tile_n, n_embd) as u64)); // i_q8_xn
+        total = total.saturating_add(ws_f32_bytes(n(tile_n, (n_embd / 32).max(1)))); // i_sa_xn
+        total = total.saturating_add(ws_alloc_bytes(n(tile_n, q_dim) as u64)); // i_q8_at
+        total = total.saturating_add(ws_f32_bytes(n(tile_n, (q_dim / 32).max(1)))); // i_sa_at
+        total = total.saturating_add(ws_alloc_bytes(n(tile_n, n_ff) as u64)); // i_q8_ff
+        total = total.saturating_add(ws_f32_bytes(n(tile_n, (n_ff / 32).max(1)))); // i_sa_ff
     } else {
         total = total.saturating_add(4 * 3); // i_q8_xn/i_q8_at/i_q8_ff
         total = total.saturating_add(ws_f32_bytes(1) * 3); // i_sa_*
@@ -344,8 +358,8 @@ struct NdRows {
 
 impl NdRows {
     fn alloc(bufs: &mut Vec<Buf>, gpu: &Gpu, cap_n: usize, tile_n: usize, stride: u64) -> Result<Self> {
-        let full = alloc_bytes(bufs, gpu, cap_n as u64 * stride)?;
-        let tile = if tile_n == cap_n { full } else { alloc_bytes(bufs, gpu, tile_n as u64 * stride)? };
+        let full = alloc_bytes(bufs, gpu, ws_row_bytes(cap_n, stride))?;
+        let tile = if tile_n == cap_n { full } else { alloc_bytes(bufs, gpu, ws_row_bytes(tile_n, stride))? };
         Ok(Self { full, tile, stride })
     }
 
@@ -518,17 +532,16 @@ impl NdWorkspace {
         let kvd = cfg.kv_dim() as usize;
         let ff = cfg.n_ff as usize;
 
-        // Keep stock bindings for short requests. On long Metal requests the
-        // GEMM reduction is unchanged; tile boundaries align with its 64 token rows.
-        let tile_n = if cfg!(target_os = "macos") && cap_n > 2048 { 1024 } else { cap_n };
+        let tile_n = workspace_tile_tokens(cap_n);
+        let [hs, xns, qs, ks, vs, ats, ps] = whole_row_strides(e, qd, kvd);
         let mut bufs = Vec::with_capacity(if tile_n < cap_n { 31 } else { 24 });
-        let h = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, e as u64 * 4)?;
-        let xn = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, e as u64 * 2)?;
-        let q = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, qd as u64 * 2)?;
-        let k = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, kvd as u64 * 2)?;
-        let v = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, kvd as u64 * 2)?;
-        let attn = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, qd as u64 * 2)?;
-        let pos = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, 4)?;
+        let h = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, hs)?;
+        let xn = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, xns)?;
+        let q = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, qs)?;
+        let k = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, ks)?;
+        let v = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, vs)?;
+        let attn = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, ats)?;
+        let pos = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, ps)?;
         let i_sub = alloc_f32(&mut bufs, gpu, tile_n * e)?;
         let i_q32 = alloc_f32(&mut bufs, gpu, tile_n * qd)?;
         let i_k32 = alloc_f32(&mut bufs, gpu, tile_n * kvd)?;
