@@ -248,10 +248,10 @@ Nothing promoted. The owner's decision track (see the plan room, #321 and #373) 
 
 ---
 
-## Issue: Long conversations of Qwen3.5-4B on the M2 Air: the cache stops at 32K tokens and decode slows with position — Active
+## Issue: Long conversations of Qwen3.5-4B on the M2 Air: the cache stops at 32K tokens and decode slows with position — Partly fixed (PR 453 merged)
 
 **First spotted:** 2026-12-31
-**Status:** Active. Measured on stock `717a247c`. Both costs have a fix with rows below, neither merged at the time of writing: the cache limit as [draft PR 453](https://github.com/lunaroute/lunatic-local/pull/453), the decode attention on branch `perf/m2-air-decode-attention-staged`.
+**Status:** Partly fixed. Measured on stock `717a247c`. The cache limit is fixed by [PR 453](https://github.com/lunaroute/lunatic-local/pull/453), merged on 2027-01-01; the decode attention has a fix on branch `perf/m2-air-decode-attention-staged` ([PR 462](https://github.com/lunaroute/lunatic-local/pull/462), opt-in, not merged when this was written).
 
 ### Summary
 
@@ -334,7 +334,7 @@ The part that is not a weight read grows by 2.66 µs per context token; at 16K i
 
 ### Fix
 
-The bank budget: `history_bank_budget` in `crates/model/src/qwen35_metal.rs` with a unit test, [draft PR 453](https://github.com/lunaroute/lunatic-local/pull/453); a 38K conversation keeps its cache at 1.6 GiB more Metal memory on this Mac, a 64K one at 2.5 GiB. With no working set free the budget is 0 and nothing is saved: requests still run (a 300-token and a 2,200-token request served twice on the 0.8B and the 4B with identical logits and no restored rows, `qwen35_bank_budget`), and `LUNATIC_BANK_BUDGET_MB` sets the budget for A/B runs. The budget is soft as before: a bank grown in steps, or the pinned bank, can end above it.
+The bank budget: `history_bank_budget` in `crates/model/src/qwen35_metal.rs` with a unit test, [PR 453](https://github.com/lunaroute/lunatic-local/pull/453), merged on 2027-01-01; a 38K conversation keeps its cache at 1.6 GiB more Metal memory on this Mac, a 64K one at 2.5 GiB. With no working set free the budget is 0 and nothing is saved: requests still run (a 300-token and a 2,200-token request served twice on the 0.8B and the 4B with identical logits and no restored rows, `qwen35_bank_budget`), and `LUNATIC_BANK_BUDGET_MB` sets the budget for A/B runs. The budget is soft as before: a bank grown in steps, or the pinned bank, can end above it.
 
 The decode attention is the cost, and staging its loads removes most of it. The dense Qwen3.5 decode graph runs the attention as the fused gated-Q8 kernel (op 3), one threadgroup per query head whose eight warps walk the context one position at a time. Measured on the stock graph with the position register moved (`qwen35_decode_position`, recorded step, context prefilled to 16,384): 82.6 to 89.0 ms at position 16,384 against 43.6 to 46.2 ms at position 100, where the attention reads 101 rows and everything else is the same work. So the attention over a 16K context is 40 to 46 ms of a 90 ms step; reading that context's attention KV once per query head is about 2 GB per generated token, four query heads per KV head reading the same rows.
 
