@@ -26,6 +26,7 @@ jobs:
     outputs:
       linux: ${{ steps.filter.outputs.linux }}
       macos: ${{ steps.filter.outputs.macos }}
+      python: ${{ steps.filter.outputs.python }}
     steps:
       - name: Checkout PR merge commit
         if: github.event_name == 'pull_request'
@@ -42,6 +43,7 @@ jobs:
             echo "Non-PR event (${GITHUB_EVENT_NAME}): running full matrix."
             echo "linux=true" >> "${GITHUB_OUTPUT}"
             echo "macos=true" >> "${GITHUB_OUTPUT}"
+            echo "python=true" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
 
@@ -49,6 +51,7 @@ jobs:
             echo "Base parent unavailable: defaulting to full matrix."
             echo "linux=true" >> "${GITHUB_OUTPUT}"
             echo "macos=true" >> "${GITHUB_OUTPUT}"
+            echo "python=true" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
 
@@ -58,7 +61,12 @@ jobs:
 
           run_linux=false
           run_macos=false
+          run_python=false
           for f in "${files[@]}"; do
+            # `case` patterns are not pathname globs: `*` also matches `/`, so these cover nested files.
+            case "$f" in
+              scripts/*.py|README/Notes/receipts/*.py|.github/workflows/ci.yml) run_python=true ;;
+            esac
             case "$f" in
               *.md|docs/*|recipes/*|tools/*|scripts/*.py|.gitignore)
                 ;;
@@ -75,9 +83,71 @@ jobs:
             esac
           done
 
-          echo "Resolved matrix: linux=${run_linux} macos=${run_macos}"
+          echo "Resolved matrix: linux=${run_linux} macos=${run_macos} python=${run_python}"
           echo "linux=${run_linux}" >> "${GITHUB_OUTPUT}"
           echo "macos=${run_macos}" >> "${GITHUB_OUTPUT}"
+          echo "python=${run_python}" >> "${GITHUB_OUTPUT}"
+
+  python-harness:
+    name: Benchmark harness tests (Python, no GPU)
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # The benchmark scripts are stdlib-only; their tests use fake servers and never load a model.
+      - name: Run scripts/test_*.py
+        run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
+
+      # Receipt harnesses kept beside their measurements (fork-local; absent upstream, so this is a no-op there).
+      - name: Run README/Notes/receipts/**/test_*.py
+        run: |
+          set -euo pipefail
+          found=0
+          while IFS= read -r -d '' t; do
+            found=1
+            echo "::group::${t}"
+            (cd "$(dirname "${t}")" && python3 "$(basename "${t}")" -v)
+            echo "::endgroup::"
+          done < <(find README/Notes/receipts -name 'test_*.py' -print0 2>/dev/null || true)
+          [[ ${found} -eq 1 ]] || echo "No receipt harness tests present."
+
+  host-only:
+    name: Host-only tests (no GPU backend features)
+    needs: changes
+    if: needs.changes.outputs.linux == 'true' || needs.changes.outputs.macos == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable toolchain
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "${HOME}/.cargo/bin" >> "${GITHUB_PATH}"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: host-only
+
+      # Pure host logic (parsers, caches, scheduling policy, HTTP formatting, sampling) must build and pass
+      # with no Metal, Vulkan or CUDA backend, so a bookkeeping regression fails here without a GPU.
+      - name: Test host crates without GPU backends
+        run: |
+          set -euo pipefail
+          cargo test --locked --no-default-features \
+            -p gguf -p quant -p tokenizer -p prefix-cache -p moe-cache -p cancel -p sidecar -p cuda -p serve
+          cargo test --locked --no-default-features -p model --lib
 
   linux-x86_64:
     name: Build & Test (Linux x86_64 — Vulkan + CUDA sm_120a + sm_86 + sm_121a)
