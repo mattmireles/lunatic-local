@@ -316,6 +316,8 @@ Raw rows: [seq8n.txt](receipts/plan-001/m2-air/seq8n.txt) (16K and 2K), [seq8l.t
 
 The gain is smaller here than in the two-graph test because the sustained state slows the weight reads and so shrinks the attention's share of the step.
 
+Batch 8 against 4 in the same test: 65.5 ms at 16K against 60.6 ms for 4, so 4 stays ([seq8o.txt](receipts/plan-001/m2-air/seq8o.txt)). Through the server, one binary run four times (plain and staged, without and with the DFlash drafter), six frozen prompts answered greedy and seeded: the SHA-256 of all 48 replies is identical between the plain and the staged build ([seq11.txt](receipts/plan-001/m2-air/seq11.txt)). The change is opt-in (`LUNATIC_ATTN_STAGE=4`) until the MoE engine, other chips and longer contexts are covered.
+
 ---
 
 ## Pausing between requests does not help the sustained rate — Resolved (negative)

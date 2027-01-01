@@ -29,6 +29,8 @@ Models: `Qwen3.5-0.8B-Q4_K_M.gguf` (SHA-256 `bd258782e35f7f45…`), `Qwen3.5-4B-
 | `decode-vs-position-qwen35-4b.json`, `decode_vs_position.py` | Replies of 128 tokens at positions 610 to 10,005 with short replies before and after each, over HTTP |
 | `decision_workspace.py` | Decision-8B footprint after requests of 1,072, 1,984 and 3,808 tokens (rows in `seq3.txt`) |
 | `seq8n.txt`, `seq8l.txt`, `run_seq8n.sh` | The fused decode attention with staged loads against the plain loop on the branch (`qwen35_decode_position` test, two graphs in one process): logits compared after each of 16 greedy steps, the recorded step at the real position and at position 100, and the step timed whole and with only the weight matvecs; `seq8l.txt` holds the equivalent grouped variant that was not kept |
+| `seq8o.txt` | Batch 8 against batch 4 for the staged decode attention at 2K and 16K |
+| `seq11.txt`, `attn_parity.py`, `run_seq11.sh` | The frozen-prompt parity set through the server: plain and staged, without and with the DFlash drafter, six prompts answered greedy and seeded, SHA-256 of each reply |
 | `seq10.txt`, `run_seq10.sh` | The staged build through the server: replies of 128 tokens at positions with short replies on either side, once staged and once with `LUNATIC_ATTN_STAGE=0` |
 
 Sources of the microbenchmarks, which compile with `xcrun clang++ -O2 -std=c++17 -framework Metal -framework Foundation <file>.mm`:
