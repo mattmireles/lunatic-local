@@ -298,6 +298,68 @@ Two forms were built and compared with the stock kernel word for word (`attn_pf_
 
 ---
 
+## Issue: The dense trunk multiplies convert each weight tile for every 64 tokens — Opt-in fix in [PR 459](https://github.com/lunaroute/lunatic-local/pull/459), identical logits; not the default
+
+**First spotted:** 2026-12-31
+**Status:** PR 459 (open) adds the 128-token tile as an opt-in, `LUNATIC_PF_TRUNK_BN=128`, with a test that compares the logits of the two tiles. The default stays at 64: the whole-prefill gain is 4 to 9 percent on this chip, under the plan's 10 percent gate for a prefill default.
+
+### Summary
+
+The quantized trunk matrices of the dense Qwen3.5 prefill run at 8.3 to 11.3 TFLOPS on this chip where the same pipe with 16-bit copies of the same weights runs at 14.0 to 18.6: converting each 64-row weight tile back to 16-bit for every 64-token tile costs 38 to 47 percent of the multiply. A 128-token tile halves that per token. With it the whole prefill is 4 to 9 percent faster from 512 tokens up and the logits are identical.
+
+### Symptom
+
+```text
+pf_gemm_probe Qwen3.5-4B-Q4_K_M.gguf 512 64
+blk.0.ffn_gate.weight  Q4K rows 9216 x k 2560, 512 tokens, tile 64x64, quantized weights: 2341 us, 10.3 TFLOPS
+blk.0.ffn_gate.weight  Q4K rows 9216 x k 2560, 512 tokens, tile 64x64, 16-bit weights:  1479 us, 16.3 TFLOPS
+```
+
+### Method
+
+The trunk pipe alone (`pf_gemm_probe`, one dispatch drained, best of four), then the whole pass (`perf_graph --pp N`, one build, `LUNATIC_PF_TRUNK_BN=64` against the default, two alternating pairs per cell), then the logits after a prefill of real text with either tile (`pf_logits_dump`).
+
+| | 64-token tile | Wide tile for chunks of 128 tokens or more | |
+| --- | ---: | ---: | --- |
+| 4B matrices drained, 512 tokens | 8.3 to 10.3 TFLOPS | 9.2 to 11.2 | 8 to 21 percent faster each |
+| 4B matrices drained, 4,096 tokens | 9.4 to 11.1 | 11.1 to 12.0 | 8 to 23 percent faster each |
+| 9B matrices drained, 512 tokens | 7.7 to 10.5 | 9.5 to 11.1 | 6 to 24 percent faster each |
+| 4B prefill, 512 / 4,096 / 16,384 tokens | 1,184 / 1,039 / 721 tok/s | 1,266 / 1,100 / 749 tok/s | 6.9 / 5.9 / 3.9 percent faster |
+| 9B prefill, 512 / 4,096 / 16,384 tokens | 658 / 610 / 485 tok/s | 717 / 661 / 516 tok/s | 9.0 / 8.3 / 6.5 percent faster |
+| 4B and 9B prefill, 16 and 64 tokens | 165 and 565; 122 and 430 tok/s | the same | unchanged |
+| Logits after 130, 512 and 2,000 tokens, both models | | | 0 of 248,320 differ |
+| Logits through the segmented path, 411 tokens in four segments | | | 0 of 993,280 differ |
+
+Through `lunatic-local serve`, the first token of a cold 37,657-token prompt on the 4B came after 79.1 s with the 64-token tile and 77.2 s with the wide one.
+
+### Fix
+
+**Files:** `crates/model/src/gpu_prefill.rs` (PR 459).
+
+Each trunk multiply, including the fused gate and up projection, gets a second pipe with the 128-token tile beside the stock one. A dispatch uses it when the chunk has at least 128 tokens and divides its `n` grid by the tile it used. `LUNATIC_PF_TRUNK_BN=128` selects it; without that variable the stock tile is used everywhere.
+
+### Verification
+
+```bash
+LUNATIC_PF_TRUNK_BN=128 cargo test --release --locked --features metal -p model --test all_models_23_quants
+cargo test --release --locked --features metal -p model --test all_engines_batch_parity qwen35_dense_wide_token_tile_matches_the_64_token_tile
+LUNATIC_PF_TRUNK_BN=128 perf_graph --model Qwen3.5-4B-Q4_K_M.gguf --pp 512   # against the same command without the variable
+```
+
+The second command is the committed check for the fault below: it builds the same model with each tile and requires equal logits for a 2,000-token prefill and for a segmented call. With the fault reintroduced it fails with 128 of 128 logits differing.
+
+### On other chips
+
+M1: 6.7 percent at 512 tokens; M2 Air: 7.5 to 11.0 percent at 512 tokens (those lanes' rows). M4 Max with Qwen3.5-4B Q5_K_M: 2.2 percent slower at 512 tokens and 2.0 percent slower at 4,096 (alternating pairs, identical text; the M4 lane's row, 2027-01-01), so the M4 stays on the 64-token tile until a Q4_K_M row shows otherwise. The tile is opt-in (`LUNATIC_PF_TRUNK_BN=128`).
+
+### Executable memory
+
+- **A faster prefill with the same greedy text can still be wrong.** The first version of this change made every trunk pipe wide and cut every trunk grid in half, including the fused gate and up projection, which kept its 64-token pipe: half of its tokens were never computed. `perf_graph --pp` printed the same greedy text, because its greedy check prefills a separate five-token prompt. The pass looked 14 to 31 percent faster; the correct change gains 4 to 9 percent. Compare the logits after the long prefill itself; the committed test now does.
+- **A wider tile costs more on a short chunk.** Drained, a 16-token chunk took 1.4 to 2.3 times longer and a 64-token chunk 1.3 to 1.7 times with the 128-token tile, which is why the dispatch picks by chunk length.
+- **The spec tiers share the trunk builder.** Its NVFP4 adjustment widens a 4-token tier to 8; a change there broke the 16-bit-prefill test with a zero-length shader array until the tier kept that adjustment.
+
+---
+
 ## Issue: A decision on a long state is recomputed for every request — Active
 
 **First spotted:** 2026-12-31
