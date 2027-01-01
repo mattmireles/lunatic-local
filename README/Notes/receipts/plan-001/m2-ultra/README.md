@@ -29,6 +29,10 @@ Long-context rows (2026-12-31, stock `7ad0bdc2`):
 | `logits_ab.sh` | logits after a long prefill with each tile, exact comparison (`pf_logits_dump.rs` is its scratch binary: copy into `crates/cli/src/bin`) |
 | `lm35ab.sh` | first token of a cold 37,657-token prompt through `lunatic-local serve` with each tile |
 
+The dense Qwen3.5 rows are `lm-qwen35-4b-256k.json` and `lm-qwen35-9b-256k.json`.
+
+`attn_pf_probe.rs` (scratch binary of the `cli` crate: copy into `crates/cli/src/bin`) times the dense prefill attention kernel drained for one layer; `KV_BEFORE N_Q N_HEAD N_KV HD` lays the prompt out as one chunk; `RANGE_TEST=1` makes it report how many keys a query attends.
+
 Set `LUNATIC_BIN` to the `lunatic-local` binary and replace `<models dir>` and `<scratch dir>` with local paths; the decision rows need the lock held for the whole run, since one 65,790-token request takes 9.5 minutes.
 
 Measured on the M2 Ultra on 2026-12-31: streaming read 757 GB/s (`memstream 1 256 8192`); a dependent device load 0.53 us (64 hops in 33 us) and about 100 threadgroups of 256 threads resident at once; the real two-row kernel alone 267 GB/s at 2560 rows up to 405 GB/s at 131072 rows with the matrix in the system cache.

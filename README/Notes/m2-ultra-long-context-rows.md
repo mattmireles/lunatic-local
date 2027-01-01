@@ -60,6 +60,64 @@ First measured 2026-12-31 on stock LunaRoute `7ad0bdc2` for [Plan 001](../Plans/
 
 ---
 
+## Coding: Qwen3.5-4B and 9B dense at long prompts
+
+Same method as the Qwen4 rows, `lunatic-local serve <gguf> --ctx 262144` with the stock 64-token trunk tile, one streamed greedy reply with thinking off.
+
+| Model | Prompt tokens | Cold time to first token | Prefill rate | Repeat time to first token | Cached tokens on the repeat | Footprint |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Qwen3.5-4B Q4_K_M | 37,646 | 81.4 s | 463 tok/s | 0.008 s | 37,646 | 11.3 GB after load, 18.4 GB peak |
+| | 75,424 | 261.6 s | 288 tok/s | 0.012 s | 75,424 | |
+| | 115,604 | 565.9 s | 204 tok/s | 0.017 s | 115,604 | |
+| Qwen3.5-9B Q4_K_M | 37,646 | 104.9 s | 359 tok/s | 0.008 s | 37,646 | 14.3 GB after load, 19.5 GB peak |
+| | 75,424 | 305.9 s | 247 tok/s | 0.013 s | 75,424 | |
+
+The fact at seven eighths of the depth was found at every length. Ready 2.9 s for the 4B and 3.9 s for the 9B; `lunatic-local info` estimates 11.07 GiB for the 4B and 13.81 GiB for the 9B at a 262,144-token context, so both fit with room to spare.
+
+- **The dense models slow down four times faster than Qwen4-35B-A3B as the prompt grows.** At 37,657 tokens the 4B takes 81.4 s to the MoE model's 33.7 s; at 75,424 tokens 261.6 s against 65.7 s. The per-token cost of the 4B rises from 2.2 ms at 37,646 tokens to 4.9 ms at 115,604, where Qwen4-35B-A3B stays near 0.9 ms.
+- **Memory is not the limit at these lengths.** The peak `phys_footprint` over each run was 18.4 GB for the 4B and 19.5 GB for the 9B, with the context sized to 262,144 tokens, on a 64 GiB machine.
+
+---
+
+## Issue: The dense prefill attention kernel is the cost of a long prompt — Active
+
+**First spotted:** 2026-12-31
+**Status:** Active. Measured drained on this chip; the kernel is the decode-roofline lane's (PR 458 is its first change).
+
+### Summary
+
+A 75,424-token prompt takes 261.6 s to its first token on Qwen3.5-4B here. About 60 percent of that is the full-attention prefill of its eight attention layers, whose kernel runs at about 2.3 TFLOPS where the trunk matrices run at 8 to 11.
+
+### Symptom
+
+```text
+attn prefill chunk: 512 new tokens after 74912, 16 heads (4 kv), hd 256: 255320 us per layer for all heads, 2.47 TFLOPS
+attn prefill chunk: 4096 new tokens after 35550, 16 heads (4 kv), hd 256: 1020296 us per layer for all heads, 2.47 TFLOPS
+```
+
+### Method
+
+`attn_pf_probe` (in the receipts) builds the kernel's pipe directly and times eight back-to-back dispatches of one layer's 16 heads, best of three, with the prompt laid out as one prefill chunk of new queries against the keys before it. Upstream `10569db3`, which includes PR 458.
+
+| New queries | Keys before | Time per layer | Rate |
+| ---: | ---: | ---: | ---: |
+| 4,096 | 0 | 58 ms | 2.35 TFLOPS |
+| 16,384 | 0 | 878 ms | 2.50 TFLOPS |
+| 37,646 | 0 | 1,728 ms | 6.72 TFLOPS |
+| 4,096 | 35,550 | 1,020 ms | 2.47 TFLOPS |
+| 512 | 74,912 | 255 ms | 2.47 TFLOPS |
+| 512 | 115,092 | 509 ms | 1.90 TFLOPS |
+
+Two cells of the same run are not consistent with the rest and are left out of the reading: 4,096 queries after 71,328 keys took 1,223 ms and 4,096 queries after 115,092 keys 343 ms, less time for more keys. A separate check of the same kernel shows the cause is not a shorter key range: with every key, query and value zero except one value, the output shows each query attending the expected number of keys at 1,000, 60,000, 65,000, 65,600, 71,328 and 115,092 keys before the chunk, within the precision of the 16-bit output.
+
+The share of the pass: the attention layers' work for a prompt of N tokens is about `2 × N² × 256 × 16 × 8` FLOP, which at 2.3 TFLOPS is about 160 s of the 261.6 s measured for 75,424 tokens; the rest matches the trunk rate of about 750 tok/s.
+
+### Root cause
+
+TBD. The kernel is a flash-attention loop over 16 keys at a time with four threadgroup barriers per step and its softmax on one warp of eight; PR 458 overlaps part of that.
+
+---
+
 ## Issue: The dense trunk multiplies convert each weight tile for every 64 tokens — Opt-in fix in [PR 459](https://github.com/lunaroute/lunatic-local/pull/459), identical logits; not the default
 
 **First spotted:** 2026-12-31
@@ -139,7 +197,6 @@ TBD in part. With `state_sees_no_questions` the state rows do not attend to the 
 
 ## Open rows for this chip
 
-- Qwen3.5-4B and Qwen3.5-9B at 64K and 100K prompts (time to first token and memory).
 - The wide trunk tile on the M1, M2 Air, M2 Pro and M2 Max, with `LUNATIC_PF_TRUNK_BN=64` as the control.
 - The 100,000-token decision row: a complete request, with the Mac's memory state recorded beside it.
 - A 100,000-token decision state in the default layout was not attempted: it packs eight copies of it, 1,024 KB of workspace capacity per state token by the per-token figure, about 190 GB for 100,000 tokens.
