@@ -43,6 +43,7 @@ Models: `Qwen3.5-0.8B-Q4_K_M.gguf` (SHA-256 `bd258782e35f7f45…`), `Qwen3.5-4B-
 | `seq29.txt`, `run_seq29.sh` | PR 464 head 69147f59 against main 42d14e94 on the M2 Air: a cold 19.6K-token first token, alternating |
 | `seq30.txt`, `run_seq30.sh` | PR 471 head 1e8a685c against main 42d14e94 on the M2 Air with Qwen3.5-4B Q5_K_M: `bench` and greedy decode through the server, alternating |
 | `seq31.txt`, `run_seq31.sh` | PR 467 head 05c64608 on the M2 Air: Decision-8B, stock attention tile against `LUNATIC_DECISION_PAIRED=1` in one build, alternating twice |
+| `seq32.txt`, `seq33.txt`, `run_seq32.sh`, `run_seq33.sh`, `decision_cache_rows.py`, `decision_cache_rows_long.py` | PR 466 head b283c3bf on the M2 Air: Decision-8B with the state K/V cache on and off at short states, and each request twice at 4,231 and 7,111 tokens |
 | `seq10.txt`, `run_seq10.sh` | The staged build through the server: replies of 128 tokens at positions with short replies on either side, once staged and once with `LUNATIC_ATTN_STAGE=0` |
 
 Sources of the microbenchmarks, which compile with `xcrun clang++ -O2 -std=c++17 -framework Metal -framework Foundation <file>.mm`:
