@@ -724,6 +724,33 @@ pub fn attn_pipe_pos(
     gpu.new_pipe(ATTN_SPV, &[a, b, k, v, out, scores, pos_buf], std::mem::size_of::<AttnPush>() as u32, 256, &[])
 }
 
+/// Experimental Qwen3.5 GQA short-tail prefill attention, one workgroup per
+/// `(8 positions, KV head)` covering all four query heads of that KV head.
+/// `direct` selects in-place K/V reads (`SPEC_1=1`) over shared staging (`SPEC_1=0`).
+#[cfg(target_os = "macos")]
+pub const ATTN_TAIL_SPV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/attn_tail.spv"));
+
+#[cfg(target_os = "macos")]
+#[allow(clippy::too_many_arguments)]
+pub fn attn_tail_pipe(
+    gpu: &Gpu,
+    a: &Buf,
+    b: &Buf,
+    k: &Buf,
+    v: &Buf,
+    out: &Buf,
+    scores: &Buf,
+    direct: bool,
+) -> Result<Pipe> {
+    gpu.new_pipe(
+        ATTN_TAIL_SPV,
+        &[a, b, k, v, out, scores],
+        std::mem::size_of::<AttnPush>() as u32,
+        256,
+        &[(0, 256), (1, direct as u32)],
+    )
+}
+
 /// A generic-f32 GEMV bound to caller-owned input/output buffers: the decode
 /// graph's matvec. `plan` supplies the shape; the fast dp4a paths are skipped
 /// until GPU-side act quantization exists. Keeps its codes/params/tab

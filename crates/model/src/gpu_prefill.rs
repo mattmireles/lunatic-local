@@ -88,6 +88,7 @@ enum PfLayer {
         p_q_prep: usize,
         p_k_prep: usize,
         p_attend: usize,
+        p_attend_tail: [Option<usize>; 2],
         mm_out: MmOp,
         p_post_norm: usize,
         mm_ffn_gate: MmOp,
@@ -549,6 +550,56 @@ impl GpuPrefill {
                             attn_pipe(gpu, &keep[i_qg], &keep[i_v], &dec.keep[ikv], &dec.keep[ivv], &keep[i_mid16], &keep[i_frame])?
                         },
                     );
+                    let p_attend_tail = {
+                        #[cfg(target_os = "macos")]
+                        {
+                            let mode = std::env::var("LUNATIC_Q35_GROUPED_ATTN").ok();
+                            let eligible = !cfg.hunyuan && hd == 256 && nh == 4 * nkv;
+                            // The staged tail is the fast path on resident Apple
+                            // GPUs: direct re-reads K/V once per query head, while
+                            // staging shares each cache line across all four. Keep
+                            // direct available as an explicit diagnostic mode.
+                            let want_staged = eligible
+                                && matches!(mode.as_deref(), Some("1" | "auto" | "staged"));
+                            let want_direct = eligible && matches!(mode.as_deref(), Some("direct"));
+                            let mut tails = [None, None];
+                            if want_staged {
+                                tails[0] = Some(push_pipe(
+                                    &mut pipes,
+                                    kernels::attn_tail_pipe(
+                                        gpu,
+                                        &keep[i_qg],
+                                        &keep[i_v],
+                                        &dec.keep[ikv],
+                                        &dec.keep[ivv],
+                                        &keep[i_mid16],
+                                        &keep[i_frame],
+                                        false,
+                                    )?,
+                                ));
+                            }
+                            if want_direct {
+                                tails[1] = Some(push_pipe(
+                                    &mut pipes,
+                                    kernels::attn_tail_pipe(
+                                        gpu,
+                                        &keep[i_qg],
+                                        &keep[i_v],
+                                        &dec.keep[ikv],
+                                        &dec.keep[ivv],
+                                        &keep[i_mid16],
+                                        &keep[i_frame],
+                                        true,
+                                    )?,
+                                ));
+                            }
+                            tails
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            [None, None]
+                        }
+                    };
                     let mm_out = make_mm_opt(&mut pipes, &keep, &format!("blk.{il}.attn_output.weight"), i_mid16, i_y, true, false)?;
 
                     let (mm_fg_s, mm_fu_s) = if let Some(gu_t) = fused_fg_tiers {
@@ -577,6 +628,7 @@ impl GpuPrefill {
                         p_q_prep,
                         p_k_prep,
                         p_attend,
+                        p_attend_tail,
                         mm_out,
                         p_post_norm,
                         mm_ffn_gate,
@@ -830,6 +882,7 @@ impl GpuPrefill {
                         p_q_prep,
                         p_k_prep,
                         p_attend,
+                        p_attend_tail,
                         mm_out,
                         p_post_norm,
                         mm_ffn_gate,
@@ -883,8 +936,19 @@ impl GpuPrefill {
                             scale: dec.scale,
                             meta: n_tok,
                         };
-                        let att_gx = if hd == 256 || cfg.hunyuan { n_tok.div_ceil(32) * nh } else { n_tok * nh };
-                        add_pf(*p_attend, bytemuck::bytes_of(&ap).to_vec(), att_gx, 1, true);
+                        // Shared staging reads each K/V tile once per KV head;
+                        // the direct variant re-reads it for every query head and
+                        // is only kept as an explicit diagnostic mode.
+                        let tail = p_attend_tail[0].or(p_attend_tail[1]);
+                        let use_tail = relocated == 0 && tail.is_some();
+                        let (p_att, att_gx) = if use_tail {
+                            (tail.unwrap(), n_tok.div_ceil(8) * nkv)
+                        } else if hd == 256 || cfg.hunyuan {
+                            (*p_attend, n_tok.div_ceil(32) * nh)
+                        } else {
+                            (*p_attend, n_tok * nh)
+                        };
+                        add_pf(p_att, bytemuck::bytes_of(&ap).to_vec(), att_gx, 1, true);
                         project(mm_out, spec_mm.mm_out_s, true, &mut add_pf);
 
                         add_pf(*p_post_norm, elementwise::push(elementwise::PF_RMS_NORM_F16, e as u32, eps, 0.0, 1, 1, 0), n_tok, 1, true);
@@ -1410,6 +1474,7 @@ impl GpuPrefill {
                     p_q_prep,
                     p_k_prep,
                     p_attend,
+                    p_attend_tail: _,
                     mm_out,
                     p_post_norm,
                     mm_ffn_gate,

@@ -1,0 +1,30 @@
+GROUPED_BENCH mode=off prefix=16 suffix=1 median_ms=19.5070 min_ms=18.4547 max_ms=20.8158 checksum=-946704.250000 times=[18.454667, 19.301958000000003, 19.506959000000002, 20.243375, 20.81575]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 1.10s
+GROUPED_BENCH mode=direct prefix=16 suffix=1 median_ms=19.6291 min_ms=17.2996 max_ms=22.2596 checksum=-946704.250000 times=[17.299583000000002, 18.570292, 19.629082999999998, 19.866708, 22.259583]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 1.07s
+GROUPED_BENCH mode=staged prefix=16 suffix=1 median_ms=14.7966 min_ms=13.3779 max_ms=17.9832 checksum=-946704.250000 times=[13.377875, 13.55725, 14.796625, 17.109375, 17.983249999999998]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 1.58s
+GROUPED_BENCH mode=off prefix=16 suffix=4 median_ms=18.7269 min_ms=13.9417 max_ms=19.8316 checksum=-1187601.625000 times=[13.941708, 15.648167, 18.726917, 19.653, 19.831583]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 1.08s
+GROUPED_BENCH mode=direct prefix=16 suffix=4 median_ms=16.7213 min_ms=14.4101 max_ms=20.6499 checksum=-1187601.625000 times=[14.410083, 16.221542, 16.721292, 19.084, 20.649917]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 1.03s
+GROUPED_BENCH mode=staged prefix=16 suffix=4 median_ms=13.5480 min_ms=11.8764 max_ms=18.2360 checksum=-1187601.625000 times=[11.876375, 12.839917, 13.548, 16.455125000000002, 18.235959]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 0.92s
+GROUPED_BENCH mode=off prefix=16 suffix=8 median_ms=16.1321 min_ms=12.1450 max_ms=21.3888 checksum=-1517106.375000 times=[12.144958, 14.186333000000001, 16.132082999999998, 21.291125, 21.38875]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 0.98s
+GROUPED_BENCH mode=direct prefix=16 suffix=8 median_ms=18.5978 min_ms=13.8931 max_ms=20.6347 checksum=-1517106.375000 times=[13.893084, 15.406917, 18.597792, 18.7255, 20.634666]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 1.00s
+GROUPED_BENCH mode=staged prefix=16 suffix=8 median_ms=15.6024 min_ms=13.2871 max_ms=20.0299 checksum=-1517106.375000 times=[13.287125, 14.094125, 15.602375, 18.474583, 20.029875]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 1.05s
+GROUPED_BENCH mode=off prefix=16 suffix=16 median_ms=22.1991 min_ms=21.7319 max_ms=23.2485 checksum=-1277914.625000 times=[21.731917, 21.836000000000002, 22.199125, 22.353209, 23.248542]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 1.44s
+GROUPED_BENCH mode=direct prefix=16 suffix=16 median_ms=15.4600 min_ms=12.1755 max_ms=19.0725 checksum=-1277914.625000 times=[12.175542, 14.293999999999999, 15.460041, 19.042792, 19.072499999999998]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 1.14s
+GROUPED_BENCH mode=staged prefix=16 suffix=16 median_ms=21.3247 min_ms=19.2249 max_ms=25.0736 checksum=-1277914.625000 times=[19.224874999999997, 21.1215, 21.324708, 22.116958, 25.073625]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 1.22s
+GROUPED_BENCH mode=off prefix=16 suffix=32 median_ms=21.8925 min_ms=20.9318 max_ms=27.6123 checksum=-1477839.500000 times=[20.931792, 21.723333, 21.8925, 22.001917, 27.612250000000003]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 1.22s
+GROUPED_BENCH mode=direct prefix=16 suffix=32 median_ms=25.2358 min_ms=22.2732 max_ms=27.4955 checksum=-1477839.500000 times=[22.273208, 22.52375, 25.235791, 25.392959, 27.4955]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 1.26s
+GROUPED_BENCH mode=staged prefix=16 suffix=32 median_ms=20.7023 min_ms=14.4723 max_ms=22.6007 checksum=-1477839.500000 times=[14.472291, 15.664042, 20.702333, 21.987, 22.600665999999997]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 1.09s
