@@ -144,15 +144,17 @@ M2 Air rows are in the room (#1493) and on `notes/m2-air-decode-roofline`.
 First-token median ms, idle 0 / 3 / 30 s, stock Qwen3.5-0.8B Q4_K_M, 10 pairs. M2 Air: MacBook Air M2, main
 `596a56ed`, receipt `receipts/plan-001/m2-air/idlewake-v2lead-m2air.json` (branch `notes/m2-air-decode-roofline`,
 `a35fb096`). M4 Max rows are miss mode (cached 0, prompt about 168), idle 3 / 30 s, receipt `idlewake-m4.json`.
+M6 is miss mode (cached 0 across all 140 timed requests; prompt 168–173, cold prefill, 1-s smoke already in the
+slow state), idle 3 / 30 s, binary `9fb0fef8`.
 
-| Arm | M2 Air 0 / 3 / 30 s | M4 Max 3 / 30 s |
-| --- | ---: | ---: |
-| none | 96.0 / 134.3 / 145.4 | 110.6 / 111.5 |
-| GPU keep-warm | 96.1 / 136.5 / 140.1 | 109.3 / 110.0 |
-| GPU keep-warm, memory streaming | 120.1 / 161.9 / 167.1 | 110.3 / 111.4 |
-| GPU keep-warm stopped 100 ms before | 118.9 / 135.9 / 135.4 | 109.7 / 110.7 |
-| CPU spin, one core | 96.3 / 113.4 / 115.1 | 73.9 / 75.1 |
-| CPU spin, every core but one | 107.2 / 143.2 / 146.9 | not run |
+| Arm | M2 Air 0 / 3 / 30 s | M4 Max 3 / 30 s | M6 3 / 30 s |
+| --- | ---: | ---: | ---: |
+| none | 96.0 / 134.3 / 145.4 | 110.6 / 111.5 | 82.4 / 83.0 |
+| GPU keep-warm | 96.1 / 136.5 / 140.1 | 109.3 / 110.0 | 79.5 / 83.0 |
+| GPU keep-warm, memory streaming | 120.1 / 161.9 / 167.1 | 110.3 / 111.4 | 104.2 / 114.2 |
+| GPU keep-warm stopped 100 ms before | 118.9 / 135.9 / 135.4 | 109.7 / 110.7 | 82.2 / 83.8 |
+| CPU spin, one core | 96.3 / 113.4 / 115.1 | 73.9 / 75.1 | 54.0 / 54.5 |
+| CPU spin, every core but one | 107.2 / 143.2 / 146.9 | not run | not run |
 
 - The penalty is CPU state, not GPU power state: the GPU arms on three chips (M5 Ultra, M2 Air, M4 Max) remove
   none of it. One busy core removes about half on the M2 Air (134 to 113 ms at 3 s) and a third on the M4 Max
@@ -162,6 +164,14 @@ First-token median ms, idle 0 / 3 / 30 s, stock Qwen3.5-0.8B Q4_K_M, 10 pairs. M
 - Thread QoS is not the cause. `LUNATIC_QOS=interactive` on the main thread (`perf/qos-idle-01a2`, binary
   `7a8284d6`) on the M2 Air: none 129.9 / 143.8 ms unset, 133.0 / 139.9 interactive, 139.4 / 141.2 unset again
   (3 s / 30 s); the two unset runs differ by 10 ms and interactive changes nothing outside that spread.
+- Polling the Metal command buffer instead of parking the wait thread is also not the cause.
+  `LUNATIC_SPIN_WAIT=1` at the 8 `waitUntilCompleted` sites (`perf/spinwait-idle-01a2` `947a97f7`, binary
+  `53a0c04f`) on the M2 Air: none 135.0 / 144.0 ms spin vs 128.2 / 136.6 and 131.4 / 146.7 unset at 3 / 30 s,
+  inside run-to-run spread; CPU-spin arm unchanged. No decode/prefill cost difference outside spread.
+  Results on three chips now rule out GPU power state, thread QoS and a parked wait thread.
+- Open: does a cheap duty-cycled core (10% / 1% of every 10 ms) hold the fast CPU state? Arms `cpu_duty_10`
+  and `cpu_duty_1` are in harness `e0397de3`; M2 Air, M4 Max and M6 runs pending. If full spin is required,
+  close the idle workstream and keep stock behavior.
 
 ## M4 Max sampled prefill-cut split
 
