@@ -72,7 +72,7 @@ staged `monitor` around it. Raw per-dispatch GPU and wall times are in `res_ff.j
   every shape. M4 measured the same kernel at 57.744 ms. The M2 baseline kernels are faster and Prism's kernel
   measures 19.27 ms here, so this form is rejected; its per-32-word threadgroup staging costs more than the arithmetic.
 - Memory: 39 samples, pressure 1 throughout, swapouts and swapins unchanged, process peak 0.69 GiB, host wired
-  growth at most 4.96 GiB.
+  peak 4.96 GiB (0.35 GiB growth).
 
 ## M2 lead: independent prefill repeat (`prefill-repeat-m2.json`)
 
@@ -80,5 +80,6 @@ Three arms of the control binary on this chip, identical prompt, capacity and se
 (`s4`, `t4`), each a fresh process with the memory sidecar. Chunk boundaries are identical in all three runs. The two
 stage-4 runs end in different states: prefix logits cosine 0.999982 (largest difference 0.062), cached logits cosine
 0.999992 (0.084), captured activations cosine 0.99982 to 0.99994; all 128 generated tokens are identical. Stage 4 against
-stage 0 differs by the same amount, so the stage schedule adds no drift beyond the run-to-run difference, whose source is
-not yet located. Across processes on this chip, compare outputs by cosine and generated tokens, not by byte identity.
+stage 0 differs by the same amount. Independent prefills cannot attribute the difference to a schedule or rule out a
+schedule contribution; that needs a comparison from one saved state. Across processes on this chip, compare outputs by
+cosine and generated tokens, not by byte identity.

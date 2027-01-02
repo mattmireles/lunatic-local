@@ -2,14 +2,49 @@
   "host": "m2-studio, Apple M2 Ultra 60 GPU cores, 64 GiB, macOS 27.3.1",
   "date": "2027-01-02",
   "question": "Do two independent runs with identical prompt, capacity and schedule produce identical decode states and logits?",
-  "binary": {"controls_sha256_prefix": "2fb78256d3b9403f", "model_sha256": "e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520", "capacity": 262144, "prompt_positions": 32000, "sidecar": "memory", "bank_budget_mb": 0, "split": 0, "kv": "FP16", "sampling": "greedy", "speculation": "off"},
-  "arms": {"r0": {"stage": 0, "note": "untimed shader smokes from the M2 lead overlapped its prefill; timing and memory disregarded"}, "s4": {"stage": 4}, "t4": {"stage": 4}},
+  "binary": {
+    "controls_sha256_prefix": "2fb78256d3b9403f",
+    "model_sha256": "e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520",
+    "capacity": 262144,
+    "prompt_positions": 32000,
+    "sidecar": "memory",
+    "bank_budget_mb": 0,
+    "split": 0,
+    "kv": "FP16",
+    "sampling": "greedy",
+    "speculation": "off"
+  },
+  "arms": {
+    "r0": {
+      "stage": 0,
+      "note": "untimed shader smokes from the M2 lead overlapped its prefill; timing and memory disregarded"
+    },
+    "s4": {
+      "stage": 4
+    },
+    "t4": {
+      "stage": 4
+    }
+  },
   "chunk_boundaries_identical_across_arms": true,
   "comparisons": {
-    "s4_vs_t4": {"prefix_logits_cos": 0.999982, "prefix_max_abs": 0.06163, "cached_logits_cos": 0.999992, "cached_max_abs": 0.08440, "xn_cos": 0.999942, "gdn_cos": 0.999900, "gatef_cos": 0.999823},
-    "s4_vs_r0": {"prefix_logits_cos": 0.999982, "prefix_max_abs": 0.06163, "cached_logits_cos": 0.999992, "cached_max_abs": 0.08440}
+    "s4_vs_t4": {
+      "prefix_logits_cos": 0.999982,
+      "prefix_max_abs": 0.06163,
+      "cached_logits_cos": 0.999992,
+      "cached_max_abs": 0.0844,
+      "xn_cos": 0.999942,
+      "gdn_cos": 0.9999,
+      "gatef_cos": 0.999823
+    },
+    "s4_vs_r0": {
+      "prefix_logits_cos": 0.999982,
+      "prefix_max_abs": 0.06163,
+      "cached_logits_cos": 0.999992,
+      "cached_max_abs": 0.0844
+    }
   },
   "generated_ids": "128 of 128 identical in every pair",
-  "reading": "Two independent prefills with identical chunk boundaries still end in slightly different states on this chip, so run-to-run bit identity cannot be used as a check across processes; the stage 4 schedule adds no drift beyond it. The source of the run-to-run difference is not yet located.",
+  "reading": "Two independent prefills with identical chunk boundaries end in slightly different states on this chip, so run-to-run bit identity cannot be used as a check across processes. Independent prefills cannot attribute the difference to a schedule or rule out a schedule contribution; a same-state comparison is needed. The source of the run-to-run difference is not yet located.",
   "raw": "/tmp/p003-m2-samestate/runs/{r0,s4,t4} on m2-studio (logit and activation vectors, not in Git)"
 }
