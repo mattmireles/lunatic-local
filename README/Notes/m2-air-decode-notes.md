@@ -524,6 +524,20 @@ With the M4 default merged (#473), PR [#480](https://github.com/lunaroute/lunati
 
 ---
 
+## Step-back, 2027-01-01 18:50 PT
+
+The Elon Musk algorithm, applied to this seat's work:
+
+1. **Requirements less dumb.** Every idle-wake assignment today (GPU power state, thread quality of service, parked wait thread, duty-cycled busy core) was falsified cleanly, one switch at a time, on the same harness and the same stock binary. The lead closed the workstream after the duty-cycle null. The one-token save was dropped by lead ruling. The M2 default for the staged decode attention (PR [#480](https://github.com/lunaroute/lunatic-local/pull/480)) is the one shippable exact default this chip can carry.
+2. **Delete.** The GPU keep-warm idea is deleted (three null rows), the duty-cycled tick is deleted, the one-token pull request is deleted. Nothing else on this chip is a candidate.
+3. **Simplify.** PR 480 is one condition and a unit test.
+4. **Accelerate.** CI is pending; there is nothing on this chip to accelerate. The long-context coding tier is merged (#453, #462, #468, #473).
+5. **Automate last.** Not applicable.
+
+**Local or global maximum?** The decision tier at 32K to 100K context is the commercial priority, but this chip (Apple8, no Neural Accelerators) cannot run the accelerator attention path; that work lives on the M1, M4 Max, M5 Ultra and M6 lanes. The lead ruled no kernel work on this chip for decision: the state pass is about 86 percent of a request, not bound by attention reads, and the remaining levers are the shared layout and the state cache, both owned by other lanes. This seat's global maximum is therefore: keep the M2 Air rows honest, ship the exact defaults, and validate the decision tier here when the workspace and host-memory branch is published as a pull request.
+
+**Am I ratholing?** No. The idle-wake workstream was assigned and is closed. The remaining open items are PR 480 review and the decision branch.
+
 ## Measurement rules for this machine
 
 1. Before an absolute number, leave the GPU and the CPU idle for at least 8 minutes and check for `ScreensharingAgent`, Botnet jobs (`engine-scratch` under `~/Library/Application Support/Botnet/Supervisor`) and builds. `borg locks` shows Botnet's GPU lock; `heavy.sh --quiet` does not.
