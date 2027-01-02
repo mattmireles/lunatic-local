@@ -7,5 +7,7 @@ Local measurements, decisions and debugging results. Use the [notes template](..
 - [Prefix cache](prefix-cache.md): Metal bank eviction, CUDA request routing and misleading hit counts.
 - [Verification harness](verification-harness.md): sandboxed delegates without Metal, NaN-blind comparators, calibrated reply-agreement bounds, GPU requirement flags.
 - [Base Apple M1 inference limits](apple-m1-inference.md): measured decode floor, exact Whisper padding deletion, and encoder projection experiments.
+- [M6 Mini performance and footprint](m6-mini-performance-and-footprint.md): sidecar-backed embeddings, tokenizer compaction, file-first `.qsc`, and NAX GDN prefill.
+- [M6 Mini physics scoreboard](m6-mini-physics-scoreboard.md): per-family decode, prefill and footprint rows against the hardware floor on the M6 Mini.
 - [Hybrid inference guide](../Guides/inference/hybrid-inference-serving-guide.md): external evidence behind Plan 001, including failure modes and measurement boundaries.
 - [Papers](../Papers/README.md): external evidence to compare with local measurements.
