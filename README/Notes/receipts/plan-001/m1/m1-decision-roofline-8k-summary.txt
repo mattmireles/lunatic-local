@@ -5,3 +5,4 @@ activation-quantization: ablated 119.590 s; class cost 1.330 s (1.1% of full-1)
 other-ops: ablated 118.228 s; class cost 2.692 s (2.2% of full-1)
 sum of four class costs 124.034 s vs full-1 120.920 s (2.6%)
 LUNATIC_DEC_F16=1 full 105.429 s vs default mean 120.257 s (12.3% lower); noul 0.998431 both
+LUNATIC_DECISION_PAIRED=1 full 110.515 s vs default mean 120.257 s (-8.1%); paired+LUNATIC_DEC_F16=1 95.125 s (-20.9% vs default mean, -9.8% vs F16-only); noul 0.998431 all four.

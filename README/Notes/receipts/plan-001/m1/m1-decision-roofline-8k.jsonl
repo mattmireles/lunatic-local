@@ -5,3 +5,5 @@
 {"state_target": 8000, "ctx": 12288, "arm": "other", "total_s": 118.228, "prompt_tokens": null, "answers": {"is_duplicate": {"type": "noul", "noul": 0.5}}}
 {"state_target": 8000, "ctx": 12288, "arm": "full-2", "total_s": 119.595, "prompt_tokens": null, "answers": {"is_duplicate": {"type": "noul", "noul": 0.998431}}}
 {"state_target": 8000, "ctx": 12288, "arm": "f16-full", "total_s": 105.429, "prompt_tokens": null, "answers": {"is_duplicate": {"type": "noul", "noul": 0.998431}}}
+{"state_target": 8000, "ctx": 12288, "arm": "paired-full", "total_s": 110.515, "prompt_tokens": null, "answers": {"is_duplicate": {"type": "noul", "noul": 0.998431}}}
+{"state_target": 8000, "ctx": 12288, "arm": "paired-f16-full", "total_s": 95.125, "prompt_tokens": null, "answers": {"is_duplicate": {"type": "noul", "noul": 0.998431}}}
