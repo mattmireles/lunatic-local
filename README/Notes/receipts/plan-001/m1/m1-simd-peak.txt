@@ -1,0 +1,6 @@
+peak_half threadgroups=256 reps=8192 median=3.7511 ms min=3.7275 ms peak_median=2.29 TFLOPS peak_min=2.30 TFLOPS
+peak8 threadgroups=256 reps=8192 median=7.1754 ms min=7.1329 ms peak_median=2.39 TFLOPS peak_min=2.41 TFLOPS
+peak_float threadgroups=256 reps=8192 median=3.7042 ms min=3.6770 ms peak_median=2.32 TFLOPS peak_min=2.34 TFLOPS
+peak_half threadgroups=512 reps=4096 median=3.7175 ms min=3.7031 ms peak_median=2.31 TFLOPS peak_min=2.32 TFLOPS
+peak8 threadgroups=512 reps=4096 median=7.4846 ms min=7.2471 ms peak_median=2.30 TFLOPS peak_min=2.37 TFLOPS
+peak_float threadgroups=512 reps=4096 median=3.7055 ms min=3.6906 ms peak_median=2.32 TFLOPS peak_min=2.33 TFLOPS

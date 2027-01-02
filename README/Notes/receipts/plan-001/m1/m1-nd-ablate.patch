@@ -1,0 +1,61 @@
+diff --git a/crates/model/src/nemotron_decision_gpu.rs b/crates/model/src/nemotron_decision_gpu.rs
+index 743f0d43..66542345 100644
+--- a/crates/model/src/nemotron_decision_gpu.rs
++++ b/crates/model/src/nemotron_decision_gpu.rs
+@@ -773,6 +773,12 @@ impl<'a> NdItem<'a> {
+     }
+ }
+ 
++/// Scratch timing-only hook: `ND_ABLATE=<class>` omits one dispatch class from the recorded list
++/// (`mm`, `attn`, `quant`, or `other`). Never a product feature; outputs are not meaningful.
++fn nd_ablate(class: &str) -> bool {
++    std::env::var("ND_ABLATE").ok().as_deref() == Some(class)
++}
++
+ impl OpTemplate {
+     fn push_items<'a>(
+         &'a self,
+@@ -786,6 +792,7 @@ impl OpTemplate {
+     ) {
+         match self {
+             Self::Mm { pi, bm, bn, m, k, bar, swap, i8, b256, f16 } => {
++                if nd_ablate("mm") { return; }
+                 let use_f16 = f16.filter(|_| n_tok >= DECISION_F16_MIN_TOKENS);
+                 if let Some((deq, _)) = use_f16 {
+                     // Fill the shared 16-bit copy first; the multiply waits for it whatever
+@@ -825,6 +832,7 @@ impl OpTemplate {
+                 });
+             }
+             Self::Quant { pi, k, bar, b256 } => {
++                if nd_ablate("quant") { return; }
+                 let (push, x, y) = if *b256 {
+                     let gx = (u64::from(n_tok) * u64::from(*k / 128) * 2).div_ceil(256) as u32;
+                     (nd_op_push(ND_OP_QUANT_Q8_128, *k, n_tok, 0, 0, 0, 0.0, 0.0), gx, 1)
+@@ -834,6 +842,7 @@ impl OpTemplate {
+                 items.push(NdItem::Dispatch { pipe: *pi, push: NdPush::Quant(push), x, y, z: 1, barrier: *bar || ordered });
+             }
+             Self::Op { pi, push, gx, gy_mode, bar } => {
++                if nd_ablate("other") { return; }
+                 let y = match gy_mode {
+                     GyMode::Tokens => n_tok,
+                     GyMode::Readouts => n_ro,
+@@ -842,11 +851,14 @@ impl OpTemplate {
+                     pipe: *pi, push: NdPush::Fixed(push), x: *gx, y, z: 1, barrier: *bar || ordered,
+                 });
+             }
+-            Self::Attn { pi, bar, pair } => items.push(NdItem::Dispatch {
+-                pipe: attn_override.unwrap_or(*pi), push: NdPush::Attention(attention), x: max_q_tiles.max(1),
+-                y: if *pair && attn_override.is_none() { attention.n_head / 2 } else { attention.n_head },
+-                z: attention.n_segs, barrier: *bar || ordered,
+-            }),
++            Self::Attn { pi, bar, pair } => {
++                if nd_ablate("attn") { return; }
++                items.push(NdItem::Dispatch {
++                    pipe: attn_override.unwrap_or(*pi), push: NdPush::Attention(attention), x: max_q_tiles.max(1),
++                    y: if *pair && attn_override.is_none() { attention.n_head / 2 } else { attention.n_head },
++                    z: attention.n_segs, barrier: *bar || ordered,
++                });
++            }
+             Self::KvCopy { .. } => unreachable!("KvCopy is expanded by the flat item builder"),
+         }
+     }

@@ -313,4 +313,25 @@ Separately, [#459](https://github.com/lunaroute/lunatic-local/pull/459) `9b7cdc0
 
 The separate [M2 Air reasoning-hash gate](https://github.com/mattmireles/lunatic-local/blob/cc292709/README/Notes/receipts/plan-001/m2-air/seq13.txt) matched 21/24 plain-versus-staged replies without a drafter and 24/24 with DFlash. Only one of the three no-draft mismatches reproduced the drafted hash; the other two matched neither drafted arm. This is not explained by the drafter comparison. Keep staging opt-in pending the plain-versus-plain control; do not combine these M2 Air results with the 16-step M1 parity check.
 
+**Decision-8B cold state-pass roofline on base M1.** Measured 2027-01-01 on Apple M1 (8 GPU cores, 16 GiB), macOS 27.3.1, upstream `fb5fef4f` plus the timing-only `ND_ABLATE` hook in [the patch](receipts/plan-001/m1/m1-nd-ablate.patch); release binary SHA-256 prefix `5ec935fccd42211d`. The MSL `simdgroup_half8x8` peak microbench ([source](receipts/plan-001/m1/m1-simd-peak.swift), [raw](receipts/plan-001/m1/m1-simd-peak.txt)) ran 256 threadgroups × 8,192 loops × 8 independent 8×8×8 MMAs: median 2.39 TFLOPS, best 2.41 TFLOPS; four accumulators gave 2.29–2.31, and the float 8×8 path 2.32–2.34. That 2.41 TFLOPS is the roofline used below.
+
+The request is one `noul` question over a deterministic state with nominal length 8,000 tokens (6,000 filler words; `/v1/systemone` omits `usage`, so the token count is nominal as in the M5 receipt), `--ctx 12288`, default layout and tiled workspace. Five fresh processes each receive one request; `ND_ABLATE` drops one dispatch class from the recorded list. Timing only: ablated answers are invalid. Full answer `is_duplicate noul=0.998431` in both full runs.
+
+| Arm | Removed class | Request s | Class cost s | Share of full-1 |
+| --- | --- | ---: | ---: | ---: |
+| full-1 | none | 120.920 | | |
+| full-2 | none | 119.595 | | |
+| attn | 34 attention dispatches | 77.533 | 43.387 | 35.9% |
+| mm | dense matrix multiplies | 44.295 | 76.625 | 63.4% |
+| quant | activation quantizations | 119.590 | 1.330 | 1.1% |
+| other | other ops | 118.228 | 2.692 | 2.2% |
+
+The four class costs sum to 124.034 s against 120.920 s full-1 (102.6%); host/submission gaps are therefore not a resolvable positive bucket (same convention as the M5 split, where the sum was 100.8% of full). Using 34 bidirectional layers, dense FLOPs = 2 × 7.416e9 block params × 8,000 tokens = 1.187e14, and attention FLOPs = 34 layers × 4,096 n² multiply-adds × 2 FLOPs = 3.565e13 at n = 8,000. Against the measured 2.41 TFLOPS peak:
+
+- **Dense multiplies:** 76.625 s, 63.4% share, 1.55 TFLOPS achieved, **1.56×** headroom (marginal pass of the ≥1.5× test).
+- **Attention:** 43.387 s, 35.9% share, 0.82 TFLOPS achieved, **2.93×** headroom (passes).
+- **Quantization and other:** 1.1% and 2.2% share; closed.
+
+Forcing the existing 16-bit weight-copy path (`LUNATIC_DEC_F16=1`, PR #465) on the same binary and request took **105.429 s** vs the default mean 120.257 s (**12.3% less**), with the same printed answer `noul=0.998431`. That path is currently default-on only for Apple M2 Ultra and M5 Ultra, not M1; at 8,000 tokens the dense bucket is where the gain lands. This is one request per arm and a 6-decimal answer comparison, not a real-logit digest or a 32K result. Per the plan lead's ruling, the 32K M1 ablation is stopped here pending a ruling on this 8K receipt. Raw rows: [JSONL](receipts/plan-001/m1/m1-decision-roofline-8k.jsonl), [summary](receipts/plan-001/m1/m1-decision-roofline-8k-summary.txt); driver: [m1-nd-ablate.py](receipts/plan-001/m1/m1-nd-ablate.py).
+
 **What remains:** A 100K active coding context fits once, but processing ~34K new rows at that depth still took 30.2 minutes to the first token. Attention and uncached prefill matter more than another M1 decode matvec schedule, which already measured near the streaming ceiling. For Decision-8B, exact long state reuse is only valid in a layout whose state cannot see the questions. Switching the decision mask, reducing precision, or caching different questions under the default bidirectional mask would not be equivalent. Neither higher cold throughput nor single-session capacity with zero swap-out growth establishes a multi-session memory ceiling.

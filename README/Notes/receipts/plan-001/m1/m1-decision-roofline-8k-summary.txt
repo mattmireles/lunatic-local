@@ -1,0 +1,7 @@
+full-1 120.920 s, full-2 119.595 s, mean 120.257 s
+attention: ablated 77.533 s; class cost 43.387 s (35.9% of full-1); 3.565e+13 FLOP -> 0.82 TFLOPS achieved; headroom vs 2.41 peak 2.93x
+dense-multiplies: ablated 44.295 s; class cost 76.625 s (63.4% of full-1); 1.187e+14 FLOP -> 1.55 TFLOPS achieved; headroom vs 2.41 peak 1.56x
+activation-quantization: ablated 119.590 s; class cost 1.330 s (1.1% of full-1)
+other-ops: ablated 118.228 s; class cost 2.692 s (2.2% of full-1)
+sum of four class costs 124.034 s vs full-1 120.920 s (2.6%)
+LUNATIC_DEC_F16=1 full 105.429 s vs default mean 120.257 s (12.3% lower); noul 0.998431 both
