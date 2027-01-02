@@ -1,0 +1,32 @@
+{
+  "before": {
+    "host_rc": 0,
+    "proc_rc": 0,
+    "pressure_rc": 0,
+    "phys_bytes": 2113920,
+    "swapouts": 36132,
+    "pressure": 1,
+    "wired_bytes": 28764602368,
+    "page_size": 16384
+  },
+  "gguf_and_sidecar_ms": 2687.597667,
+  "ctx": 256512,
+  "gpu": "Apple M2 Ultra",
+  "sidecar_in_memory": true,
+  "sidecar_bytes": 16805543936,
+  "working_set_bytes": 34666987520,
+  "after_sidecar": {
+    "host_rc": 0,
+    "proc_rc": 0,
+    "pressure_rc": 0,
+    "phys_bytes": 16880316848,
+    "swapouts": 36132,
+    "pressure": 1,
+    "wired_bytes": 4681744384,
+    "page_size": 16384
+  },
+  "env": {
+    "LUNATIC_BANK_BUDGET_MB": "0",
+    "LUNATIC_SIDECAR": "memory"
+  }
+}

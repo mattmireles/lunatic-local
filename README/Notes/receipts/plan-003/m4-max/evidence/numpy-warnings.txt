@@ -1,0 +1,3 @@
+/private/tmp/p003m5/kernels.py:57: RuntimeWarning: divide by zero encountered in matmul
+/private/tmp/p003m5/kernels.py:57: RuntimeWarning: overflow encountered in matmul
+/private/tmp/p003m5/kernels.py:57: RuntimeWarning: invalid value encountered in matmul

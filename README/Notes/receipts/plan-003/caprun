@@ -1,0 +1,8 @@
+#!/bin/bash
+set -eu
+mkdir -p evidence/cap
+for n in 32512 64512 128512 256512; do
+ ./monitor evidence/cap/b-$n-mem.csv ./prism/cap data/b.gguf prompt.u32 suffix.u32 $n >evidence/cap/b-$n.txt 2>evidence/cap/b-$n.log
+ ./monitor evidence/cap/q-$n-mem.csv env LUNATIC_SIDECAR=memory LUNATIC_BANK_BUDGET_MB=0 CAP=$n ./cap data/q.gguf short.json suffix.json evidence/cap/q-$n 1 >evidence/cap/q-$n.txt 2>evidence/cap/q-$n.log
+done
+touch evidence/cap/complete

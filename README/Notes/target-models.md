@@ -32,7 +32,7 @@
 ## References
 
 - [Decision-model memory](decision-model-memory.md): Nemotron 3.5 Decision footprint/long-context leads and measurement rules.
-- [Plan 003 — PrismML Ternary Bonsai 2.5 27B PTQ1_0 Metal support](../Plans/003-prism-bonsai-25-metal-plan.md): Bonsai enablement scope and gates.
+- [Plan 003 — PrismML Ternary Bonsai 2.5 27B PTQ1_0 Metal support](../Plans/003-prism-bonsai-25-metal-plan.md): Bonsai enablement scope and gates. The [three-Mac measurements](bonsai-25-metal-benchmarks.md) compare Prism Bonsai to Lunatic Q4 and explain the pause.
 - [Plan 001 — Faster inference per prompt and per weight read](../Plans/001-inference-throughput-and-latency-plan.md): long-context and hardware-measurement framework.
 - [Qwen3.x catalog definitions](../../crates/cli/src/catalog.rs), [Qwen3.8-27B recipe](../../recipes/qwen35-27b/swift-1.5-27b-tp2-rtx3090.md), and [Qwen4-35B-A3B recipes](../../recipes/qwen4-35b-a3b/).
 - Model cards: [Nemotron-3.5-Decision-8B](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16), [GLiDE-27B](https://huggingface.co/fastino/GLiDE-27B), [mammoth-1](https://huggingface.co/baselabs/mammoth-1), [Ternary Bonsai 2.5 27B](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF).

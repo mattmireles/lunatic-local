@@ -1,0 +1,22 @@
+{"device":"Apple M2 Ultra","dense_n":64,"rep":-3,"wall_ms":14.3377920,"gpu_ms":11.4171250,"TFLOPs":12.0379652}
+{"device":"Apple M2 Ultra","dense_n":64,"rep":-2,"wall_ms":11.0281250,"gpu_ms":10.3333333,"TFLOPs":13.3005439}
+{"device":"Apple M2 Ultra","dense_n":64,"rep":-1,"wall_ms":10.6128750,"gpu_ms":10.3250000,"TFLOPs":13.3112787}
+{"device":"Apple M2 Ultra","dense_n":64,"rep":0,"wall_ms":10.6781250,"gpu_ms":10.4003750,"TFLOPs":13.2148075}
+{"device":"Apple M2 Ultra","dense_n":64,"rep":1,"wall_ms":10.5956250,"gpu_ms":10.3227500,"TFLOPs":13.3141802}
+{"device":"Apple M2 Ultra","dense_n":64,"rep":2,"wall_ms":10.6389170,"gpu_ms":10.4002500,"TFLOPs":13.2149663}
+{"device":"Apple M2 Ultra","dense_n":64,"rep":3,"wall_ms":10.8573750,"gpu_ms":10.6156250,"TFLOPs":12.9468546}
+{"device":"Apple M2 Ultra","dense_n":64,"rep":4,"wall_ms":10.5941660,"gpu_ms":10.3249583,"TFLOPs":13.3113325}
+{"device":"Apple M2 Ultra","dense_n":64,"rep":5,"wall_ms":10.5747500,"gpu_ms":10.3268750,"TFLOPs":13.3088619}
+{"device":"Apple M2 Ultra","dense_n":64,"rep":6,"wall_ms":10.5923330,"gpu_ms":10.3441667,"TFLOPs":13.2866143}
+{"dense_n":64,"max_threads":896,"checked":128,"median_gpu_ms":10.3441667,"median_TFLOPs":13.2866143}
+{"device":"Apple M2 Ultra","dense_n":128,"rep":-3,"wall_ms":11.1715000,"gpu_ms":10.4262917,"TFLOPs":13.1819594}
+{"device":"Apple M2 Ultra","dense_n":128,"rep":-2,"wall_ms":10.6134590,"gpu_ms":10.3999584,"TFLOPs":13.2153369}
+{"device":"Apple M2 Ultra","dense_n":128,"rep":-1,"wall_ms":10.6099170,"gpu_ms":10.3973334,"TFLOPs":13.2186734}
+{"device":"Apple M2 Ultra","dense_n":128,"rep":0,"wall_ms":10.6385000,"gpu_ms":10.4112083,"TFLOPs":13.2010569}
+{"device":"Apple M2 Ultra","dense_n":128,"rep":1,"wall_ms":10.6429580,"gpu_ms":10.4100000,"TFLOPs":13.2025892}
+{"device":"Apple M2 Ultra","dense_n":128,"rep":2,"wall_ms":10.7477500,"gpu_ms":10.5087917,"TFLOPs":13.0784735}
+{"device":"Apple M2 Ultra","dense_n":128,"rep":3,"wall_ms":10.6195840,"gpu_ms":10.4020833,"TFLOPs":13.2126372}
+{"device":"Apple M2 Ultra","dense_n":128,"rep":4,"wall_ms":10.6374170,"gpu_ms":10.4115834,"TFLOPs":13.2005814}
+{"device":"Apple M2 Ultra","dense_n":128,"rep":5,"wall_ms":10.6234160,"gpu_ms":10.4035000,"TFLOPs":13.2108380}
+{"device":"Apple M2 Ultra","dense_n":128,"rep":6,"wall_ms":10.6676250,"gpu_ms":10.4081250,"TFLOPs":13.2049676}
+{"dense_n":128,"max_threads":896,"checked":128,"median_gpu_ms":10.4100000,"median_TFLOPs":13.2025892}
