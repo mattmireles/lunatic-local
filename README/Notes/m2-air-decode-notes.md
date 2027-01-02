@@ -505,6 +505,23 @@ Neither setting moves the first token outside the spread of its own two unset ru
 
 Rows: [quality of service](receipts/plan-001/m2-air/idlewake-qos-summary.txt) and [polled wait](receipts/plan-001/m2-air/idlewake-spin-summary.txt), with the [cost rows](receipts/plan-001/m2-air/idlewake-spin-cost.txt).
 
+### A duty-cycled busy core does not reproduce the full spin
+
+The plan lead added two arms to the same harness, one core busy 10 percent or 1 percent of every 10 ms, run in chat mode with the stock build of main `596a56ed`. First-token median ms (min to max), idle 0 / 3 / 30 s:
+
+| Arm | Idle 0 s | Idle 3 s | Idle 30 s |
+| --- | ---: | ---: | ---: |
+| Nothing | 96.3 (95-98) | 136.2 (116-145) | 137.1 (124-154) |
+| One core busy | 96.1 (96-97) | 111.4 (106-120) | 117.3 (108-134) |
+| One core busy 10 percent of each 10 ms | 96.8 (96-98) | 134.2 (125-152) | 133.7 (119-148) |
+| One core busy 1 percent of each 10 ms | 96.5 (96-97) | 133.1 (122-141) | 137.2 (123-150) |
+
+A light-touch core does not hold the first token down: at 3 s and 30 s idle both duty arms sit within 3 ms of doing nothing, while the full busy core is 25 and 20 ms faster. Holding the frequency up needs the core actually busy, so an engine-side low-duty tick is not affordable as a fix. Rows: [idlewake-duty-m2air.json](receipts/plan-001/m2-air/idlewake-duty-m2air.json) and [the log](receipts/plan-001/m2-air/idlewake-duty-m2air.txt).
+
+### The staged decode attention defaults on Apple M2
+
+With the M4 default merged (#473), PR [#480](https://github.com/lunaroute/lunatic-local/pull/480) defaults the same 4-row staged loop on Apple M2 (one commit on main `3f517fa3`). One process, Qwen3.5-4B-Q4_K_M, M2 Air, logits identical after every one of 16 greedy steps at 128, 512, 1024, 2048 and 16,384 positions; step ratio 1.02x, 1.02x, 1.03x, 1.11x, 1.69x. `LUNATIC_ATTN_STAGE=0` keeps the plain loop. Apple M1 and M5 stay on the plain loop.
+
 ---
 
 ## Measurement rules for this machine
