@@ -85,20 +85,27 @@ Pinned Prism runtime rebuilt with `GGML_METAL=ON` (same tag/commit, Xcode 26.2 S
 - Load 2.2–3.6 s (vs 15–18 s CPU); greedy output coherent (`return 0 / elif`)
 - Process phys_footprint after load: **5,090 MB** (`footprint`, 16 KiB pages) — below the 5.57 GiB tensor bytes, consistent with no-copy Metal mapping
 - Prefill on a 1,240-token prompt: **27.82 tok/s** (35.94 ms/token)
-- A ~20,165-token prompt (`/tmp/8kprompt.txt`, 61,100 bytes ≈ 3.03 bytes/token) did not finish within the 400 s diagnostic window — at the measured ~26.9 tok/s it needs ~750 s. There is no anomaly: the prefill rate is constant across sizes (see the bounded diagnostic below).
+- The earlier "~6,100-token prompt did not finish in 400 s" observation was a muddle of two runs that both exceeded their timeouts (see the bounded diagnostic below); no timed full result exists for either.
 
 ## Bounded prefill diagnostic (this Mac, Prism Metal, same checkpoint, fixed prompt text)
 
-Prompts built from the same Fibonacci base text, `/tmp/p{1k,2k,4k,6k}.txt`, `-n 1`, `-ngl 99`, under `/tmp/qween-gpu.lock` + `heavy.sh --quiet`. Footprint sampled from the `llama-completion` child; wired/swap from `vm_stat`:
+Prompts built from the same Fibonacci base text, `/tmp/p{1k,2k,4k,6k}.txt`, `-n 1`, `-ngl 99`, under `/tmp/qween-gpu.lock` + `heavy.sh --quiet`. Footprint sampled from the `llama-completion` child; wired/swap from `vm_stat`. Token counts verified with the pinned Prism CPU vocabulary-only counter (`/tmp/p003-count-5yOMZoIk/count`, model = pinned Bonsai GGUF):
 
-| Prompt | Tokens | Prompt eval | tok/s | ms/token | Footprint | Δ swapouts | Δ wired pages |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| p1k | 992 | 37.68 s | 26.33 | 37.98 | ~5,090 MB | n/a | +138,000 (first load) |
-| p2k | 1,984 | 75.59 s | 26.25 | 38.10 | ~5,090 MB | n/a | n/a |
-| p4k | 3,968 | 143.23 s | 27.70 | 36.10 | ~5,095 MB | 4,844 | −4,762 |
-| p6k | 5,952 | 221.28 s | 26.90 | 37.18 | ~5,100 MB | 35,128 | +2,681 |
+| Prompt | Bytes | Tokens | Prompt eval | tok/s | ms/token | Footprint | Δ swapouts | Δ wired pages |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| p1k | 3,008 | 992 | 37.68 s | 26.33 | 37.98 | ~5,090 MB | n/a | +138,000 (first load) |
+| p2k | 6,016 | 1,984 | 75.59 s | 26.25 | 38.10 | ~5,090 MB | n/a | n/a |
+| p4k | 12,032 | 3,968 | 143.23 s | 27.70 | 36.10 | ~5,095 MB | 4,844 | −4,762 |
+| p6k | 18,048 | 5,952 | 221.28 s | 26.90 | 37.18 | ~5,100 MB | 35,128 | +2,681 |
 
-The prefill rate is constant (~26–28 tok/s) with a flat footprint and no swap pressure at any size. The earlier "6,100-token prompt did not finish in 400 s" observation is fully explained: that prompt was ~20,165 tokens, needing ~750 s. No memory wall, no Apple7 fault, no length-dependent kernel collapse.
+The prefill rate is constant (~26–28 tok/s) across the four measured sizes with a flat footprint. The `Δ swapouts` are cumulative host-counter deltas, not per-run attribution; the p4k/p6k runs recorded 4,844 and 35,128 swapouts, so they are excluded from clean performance and memory claims, and `vm_stat` samples do not prove cause.
+
+**Correction of the earlier "~6,100-token prompt did not finish in 400 s" observation.** That observation was a muddle of two separate runs, neither of which produced a timed full result:
+
+- `/tmp/longprompt.txt` (37,600 bytes, **12,400 tokens**, created 03:01:55): the first memory measurement, `-n 32`, killed at the 300 s tool timeout. At the measured ~26.9 tok/s it needs ~461 s.
+- `/tmp/8kprompt.txt` (61,100 bytes, **20,150 tokens**, created 03:23:36): the second run, `-n 16`, killed at the 400 s tool timeout. At the measured ~26.9 tok/s it needs ~750 s.
+
+My "~6,100-token" label was wrong for both. There is no evidence of a memory wall, an Apple7 fault, or a length-dependent kernel collapse; the runs simply exceeded their timeouts. No timed full result exists for either prompt.
 
 M1 roofline for short history (frozen-report active-byte convention): 5,704,596,576 Bonsai active weight bytes (incl. one embedding row) + 2 × 156,893,184 recurrent bytes + KV at 65,536 bytes/position. At the measured 58.23 decimal GB/s that is **~103.36 ms/token** with negligible KV (the 96 ms figure covers folded projections only). Prism Metal decode at 6.08 tok/s (164.5 ms/token) ≈ **62.8%** of that one-pass bandwidth. The M1's GPU is only marginally faster than its CPU for this model (CPU 5.00 tok/s). Note: the tg16 figure is a single-run smoke, not a populated-history comparison.
 
