@@ -1,0 +1,38 @@
+--- a/crates/model/src/bin/controls64.rs
++++ b/crates/model/src/bin/controlslong.rs
+@@ -142,9 +142,14 @@
+     )?;
+     Ok(())
+ }
+-const SIZES: [usize; 1] = [64000];
++fn sizes() -> Vec<usize> {
++    vec![std::env::var("P003_N")
++        .ok()
++        .and_then(|v| v.parse().ok())
++        .unwrap_or(64000)]
++}
+ fn probe(e: &mut Engine, gpu: &Gpu, g: &Gguf, token: u32, out: &Path) -> Result<()> {
+-    for n in SIZES {
++    for n in sizes() {
+         e.dec.reset_state(gpu)?;
+         let state = e.dec.p003_save(gpu)?;
+         let (expected, _) = e.dec.step(gpu, g, token, n as u32)?;
+@@ -172,7 +177,8 @@
+     let mut stats = fs::File::create(out.join("chunks.jsonl"))?;
+     let mut prev = 0;
+     let mut total = 0.;
+-    for n in SIZES {
++    let sizes = sizes();
++    for &n in &sizes {
+         let stem = out.join(n.to_string());
+         fs::create_dir_all(&stem)?;
+         let mut cursor = prev;
+@@ -289,7 +295,7 @@
+     };
+     ensure!(
+         !ids.is_empty()
+-            && (!extend || matches!(ids.len(), 32000 | 64000))
++            && (!extend || matches!(ids.len(), 32000 | 64000 | 128000 | 256000))
+             && !suffix.is_empty()
+             && full.len() + 128 < ctx as usize
+     );

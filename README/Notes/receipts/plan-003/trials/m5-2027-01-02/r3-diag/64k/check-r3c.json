@@ -2,6 +2,7 @@
  "baseline": "/Users/matt/p003-m5/trials/r3-64/attn-r1a",
  "candidate": "/Users/matt/p003-m5/trials/r3-64/attn-r3c",
  "ok": true,
+ "errors": [],
  "id_count": [
   128,
   128
@@ -9,18 +10,52 @@
  "id_diff_count": 0,
  "first_differing_id": null,
  "prefix_logits": {
+  "ok": true,
   "bit_equal": true,
   "count": 248320,
   "max_abs": 0.0,
   "cosine": 1.0,
-  "finite": true
+  "finite": true,
+  "top1": {
+   "baseline": {
+    "index": 262,
+    "value": 17.292993545532227
+   },
+   "candidate": {
+    "index": 262,
+    "value": 17.292993545532227
+   },
+   "match": true
+  }
  },
  "cached_logits": {
+  "ok": true,
   "bit_equal": true,
   "count": 248320,
   "max_abs": 0.0,
   "cosine": 1.0,
-  "finite": true
+  "finite": true,
+  "top1": {
+   "baseline": {
+    "index": 4147,
+    "value": 23.509666442871094
+   },
+   "candidate": {
+    "index": 4147,
+    "value": 23.509666442871094
+   },
+   "match": true
+  }
+ },
+ "top1_generated": {
+  "prefix": {
+   "baseline_generated0_matches_top1": true,
+   "candidate_generated0_matches_top1": true
+  },
+  "cached": {
+   "baseline_generated0_matches_top1": true,
+   "candidate_generated0_matches_top1": true
+  }
  },
  "prefix_tps": 32.293459718835294,
  "cached_tps": 32.24917384987836,

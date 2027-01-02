@@ -1,0 +1,15 @@
+--- a/crates/model/src/gpu.rs
++++ b/crates/model/src/gpu.rs
+@@ -450,9 +450,9 @@
+         // Opt-in diagnostic: 3 query heads per warp sharing K/V reads.
+         let r3_ok = split_ok
+             && std::env::var("LUNATIC_ATTN_R3").as_deref() == Ok("1")
+-            && cfg.head_dim == 256
+-            && cfg.head_count % 3 == 0
+-            && (cfg.head_count / cfg.head_count_kv) % 3 == 0;
++            && cfg.head_count == 24
++            && cfg.head_count_kv == 4
++            && cfg.head_dim == 256;
+         let i_attn_split = if split_ok {
+             let kv_stride = if cfg.head_dim == 128 { 64usize } else { 128 };
+             alloc(&mut keep, gpu, (cfg.head_count as usize) * ATTN_SPLIT_MAX as usize * 8 * (2 + 2 * kv_stride))?

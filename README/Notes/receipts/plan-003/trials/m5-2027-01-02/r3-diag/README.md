@@ -63,10 +63,17 @@ per-arm comparison; stops on drift and keeps the first differing ID).
 `CAP`, `PY` (default `python3`; stdlib only) and `CHECK` are environment
 overridable, e.g. `CAP=49152 PY=/local/bin/python3 ./run_r3_abba.sh` for a
 32 GiB host (`check_r3.py` must be copied alongside unless `CHECK` is set).
-`check_r3.py` compares 64 prefix + 64 cached generated IDs, all logits finite,
-bit equality, max_abs and cosine. Arms ran 02:28:17 r1a, 02:29:18 r3b,
-02:30:17 r3c, 02:31:15 r1d PT; artifacts in `32k/attn-*/` (logits `.f32`
-binaries remain in scratch; their hashes are in `32k/bin.sha`).
+`check_r3.py` compares exactly 64 prefix/cold + 64 cached generated IDs
+(128 total, length enforced before zipping), requires each logits row to be
+exactly 248,320 finite FP32 values, checks top-1 of each row baseline vs
+candidate and against that branch's `generated[0]`, and reports bit equality,
+max_abs and cosine. It exits 1 on any missing/extra IDs, wrong logits size,
+non-finite logit, top-1 mismatch, max_abs > 1e-4 or cosine < 0.999999. Logits
+rows are **prefill endpoints** (prefix endpoint and cached 65-token tail
+endpoint); no per-step logits are captured; the 64+64 generated IDs exercise
+the decode steps. Arms ran 02:28:17 r1a, 02:29:18 r3b, 02:30:17 r3c,
+02:31:15 r1d PT; artifacts in `32k/attn-*/` (logits `.f32` binaries remain in
+scratch; their hashes are in `32k/bin.sha`).
 
 ## 32K results
 
@@ -96,9 +103,10 @@ Replay at pos 32000 (median of 32 non-warmup rounds; `full` = whole step,
   decode.
 - **Exact parity (no drift):** all four arms have 128/128 identical generated
   IDs (64 prefix + 64 cached); all four comparison checks `ok=True` with
-  `id_diff_count=0` and `first_differing_id=null`. Prefix and cached logits
-  (248,320 floats each) are **bit-identical** across all arms: `bit_equal=true`,
-  `max_abs=0`, `cosine=1.0`, finite; SHA-256 `prefix.logits.f32`
+  `id_diff_count=0` and `first_differing_id=null`. Prefix and cached
+  **prefill endpoint** logits (248,320 floats each; no per-step logits) are
+  **bit-identical** across all arms: `bit_equal=true`, `max_abs=0`,
+  `cosine=1.0`, finite; SHA-256 `prefix.logits.f32`
   `af0e367d…d2cb`, `cached.logits.f32` `88d7b3ab…4201` in every arm. The
   captured `xn/gdn/gatef` fixtures also hash identically across arms.
 - **Tails exercised:** prefix decode covers positions 32000–32062 (KV length
@@ -159,15 +167,36 @@ Replay at pos 64000 (median of 32 non-warmup rounds):
   Prefill (93.5–93.65 s) and cached TTFT (288–293 ms) are unchanged within noise.
 - **Exact parity (no drift):** 128/128 generated IDs identical in all arms;
   all four checks `ok=True`, `id_diff_count=0`, `first_differing_id=null`.
-  Both 248,320-float logit rows bit-identical (`max_abs=0`, `cosine=1.0`,
-  finite); SHA-256 `prefix.logits.f32` `209d8af2…6567`, `cached.logits.f32`
-  `baec1d6d…a4a4` in every arm.
-- **Tails at 64K:** prefix decode positions 64000–64062 (KV 64001–64063, S=32,
-  chunk 2001–2002, last-split tail 970–1001); cached decode positions
-  64128–64190 (KV 64129–64191, S=32, chunk 2005–2006, tail 974–1005); replay
-  pos 64000 uses S=32, chunk=2001, last=970. No drift.
+  Both 248,320-float **prefill endpoint** logit rows bit-identical
+  (`max_abs=0`, `cosine=1.0`, finite); SHA-256 `prefix.logits.f32`
+  `209d8af2…6567`, `cached.logits.f32` `baec1d6d…a4a4` in every arm.
+- **Tails at 64K (corrected):** prefix decode positions 64000–64062 (KV
+  64001–64063, S=32, chunk 2001–2002, last-split tail `KV − 31*ceil(KV/32)` =
+  1970–2001); cached decode positions 64128–64190 (KV 64129–64191, S=32,
+  chunk 2005–2006, tail 1974–2005); replay pos 64000 uses S=32, chunk=2001,
+  last=1970. No drift.
 - **Memory/pressure:** pressure 1 all arms; swapouts 30,247,681 constant
   (delta 0); `phys_footprint` 22.91–22.99 GB; wired 34.4–35.0 GB (no increase
   from R3; same buffers).
 - Only the clean saved-state `P003_EXTEND=1` sweep is recorded; an earlier
   non-extend harness attempt was aborted in scratch before completing an arm.
+
+## Long-context diagnostic harness (128K / 256K)
+
+The measured 32K/64K binaries stay on the pinned `r3_diag.patch`. Any new
+long-context build layers `r3_exact_shape_guard.patch` (restricts `r3_ok` to
+exactly 24 query heads / 4 KV heads / head_dim 256) on top, and uses
+`controlslong.rs` (`controlslong_harness.diff`: `P003_N=128000|256000` sets
+`SIZES`, extend guard accepts 32000/64000/128000/256000). Built on the same
+`qbench-r3` target as `--bin controlslong` → `controls_r3_long` SHA-256
+`50b9690a5f9b7f2deffbcceccc2090b6022fc797edcd0f143628f13d48280429`.
+Inputs: `prompt128k.json` = first 128,000 IDs of `prompt.json` SHA-256
+`772bd338a16f49a5a26ae4c9a467e4ccb7bb058e1ffca1d614b2f1be880a63e0`;
+`prompt256k.json` = all 256,000 IDs SHA-256
+`13981a34995184a26ec825a55d5ca100f5f8d53e538221d07fc95164eaa181f6`;
+`suffix.json` (64 tokens; saved-state sweep forms the 65-token tail as 1
+pending generated token + 64 suffix tokens). `run_r3_long.sh N` runs the
+same-binary R1/R3 ABBA loop with `P003_EXTEND=1 CAP=262144
+LUNATIC_SIDECAR=memory LUNATIC_BANK_BUDGET_MB=0 LUNATIC_ATTN_NAX=1`.
+**128K/256K results pending (queued behind host heavy lock at time of this
+commit).**
