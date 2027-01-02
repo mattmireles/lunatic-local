@@ -30,13 +30,15 @@
       "ref-1-serialization-vectors.f32": "2f3b53e1ea534ed72f95aad0975f8c04833002ac330385662b3d6216fc644b4d"
     }
   },
-  "replay_command": "replay <model.gguf> <case.bin> <ref.f32> [chunked|single-prefix|no-cache-boundary]",
+  "replay_command": "replay <model.gguf> <case.bin> <ref.f32> [chunked|single-prefix|no-cache-boundary]  # REPLAY_N_BATCH / REPLAY_N_UBATCH / REPLAY_DUMP_LOGITS env overrides",
   "runs": [
     {
       "case": "consecutive-list",
       "n_prompt": 134,
       "cached_prefix_tokens": 0,
       "mode": "chunked",
+      "n_batch": 512,
+      "n_ubatch": 512,
       "batching": "single batch (prompt fits in n_batch=512)",
       "prefill_cosine": 0.999995,
       "top1_model": 220,
@@ -53,6 +55,8 @@
       "n_prompt": 1161,
       "cached_prefix_tokens": 1095,
       "mode": "chunked",
+      "n_batch": 512,
+      "n_ubatch": 512,
       "batching": "cached prefix in n_batch=512 ubatches (512+512+71), then 66-token suffix with output logits at the last position (the reference capture method)",
       "prefill_cosine": 0.999993,
       "top1_model": 328,
@@ -69,22 +73,56 @@
       "n_prompt": 1161,
       "cached_prefix_tokens": 1095,
       "mode": "single-prefix",
-      "batching": "NEGATIVE CONTROL: one llama_process call for the whole 1095-token prefix, then the 66-token suffix",
-      "prefill_cosine": 0.981511,
+      "n_batch": 512,
+      "n_ubatch": 512,
+      "batching": "INVALID — llama_batch_ext_add_token returns -1 when the batch is full; the pre-fix replay.cpp ignored it and silently dropped 583 of the 1,095 prefix tokens. Withdrawn.",
+      "status": "withdrawn"
+    },
+    {
+      "case": "serialization-vectors",
+      "n_prompt": 1161,
+      "cached_prefix_tokens": 1095,
+      "mode": "single-prefix",
+      "n_batch": 2048,
+      "n_ubatch": 512,
+      "batching": "one llama_process call for the 1,095-token prefix (internally split into 512+512+71 ubatches), then the 66-token suffix",
+      "prefill_cosine": 0.999993,
       "top1_model": 328,
       "top1_ref": 328,
       "top1_match": true,
-      "margin_model": 7.277174,
+      "margin_model": 6.259398,
       "margin_ref": 6.263777,
-      "max_abs_diff": 7.394154,
+      "max_abs_diff": 0.083089,
       "greedy_steps_matched": "64/64",
-      "first_diff": -1
+      "first_diff": -1,
+      "prefill_logits_sha256": "6e0c9f1cae5a2dfca24979d2ecc6e973aa92888ebb8c900874b9acd175e65ca6"
+    },
+    {
+      "case": "serialization-vectors",
+      "n_prompt": 1161,
+      "cached_prefix_tokens": 1095,
+      "mode": "chunked",
+      "n_batch": 2048,
+      "n_ubatch": 512,
+      "batching": "cached prefix in explicit 512+512+71 ubatches, then the 66-token suffix (same capacity as the single-prefix run)",
+      "prefill_cosine": 0.999993,
+      "top1_model": 328,
+      "top1_ref": 328,
+      "top1_match": true,
+      "margin_model": 6.259398,
+      "margin_ref": 6.263777,
+      "max_abs_diff": 0.083089,
+      "greedy_steps_matched": "64/64",
+      "first_diff": -1,
+      "prefill_logits_sha256": "6e0c9f1cae5a2dfca24979d2ecc6e973aa92888ebb8c900874b9acd175e65ca6"
     },
     {
       "case": "serialization-vectors",
       "n_prompt": 1161,
       "cached_prefix_tokens": 1095,
       "mode": "no-cache-boundary",
+      "n_batch": 512,
+      "n_ubatch": 512,
       "batching": "SENSITIVITY CHECK: all 1161 tokens in n_batch=512 ubatches (512+512+137), no cache boundary at 1095",
       "prefill_cosine": 0.999993,
       "top1_model": 328,
@@ -98,9 +136,11 @@
     }
   ],
   "notes": [
-    "The reference capture chunked the cached prefix into n_batch=512 ubatches (512+512+71). Reproducing that exactly (mode=chunked) gives cosine 0.999993.",
-    "A single 1095-token llama_process call (mode=single-prefix) diverges to cosine 0.981511 (max_abs_diff 7.39) but still matches top-1 and 64/64 greedy steps; the large margins (~6) make the greedy path robust to the numerical drift.",
-    "mode=no-cache-boundary (512+512+137, no cache boundary) matches mode=chunked bit-for-bit on the reported metrics (cosine 0.999993, max_abs_diff 0.083089), so the ubatch boundaries, not the cache boundary, determine the numerics.",
-    "case-1-nosplit.bin (cached_prefix_tokens=0, all 1161 tokens in one batch) was an earlier experiment that fails with 'n_outputs=0' and is not used; the negative control is mode=single-prefix on case-1-serialization-vectors.bin."
+    "The reference capture chunked the cached prefix into n_batch=512 ubatches (512+512+71). Reproducing that exactly (mode=chunked, n_batch=512) gives cosine 0.999993.",
+    "The earlier single-prefix negative control (cosine 0.981511) was invalid: llama_batch_ext_add_token returns -1 when the batch is full (n_tokens_max = llama_n_batch(ctx) = 512) and the pre-fix replay.cpp ignored the return value, silently dropping 583 prefix tokens. Withdrawn. The corrected replay.cpp fails closed on bad add_token/set_pos/set_output_logits returns; with n_batch=512 the oversized call aborts with 'fatal: llama_batch_ext_add_token returned -1 at token 512'.",
+    "A valid single-prefix comparison at n_batch=2048, n_ubatch=512 (one call, internally split into 512+512+71) is BITWISE IDENTICAL to mode=chunked at the same capacity: both prefill logits SHA-256 6e0c9f1cae5a2dfca24979d2ecc6e973aa92888ebb8c900874b9acd175e65ca6.",
+    "mode=no-cache-boundary (512+512+137, no cache boundary) matches mode=chunked on the reported metrics (cosine 0.999993, max_abs_diff 0.083089); the ubatch boundaries, not the cache boundary, determine the numerics.",
+    "case-1-nosplit.bin (cached_prefix_tokens=0, all 1161 tokens in one batch) was an earlier experiment that fails with 'n_outputs=0' and is not used.",
+    "The reference was captured on a different Mac (macOS-27.2.1); bitwise equality across machines is not expected. The digest comparison above is same-machine only."
   ]
 }

@@ -22,12 +22,22 @@ static void batch_set_tokens(llama_batch_ext * batch, const int32_t * tokens, in
     int32_t last = -1;
     for (int32_t i = 0; i < n_tokens; ++i) {
         const int32_t idx = llama_batch_ext_add_token(batch, 0, tokens[i]);
+        if (idx < 0) {
+            fprintf(stderr, "fatal: llama_batch_ext_add_token returned %d at token %d (batch full or invalid)\n", idx, i);
+            exit(3);
+        }
         const llama_pos pos = pos_0 + i;
-        llama_batch_ext_set_pos(batch, idx, &pos);
+        if (!llama_batch_ext_set_pos(batch, idx, &pos)) {
+            fprintf(stderr, "fatal: llama_batch_ext_set_pos failed at index %d\n", idx);
+            exit(3);
+        }
         last = idx;
     }
     if (output_idx >= 0) {
-        llama_batch_ext_set_output_logits(batch, output_idx, true);
+        if (!llama_batch_ext_set_output_logits(batch, output_idx, true)) {
+            fprintf(stderr, "fatal: llama_batch_ext_set_output_logits failed at index %d\n", output_idx);
+            exit(3);
+        }
     }
     (void) last;
 }
@@ -102,10 +112,14 @@ int main(int argc, char ** argv) {
         return 1;
     }
 
+    const char * nb_env = getenv("REPLAY_N_BATCH");
+    const char * nub_env = getenv("REPLAY_N_UBATCH");
+    const uint32_t n_batch = nb_env ? (uint32_t) atoi(nb_env) : 512;
+    const uint32_t n_ubatch = nub_env ? (uint32_t) atoi(nub_env) : 512;
     llama_context_params cparams = llama_context_default_params();
     cparams.n_ctx = 2048;
-    cparams.n_batch = 512;
-    cparams.n_ubatch = 512;
+    cparams.n_batch = n_batch;
+    cparams.n_ubatch = n_ubatch;
     cparams.n_seq_max = 1;
     cparams.n_threads = 8;
     cparams.n_threads_batch = 8;
@@ -151,6 +165,13 @@ int main(int argc, char ** argv) {
 
     const float * logits = llama_get_logits_ith(ctx, -1);
     if (!logits) { fprintf(stderr, "no logits at last position\n"); return 1; }
+    if (const char * dump = getenv("REPLAY_DUMP_LOGITS")) {
+        FILE * df = fopen(dump, "wb");
+        if (!df) { fprintf(stderr, "cannot open %s for writing\n", dump); return 1; }
+        fwrite(logits, 4, n_vocab, df);
+        fclose(df);
+        fprintf(stderr, "dumped %d logits to %s\n", n_vocab, dump);
+    }
 
     // cosine, top-1, margin, max abs diff vs reference
     double dot = 0.0, na = 0.0, nb = 0.0, max_abs = 0.0;
@@ -167,7 +188,7 @@ int main(int argc, char ** argv) {
     const float margin = t_model.v0 - t_model.v1;
     const float ref_margin = t_ref.v0 - t_ref.v1;
 
-    printf("case=%s n_prompt=%d cached_prefix=%d mode=%s\n", name, n_prompt, cached_prefix, mode);
+    printf("case=%s n_prompt=%d cached_prefix=%d mode=%s n_batch=%u n_ubatch=%u\n", name, n_prompt, cached_prefix, mode, n_batch, n_ubatch);
     printf("prefill cosine=%.6f top1_model=%d top1_ref=%d top1_match=%d\n", cosine, t_model.id0, t_ref.id0, t_model.id0 == t_ref.id0);
     printf("margin_model=%.6f margin_ref=%.6f max_abs_diff=%.6f\n", margin, ref_margin, max_abs);
 
