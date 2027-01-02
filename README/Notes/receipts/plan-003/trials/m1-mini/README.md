@@ -74,6 +74,16 @@ Corpus SHA-256: `6007fccc142048e91d785aea76c9d74c06028785cf2208190626e5a049f977b
 
 Scope: this 20 KB Rust corpus only. It does not generalize to all coding, and it is not the frozen-reference margin — the frozen prompts and their margins come from the M6 row-3 freeze (case 0 observed_min_margin 2.83005, case 1 4.36077).
 
+## M1 lunatic-local baseline (Qwen3.5-0.8B Q4_K_M, this Mac)
+
+Checkpoint `unsloth/Qwen3.5-0.8B-GGUF` `Qwen3.5-0.8B-Q4_K_M.gguf` (532,517,120 bytes, SHA-256 `bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517`, matches HF LFS oid). `lunatic-local info --ctx 8192`: 24 blocks (6 full-attention, 18 linear), hidden 1024, weights 0.49 GiB, total 1.08 GiB / GPU heap 11.84 GiB.
+
+Release binary (`--features metal`, commit `1e76bcd1` + plan merge), `serve --ctx 8192 --slots 1`, loopback HTTP, greedy, prompt `def fibonacci(n):`:
+
+- 128 tokens (cold): `total_ms=1387`, `first_ms=82` → ~98 tok/s
+- 512 tokens (warm prefix): `total_ms=2095`, `first_ms=5` → ~245 tok/s (burst-lookup speculative decoding active)
+- 256 tokens with `LUNATIC_NO_BURST=1` (plain decode): `total_ms=3243`, `first_ms=81` → **~81 tok/s** (≈73% of the measured 58.23 GB/s stream rate on 0.49 GiB of weights)
+
 ## M1 Metal read bandwidth (this Mac)
 
 `bandwidth.mm` from the plan-003 receipts (1 GiB shared buffer, checksum-verified, six thread counts × 9 reps, best median): **58.23 GB/s** (range 56.4–58.2 GB/s across thread counts; rated 68.25 GB/s, ~85%). Raw JSON at `/tmp/bandwidth-m1.json` on this Mac.
