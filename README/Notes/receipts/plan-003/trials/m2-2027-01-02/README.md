@@ -58,3 +58,27 @@ weight-stationary kernel (`v3.metal`, `v3host.mm`, `v3run.py`) is exact on all e
 M4, and slower than the baseline kernels on both chips (M4 measured 47.3 ms for the 401 projections). On this chip a
 table read per weight byte costs about 15 FP32 ops when the table is hot and far more when per-slot tables are
 not resident, so lookups do not pay for ternary decode here.
+
+### Float-floor kernel, controlled M2 run (`ff-m2/`)
+
+The coordinator's staged snapshot of `ff.metal` (the `mv_ff` and `x_sums` kernels are the staged `cb6a7348`
+text; the measured file also carries an unused second kernel, see `source.sha256`), built as
+`xcrun clang++ -std=c++17 -O3 -fobjc-arc -framework Metal -framework Foundation ffhost.mm -o ffhost` and run as
+`python3 ffrun.py ./ffhost ff.metal ff --reps 21` under `/tmp/qween-gpu.lock` inside `heavy.sh --quiet`, with the
+staged `monitor` around it. Raw per-dispatch GPU and wall times are in `res_ff.json`; vectors are not in Git.
+
+- All eight shapes pass the signed checker at `caa1b0f7` (`signed-check.json`), head tail included.
+- Count-weighted GPU medians over the 401 projections: **49.150 ms** (min dispatch 48.724 ms), 110 to 115 GB/s on
+  every shape. M4 measured the same kernel at 57.744 ms. The M2 baseline kernels are faster and Prism's kernel
+  measures 19.27 ms here, so this form is rejected; its per-32-word threadgroup staging costs more than the arithmetic.
+- Memory: 39 samples, pressure 1 throughout, swapouts and swapins unchanged, process peak 0.69 GiB, host wired
+  growth at most 4.96 GiB.
+
+## M2 lead: independent prefill repeat (`prefill-repeat-m2.json`)
+
+Three arms of the control binary on this chip, identical prompt, capacity and settings: stage 0 once, stage 4 twice
+(`s4`, `t4`), each a fresh process with the memory sidecar. Chunk boundaries are identical in all three runs. The two
+stage-4 runs end in different states: prefix logits cosine 0.999982 (largest difference 0.062), cached logits cosine
+0.999992 (0.084), captured activations cosine 0.99982 to 0.99994; all 128 generated tokens are identical. Stage 4 against
+stage 0 differs by the same amount, so the stage schedule adds no drift beyond the run-to-run difference, whose source is
+not yet located. Across processes on this chip, compare outputs by cosine and generated tokens, not by byte identity.
