@@ -1,6 +1,6 @@
 # 003 — PrismML Ternary Bonsai 2.5 27B on Apple Silicon
 
-**2027-01-02 PT · Parallel experiments active · Full engine and serving paused**
+**2027-01-02 PT · Five-Mac comparison complete · Native port and serving on hold**
 
 ## Decision
 
@@ -10,23 +10,23 @@ The production choice, if the screen reopens, is a small Bonsai-specific Metal s
 
 ### What the five-Mac tests changed
 
-The [verified comparisons and receipts](../Notes/receipts/plan-003/trials/results.md) extend the frozen screen. The experimental 32K Q4 paths reach 35.5%, 77.1% and 58.3% of the one-pass bandwidth estimate on M2 Ultra, M4 Max and M5 Ultra. Recalculate the target every time shared runtime work accelerates Q4.
+The [verified comparisons and receipts](../Notes/receipts/plan-003/trials/results.md) extend the frozen screen. At 32,000 live tokens, M2 Ultra with stage 8, M4 Max with grouped attention and M5 Ultra with grouped attention reached 35.5%, 77.1% and 58.3% of the one-pass bandwidth estimate. These figures measure useful bytes per second relative to each Mac's measured stream rate. Recalculate the target every time shared runtime work accelerates Q4.
 
-- **M2 Ultra.** Stage 8 averaged 66.91 ms/token at 32K. It leaves only 0.68 ms to beat Prism versus 7.36 ms for one read of folded weights. Stages 0, 4 and 8 matched at all 63 forced decode steps from the same saved state. Separate prefills diverged at 27,904 and 32,000 tokens. Retain the dispatch hold. Prioritize the work outside projections on M2. The [portable float-floor kernel](../Notes/receipts/plan-003/trials/results.md#portable-decode-projections) reproduced M4 outputs exactly but missed the target on both chips.
-- **M5 Ultra.** Grouping three queries per KV head in a diagnostic split shader took plain Q4 from 27.68 to 35.47 tokens/s at 32K, 21.24 to 32.22 at 64K, 14.69 to 27.98 at 128K and **8.96 to 21.84 at 256K**. Both orders passed on the same prompts and cached follow-ups. This leaves **9.00 ms at 32K** for the entire Bonsai projection and transform path, versus 34.56 ms in the first custom test. At 256K, the revised 1.5× goal leaves just 3.44 ms, below the 5.09 ms one-read estimate. Keep the 24-query, four-KV, 256-wide guard for further Q4 testing and preserve the existing fallback everywhere else.
-- **M6 mini.** The isolated scan favored six queries over three. Neither 32K full-step attempt passed the memory checks. Do not retry under the same pressure conditions. The M5 single-row transform choice also lost on M6. Reject the two wider prefill tiles on both chips.
-- **M4 Max.** Grouped attention improved on staged decode by about 4% in a same-binary pair. It leaves an estimated 22.31 ms for projections, up from 19.48, with a cached logit difference still under review. Keep 49,152 slots for the 32K comparison. Mapping the Q4 sidecar cut process footprint by 15.65 GiB while settled wired growth stayed near 20 GiB. Credit no physical RAM saving for this change. Verify the separate 0.77 GiB reduction from skipping unused speculative graphs at 256K on M5. Keep FP16 KV until a broader quality test qualifies Q8.
+- **M2 Ultra.** Stage 8 averaged 66.91 ms/token at 32K. It leaves only 0.68 ms to beat Prism versus 7.36 ms for one read of folded weights. Stages 0, 4 and 8 matched at all 63 forced decode steps from the same saved state. Separate prefills diverged at 27,904 and 32,000 tokens. Forced split R3 reduced wall time (mean of two run medians) from 66.81 to 48.87 ms (48.6% of measured bandwidth). All 63 top tokens agreed, but the split logits differed from fused stage 8. Retain the dispatch hold. Prioritize the work outside projections on M2. The [portable float-floor kernel](../Notes/receipts/plan-003/trials/results.md#portable-decode-projections) reproduced M4 outputs exactly but missed the target on both chips.
+- **M5 Ultra.** Grouping three queries per KV head in a diagnostic split shader took plain Q4 from 27.68 to 35.47 tokens/s at 32K, 21.24 to 32.22 at 64K, 14.69 to 27.98 at 128K and **8.96 to 21.84 at 256K**. Both orders passed on the same prompts and cached follow-ups. This leaves **9.00 ms at 32K** for the entire Bonsai projection and transform path, versus 34.56 ms in the first custom test. At 256K, the revised 1.5× goal leaves just 3.44 ms, below the 5.09 ms one-read estimate. The full graph used 32 splits. The isolated 32K test favored 16. Keep the 24-query, four-KV, 256-wide guard and existing fallback.
+- **M6 mini.** At 32 splits, six queries beat three. The [wider sweep](../Notes/receipts/plan-003/trials/results.md#vary-query-grouping-and-split-count-together) favored three queries with six splits, versus 16 on M5 and 32 on M2. Neither 32K full-step attempt passed the memory checks. Do not retry under the same pressure conditions. The M5 single-row transform choice also lost on M6. Reject the two wider prefill tiles on both chips.
+- **M4 Max.** Grouped attention improved on staged decode by about 4% in a same-binary pair. It leaves an estimated 22.31 ms for projections, up from 19.48, but its cached logits differed from the staged control. Keep it experimental. Use 49,152 slots for the 32K comparison. Mapping the Q4 sidecar cut process footprint by 15.65 GiB while settled wired growth stayed near 20 GiB. Credit no physical RAM saving for this change. Skipping unused verifier and prediction graphs reduced process footprint by 0.77 GiB here and [1.81 GiB at 256K on M5](../Notes/receipts/plan-003/trials/results.md#m5-ultra-memory-at-256000-live-tokens). Host swap-ins prevent a clean physical RAM claim. Keep FP16 KV until a broader quality test qualifies Q8.
 - **All five GPUs.** The [masked-half arithmetic check](../Notes/receipts/plan-003/trials/half-mask/README.md) passed all exact cases. Default and strict compilation differ on stress sums. Reject [the first tiled projection](../Notes/receipts/plan-003/trials/half-mask/README.md#signed-output-check). Both the Metal code and its first test used unsigned trits. The [corrected M4 version](../Notes/receipts/plan-003/trials/results.md#portable-decode-projections) passed the signed checks, but even choosing the quicker kernel per shape would take 41.98 ms before transforms. Verify each real matrix and evaluate single-token and prefill kernels independently.
 
-**Host work remains separate.** M6 preserved the unaccepted prototype after three reviews. Seven issues remain and the last reviewer stopped before a verdict. No consumers should depend on its API. Keep the independent CPU reference tests running. Another managed repair cycle requires an owner decision under the `execute-plan` skill.
+**Host work remains separate.** M6 preserved the unaccepted prototype after three reviews. Seven issues remain and the last reviewer stopped before a verdict. No consumers should depend on its API. M1 independently verified the Prism CPU reference. Another managed repair cycle requires an owner decision under the `execute-plan` skill.
 
 ## Parallel work across five Macs
 
-The owner started one lead per Mac. Coordinate in Borg room `lunatic-local-plan-003` (decisions #10, #18, #24 and #25). Each lead owns one isolated branch and all timed work on that Mac. The coordinator owns this plan, the shared fixture protocol, review of competing results and the integration decision. The coordinator shares the M5 host and runs no competing GPU jobs.
+The owner started one lead per Mac. The team coordinated in Borg room `lunatic-local-plan-003` (decisions #10, #18, #24 and #25). Each lead owns one isolated branch and all timed work on that Mac. The coordinator owns this plan, the shared fixture protocol, review of competing results and the integration decision. The coordinator shares the M5 host and runs no competing GPU jobs.
 
 ### First assignments
 
-| Mac and lead | Working branch | Start now | Handoff and independent check |
+| Mac and lead | Working branch | Initial assignment | Handoff and independent check |
 | --- | --- | --- | --- |
 | M1 mini, 16 GiB · `@lunatic-local-cement-jeopardize` | `plan/003-bonsai-ptq10` | Reproduce the pinned Prism CPU reference, inspect margins and test malformed headers, rotations and low-memory refusal. Skip 27B Q4. | Independently replay M6's fixtures, report first divergence and pressure. Recheck portable paths only at sizes that fit. |
 | M2 Ultra, 64 GiB · `@lunatic-local-dexterity-kayak` | `perf/bonsai-003-m2u` | Compare Q4 stage 0/4/8 with split disabled on real 32K history. Extend to longer histories. Own isolated Apple7–9 PTQ GEMV and simdgroup GEMM, including the FFN and head. | Send the best passing schedule and fixture hashes to M4. Review M6's host API. Consume M5's signed transform vectors. |
@@ -51,7 +51,7 @@ The owner started one lead per Mac. Coordinate in Borg room `lunatic-local-plan-
 - [x] Verify the first independent control receipts for each Mac. M1 matched both CPU prompts after the [batching correction](../Notes/receipts/plan-003/trials/results.md#m1-cpu-reference). The M6 control covers isolated kernels only.
 - [x] Check synthetic half conversions and partial dots on all five GPUs under both compiler modes. Check M5/M6 prefill and grouping results independently.
 - [ ] Verify the M6 host prototype against independent M1 reference and malformed-input results. Blocked on host acceptance.
-- [ ] Reconcile replicated M2/M4 decode and memory results and M5/M6 prefill results. Keep negative results.
+- [x] Reconcile the M2/M4 decode and projection results, M4/M5 memory pairs and M5/M6 prefill tests. Record the M2/M5/M6 split sweeps separately from live decode. Keep experimental code on the lead branches.
 - [x] Recalculate the [32K budgets](../Notes/receipts/plan-003/trials/results.md) for the three chips with full controls. Even the optimistic schedules miss the joint target with the tested kernels. Reject a vertical slice. Keep the original production gates and hold any Q4 schedule with unresolved output drift.
 
 ## Feasibility and optimization tests
@@ -65,13 +65,13 @@ The owner started one lead per Mac. Coordinate in Borg room `lunatic-local-plan-
 
 **Why attention came first.** In the original 32K M5 Ultra run, the 6.51 ms budget left 5.11 ms after the 1.40 ms transform cost. Reading the 5,599,641,600 folded weight bytes once in that time required 1,096 GB/s, 99.7% of the measured stream rate. The grouped attention experiment above reduces this pressure. A full read alone at measured bandwidth still consumes 5.09 of the new 9.00 ms.
 
-**Reopen only on evidence.** Keep the original 1.5× Q4 screen above. To also beat Prism at 32K, use `min(Q4 wall ms / 1.5, Prism Bonsai wall ms) − remaining ms`. The [frozen comparisons](../Notes/receipts/plan-003/trials/README.md#time-available-for-projections) left **−0.25 ms on M2 stage 4, 19.48 ms on M4 and 1.57 ms on M5**. Use [the revised measurements](../Notes/receipts/plan-003/trials/results.md) when available. Test all eight decode shapes on M4. A faster FFN alone cannot establish a win.
+**Reopen only on evidence.** Keep the original 1.5× Q4 screen above. To also beat Prism at 32K, use `min(Q4 wall ms / 1.5, Prism Bonsai wall ms) − remaining ms`. The [frozen comparisons](../Notes/receipts/plan-003/trials/README.md#time-available-for-projections) left **−0.25 ms on M2 stage 4, 19.48 ms on M4 and 1.57 ms on M5**. Use [the revised measurements](../Notes/receipts/plan-003/trials/results.md) when available. Require any replacement kernel to beat the full eight-shape measurement on M4. A faster FFN alone cannot establish a win.
 
 Use the best parity-preserving Q4 schedule and remeasure both baselines after shared changes. Count shared rotations, all 401 projections including the head, attention and recurrent state once. Replace the retained Q4 alpha/beta cost with the measured FP32 cost for Bonsai. Check the secondary subtraction estimate, then repeat on the cached suffix with its own state. A credible win over both baselines licenses a thin vertical slice only on the passing chip. Keep the production two-chip gate.
 
 ### Phase 0B — Test the optimizations that have worked elsewhere
 
-**Operating rule.** Run every applicable test below. The stop decision blocks a full engine build. It leaves isolated tests, the pinned Prism reference and shared Lunatic Qwen improvements open. Where a test needs a working folded graph, collect its isolated result first and schedule the end-to-end check at the indicated phase. Record an explicit dependency for an unavailable variant. A win already in the baseline needs a removal control before assigning it any incremental benefit.
+**Coverage.** Run every applicable test below. The [results](../Notes/receipts/plan-003/trials/results.md) identify the variants tested in this round. Each unchecked row below covers additional work, including variants that remain untested. Keep the full list for subsequent experiments. Where a test needs a working folded graph, collect its isolated result first and schedule the end-to-end check at the indicated phase. Record an explicit dependency for an unavailable variant. A win already in the baseline needs a removal control before assigning it any incremental benefit.
 
 Use the [frozen fixtures and timings](../Notes/receipts/plan-003/README.md). Alternate baseline and candidate in both orders under one GPU lock per Mac. First change one factor, then combine the winners and measure again. Pin the chip, OS, compiler, binaries, checkpoint, capacity, precision, thermal state and sidecar placement. Keep raw timings, failures, first differing token, memory and swap counters. For each row record **adopt / reject / blocked**, the scope by chip and length, and a receipt. A noisy tie keeps the simpler path. Require the paired improvement to survive order reversal, the numerical and memory checks, and a whole-step or whole-request retest. Apply shared wins to Q4 before computing Bonsai speedup. Never multiply isolated speedups.
 
@@ -96,7 +96,7 @@ The Qween references below are at `993e237f`. Its Bonsai 2 4B used affine two-bi
 
 ## Conditional production design
 
-The Phase 1 host tests and fixtures can run now on the isolated M6 branch. M1 independently verifies them. M2, M4 and M5 can use test harnesses for the experiments above. Production integration, a full folded graph and serving stay paused until the 32K screen reopens. A host pass alone never enables the model.
+The M6 Phase 1 candidate remains isolated pending an owner decision on the review stop. If that work resumes and passes review, M1 independently checks the host fixtures. Production integration, a full folded graph and serving stay paused until the 32K screen reopens. A host pass alone never enables the model.
 
 ### Scope and constraints
 
