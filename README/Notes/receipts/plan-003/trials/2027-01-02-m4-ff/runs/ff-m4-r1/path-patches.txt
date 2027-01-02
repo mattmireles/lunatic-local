@@ -1,0 +1,2 @@
+ffrun.py: /Users/mm/GitHub/lunatic-local/tmp/models/bonsai-2.5-27b/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf -> /Users/mattmireles/GitHub/lunatic-local/models/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf
+ffrun.py: /tmp/p003-common-JagllPqZ/decode -> /Users/mattmireles/GitHub/lunatic-local/tmp/p003-m4/relay/20270102T113526Z-ff-m4-r1/decode

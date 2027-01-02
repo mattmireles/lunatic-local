@@ -1,0 +1,171 @@
+{
+  "inputs": {
+    "gguf_sha256": "929560ec9d37cf3cadd4b00cc87b51c570082a628dd830b4692dc0b2ed18dbbe",
+    "decode_manifest": "/tmp/p003-common-JagllPqZ/decode checksums sha: act_5120 45583810\u2026, act_6144 fe1a5b02\u2026, act_17408 8a08d3b0\u2026; shapes.json a153aeb5\u2026",
+    "decode_dir_sha256": {
+      "act_17408.f32": "8a08d3b090231fad247e4413cacd1cfa855a844c9cbceeab816e30174310da78",
+      "act_5120.f32": "45583810ed48286cbd89686c1cfa3ae2a24f3baf25279042fb0ebf94ae0ae1d9",
+      "act_6144.f32": "fe1a5b0231ca344743fc4054eaff6145a73829085186d17089e76787fcafacef",
+      "checksums.sha": "9cb932e4faa46ab6f18f81bd87ca0b062b12419e9199b2d57c6c0829241a6034",
+      "shapes.json": "a153aeb536f9741dfe4c0940ab2d344486976a7c082d497389b2ef61fd48e5af"
+    }
+  },
+  "source": {
+    "ff.metal": "cb6a7348cbc2ff730d9124424a4aaff1fe551e6dcd72a55f1611affeeef7e984",
+    "ffhost.mm": "b210f27e1ec456cf38203420e77b3454f07313b4441cde0d65104e902f951e8e",
+    "ffrun.py": "9f2244f5be88422d09aeccb64f609acdfb4d744b01d7ed3bb79cbbbd52bc3c93"
+  },
+  "checker": "caa1b0f733924ce896645724bc9cb050be83d1f0 half-mask/check_outputs.py (a396cc5c...)",
+  "ff_sum_gpu_med_ms": 57.74448148224376,
+  "ff_sum_gpu_min_ms": 57.6624911207234,
+  "ff_sum_wall_med_ms": 61.64726020243161,
+  "baseline_custom_mv1_sum_gpu_ms": 43.713957714,
+  "baseline_custom_mv1_sum_wall_ms": 47.344513856000006,
+  "prism_sum_median_wall_ms": 25.013252659536,
+  "monitor": {
+    "samples": 26,
+    "duration_s_est": 2.637,
+    "phys_bytes": {
+      "first": 0,
+      "last": 355680928,
+      "min": 0,
+      "max": 694518696
+    },
+    "peak_bytes": {
+      "first": 0,
+      "last": 744178624,
+      "min": 0,
+      "max": 744178624
+    },
+    "rss_bytes": {
+      "first": 0,
+      "last": 375406592,
+      "min": 0,
+      "max": 711311360
+    },
+    "wired_bytes": {
+      "first": 4386340864,
+      "last": 4386783232,
+      "min": 4386340864,
+      "max": 4824662016
+    },
+    "swapouts": {
+      "first": 689480,
+      "last": 689480,
+      "min": 689480,
+      "max": 689480
+    },
+    "swapins": {
+      "first": 232399,
+      "last": 232399,
+      "min": 232399,
+      "max": 232399
+    },
+    "compressed_pages": {
+      "first": 65615,
+      "last": 65613,
+      "min": 65613,
+      "max": 65615
+    },
+    "pressure": {
+      "first": 1,
+      "last": 1,
+      "min": 1,
+      "max": 1
+    }
+  },
+  "signed_check": [
+    {
+      "name": "blk.11.attn_k.weight",
+      "count": 32,
+      "ok": true,
+      "relative_l2": 2.6471330728570548e-06,
+      "max_abs": 8.956455474162794e-06,
+      "row0": -0.4513588845729828,
+      "expected0": -0.4513554981322727,
+      "sha256": "daf11ce797267cd5c5624590662a53d1c78966875fbca2377702ddd95584dfe3"
+    },
+    {
+      "name": "blk.0.attn_gate.weight",
+      "count": 48,
+      "ok": true,
+      "relative_l2": 2.1942881529967034e-06,
+      "max_abs": 6.324499111087789e-06,
+      "row0": -1.7129175662994385,
+      "expected0": -1.7129187597628288,
+      "sha256": "1c814c72ddfda71ab3d6e502ae42b305d10a7df968c67961e5c9105d324dc938"
+    },
+    {
+      "name": "blk.0.attn_qkv.weight",
+      "count": 48,
+      "ok": true,
+      "relative_l2": 2.2123016241738352e-06,
+      "max_abs": 6.0935212786716875e-06,
+      "row0": -1.630212426185608,
+      "expected0": -1.6302145274573832,
+      "sha256": "5f2d221cf0d68c09340a8de730925d7489a1878f7aa74bb1dbb03d4905075fde"
+    },
+    {
+      "name": "blk.11.attn_q.weight",
+      "count": 16,
+      "ok": true,
+      "relative_l2": 2.0376463404815083e-06,
+      "max_abs": 8.218503637635877e-06,
+      "row0": -0.45924079418182373,
+      "expected0": -0.4592394117439085,
+      "sha256": "3b914c046f38660dcf11b7c677f11cc68ed6bf3e6afef56028fd901950f8d4d3"
+    },
+    {
+      "name": "blk.0.ffn_gate.weight",
+      "count": 128,
+      "ok": true,
+      "relative_l2": 2.1055899843549457e-06,
+      "max_abs": 4.946304613895336e-06,
+      "row0": -0.24456357955932617,
+      "expected0": -0.24456294007882207,
+      "sha256": "985ff99d4c5c65c428d42fa818c17a2c1dbfead1f84dd1802a1d72a045e50e41"
+    },
+    {
+      "name": "output.weight",
+      "count": 1,
+      "ok": true,
+      "relative_l2": 9.855269090575995e-07,
+      "max_abs": 8.6653940911674e-06,
+      "row0": 4.586429119110107,
+      "expected0": 4.58642763399115,
+      "sha256": "10c6a74d825d8d698b4a50eeee8e32e2117707016943fc1be9496bacd985c645",
+      "tail": {
+        "rows": 512,
+        "relative_l2": 4.462754934813357e-07,
+        "max_abs": 9.451471896682051e-06,
+        "ok": true
+      }
+    },
+    {
+      "name": "blk.0.ssm_out.weight",
+      "count": 64,
+      "ok": true,
+      "relative_l2": 2.5193137274715963e-06,
+      "max_abs": 1.3683168276656943e-05,
+      "row0": 0.10412144660949707,
+      "expected0": 0.10412592402946075,
+      "sha256": "8c3ff1b5b708e2dcc3d840dc8b2487517bbe691616c8a34f297ca4880273ca55"
+    },
+    {
+      "name": "blk.0.ffn_down.weight",
+      "count": 64,
+      "ok": true,
+      "relative_l2": 4.079508695576327e-06,
+      "max_abs": 2.3362632759926782e-05,
+      "row0": -0.5620853900909424,
+      "expected0": -0.5620863980200852,
+      "sha256": "a875121cdfcf89ebd33dcbde4e58315e46fb9661beaa19f5f5174578617bcc5e"
+    }
+  ],
+  "notes": [
+    "counts include x_sums every timed dispatch; inputs are common frozen #82 vectors; byte-identical copies; no setup/transforms/attention charged",
+    "raw gpu_us and wall_us arrays (21 reps) preserved per row; output .f32 digests in runs/ff-m4-r1/digests.sha256; raw f32 and weights.bin stay in scratch",
+    "fresh directory; run under lockf + heavy.sh --quiet + monitor + pressure watchdog; pressure max 1; swapout and swapin deltas 0",
+    "negative M4 result vs baseline custom mv1 and Prism; no production change"
+  ]
+}

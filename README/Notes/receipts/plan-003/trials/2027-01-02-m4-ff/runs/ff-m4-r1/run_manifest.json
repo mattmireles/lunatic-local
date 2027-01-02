@@ -1,0 +1,96 @@
+{
+  "variant": "ff-m4-r1",
+  "work": "/Users/mattmireles/GitHub/lunatic-local/tmp/p003-m4/relay/20270102T113526Z-ff-m4-r1",
+  "source": "/private/tmp/p003-ff-check-xblbIadm",
+  "gguf": "/Users/mattmireles/GitHub/lunatic-local/models/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf",
+  "gguf_sha256": "929560ec9d37cf3cadd4b00cc87b51c570082a628dd830b4692dc0b2ed18dbbe",
+  "decode": "/Users/mattmireles/GitHub/lunatic-local/tmp/p003-m4/relay/20270102T113526Z-ff-m4-r1/decode",
+  "decode_sha256": {
+    "act_17408.f32": "8a08d3b090231fad247e4413cacd1cfa855a844c9cbceeab816e30174310da78",
+    "act_5120.f32": "45583810ed48286cbd89686c1cfa3ae2a24f3baf25279042fb0ebf94ae0ae1d9",
+    "act_6144.f32": "fe1a5b0231ca344743fc4054eaff6145a73829085186d17089e76787fcafacef",
+    "checksums.sha": "9cb932e4faa46ab6f18f81bd87ca0b062b12419e9199b2d57c6c0829241a6034",
+    "shapes.json": "a153aeb536f9741dfe4c0940ab2d344486976a7c082d497389b2ef61fd48e5af"
+  },
+  "path_patches": [
+    "ffrun.py: /Users/mm/GitHub/lunatic-local/tmp/models/bonsai-2.5-27b/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf -> /Users/mattmireles/GitHub/lunatic-local/models/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf",
+    "ffrun.py: /tmp/p003-common-JagllPqZ/decode -> /Users/mattmireles/GitHub/lunatic-local/tmp/p003-m4/relay/20270102T113526Z-ff-m4-r1/decode"
+  ],
+  "build_cmd": "xcrun clang++ -fobjc-arc -std=c++17 -O3 ffhost.mm -framework Metal -framework Foundation -o ffhost",
+  "run_cmd": "$M4_PY ffrun.py ./ffhost ff.metal ff --reps 21",
+  "post_cmd": "",
+  "started_utc": "20270102T113526Z",
+  "build_rc": 0,
+  "run_rc": 0,
+  "monitor": {
+    "samples": 26,
+    "duration_s_est": 2.637,
+    "phys_bytes": {
+      "first": 0,
+      "last": 355680928,
+      "min": 0,
+      "max": 694518696
+    },
+    "peak_bytes": {
+      "first": 0,
+      "last": 744178624,
+      "min": 0,
+      "max": 744178624
+    },
+    "rss_bytes": {
+      "first": 0,
+      "last": 375406592,
+      "min": 0,
+      "max": 711311360
+    },
+    "wired_bytes": {
+      "first": 4386340864,
+      "last": 4386783232,
+      "min": 4386340864,
+      "max": 4824662016
+    },
+    "swapouts": {
+      "first": 689480,
+      "last": 689480,
+      "min": 689480,
+      "max": 689480
+    },
+    "swapins": {
+      "first": 232399,
+      "last": 232399,
+      "min": 232399,
+      "max": 232399
+    },
+    "compressed_pages": {
+      "first": 65615,
+      "last": 65613,
+      "min": 65613,
+      "max": 65615
+    },
+    "pressure": {
+      "first": 1,
+      "last": 1,
+      "min": 1,
+      "max": 1
+    }
+  },
+  "check_rc": 0,
+  "signed_check": {
+    "rows": 8,
+    "all_ok": true,
+    "max_rel_l2": 4.079508695576327e-06,
+    "names": [
+      "blk.11.attn_k.weight",
+      "blk.0.attn_gate.weight",
+      "blk.0.attn_qkv.weight",
+      "blk.11.attn_q.weight",
+      "blk.0.ffn_gate.weight",
+      "output.weight",
+      "blk.0.ssm_out.weight",
+      "blk.0.ffn_down.weight"
+    ]
+  },
+  "digest_files": 31,
+  "digest_skipped": [],
+  "finished_utc": "20270102T113535Z"
+}
