@@ -74,7 +74,13 @@ On this rerun removing V-prefetch helps R=2/R=3 by roughly 3%, while R=6 is neut
 
 ### Split-count sweep: the largest M6 kernel lever
 
-`S` was swept from 2 to 32 for R=1/2/3/6 at 32,000 positions and 16 layers. Raw timing is `kv-repeat/s-sweep-all.jsonl`; all small-shape R×S combinations were revalidated independently in `kv-repeat/s-validate.jsonl` with the same `3.8846e-6` maximum relative error. Reproduction loop: `scripts/run-s-sweep.sh`.
+`S` was swept from 2 to 32 for R=1/2/3/6 at 32,000 positions and 16 layers. Raw timing is `kv-repeat/s-sweep-all.jsonl`; reproduction loop: `scripts/run-s-sweep.sh`.
+
+The timing grid and independent toy-validation grid are different, and only 28 settings intersect:
+
+- Timing: `kv_r1_nopref`, `kv_r1_pf`, `kv_r2`, `kv_r3`, `kv_r6` × S=2,4,6,8,12,16,24,32 at 32,000 positions.
+- Independent validation: `kv_r1_nopref`, `kv_r2`, `kv_r3`, `kv_r6` × S=1,2,3,4,6,8,12,16,32,64 at 256 positions (`kv-repeat/s-validate.jsonl`, max `3.8846e-6`).
+- The best timing settings for `kv_r1_nopref` (S=2), `kv_r2` (S=2), `kv_r3` (S=6) and `kv_r6` (S=6) are inside that intersection. `kv_r1_pf` was timed but not included in the toy-validation grid, and S=24 was timed but not independently validated.
 
 | kernel | best S | GPU ms median | S=32 baseline | change |
 |---|---:|---:|---:|---:|
@@ -85,6 +91,8 @@ On this rerun removing V-prefetch helps R=2/R=3 by roughly 3%, while R=6 is neut
 | `kv_r6` | 6 | 18.220 | 19.926 | −8.6% |
 
 R=3 / S=6 is the M6 winner so far: 31.5% below the earlier R=6 / S=32 configuration and 52% below the published kernel at its default split. The full R=3 curve is non-monotonic (S=2 14.461, S=4 16.262, S=6 13.638, S=8 17.624, S=12 18.747, S=16 22.519, S=24 28.544, S=32 28.430), so `S` must be measured per chip and per R rather than derived from the R=32 default. This is isolated-kernel evidence; full-step reduction, pressure and replay checks remain required.
+
+A final same-session no-prefetch control (`kv-repeat/s-best-nopref.jsonl`) measured R=2 / S=2 14.942 ms, R=3 / S=6 13.749 ms and R=6 / S=6 18.261 ms. The matching prefetch kernels remain faster for R=2/R=3 and tied at R=6, so the M6 leader does not change. Those three NOPF timing settings were not added to the independent validation grid.
 
 For scale, the unique K/V bytes for one token at these dimensions are `16 layers × 4 KV heads × 32,000 positions × 512 bytes × 2 (K+V) = 2.097 GB`. At the measured 157.49 GB/s stream rate the unique-byte floor is about 13.33 ms. R=3 / S=6 reaches 13.638 ms while logically touching each KV head twice, which is consistent with L2 reuse between the two query groups. R=6 / S=32 touches each KV head once but leaves 19.926 ms, so raw DRAM-traffic accounting alone does not choose the fastest schedule.
 
