@@ -87,6 +87,31 @@ The 9B's 5.66 GB of weights against 757 GB/s is a 7.5 ms floor, so its token is 
 
 The 512-token prefill followed by greedy decode prints the same text with both builds for the 0.8B, 4B and 9B.
 
+### Qwen3.8-27B Q4_K_M on this chip (2027-01-02)
+
+The 27B has a 5,120-wide hidden state, so its K-quant matvecs keep two rows per simdgroup. Measured with
+`GpuDecode::matvec_shapes` and `bench_matvec` (497 weight matvecs in one step, each drained with the graph's
+barrier; [receipt](receipts/plan-003/trials/m2-2027-01-02/decode-matvec-audit-27b.log)):
+
+| Matrices | Dispatches | ms | GB | GB/s |
+| --- | ---: | ---: | ---: | ---: |
+| `ffn_down` (Q6_K, 5120 rows by 17,408) | 64 | 9.2 | 3.94 | 432 |
+| `ffn_gate`, `ffn_up` (Q4_K, 17,408 rows by 5,120) | 128 | 16.4 | 6.42 | 391 |
+| `attn_qkv` | 48 | 4.0 | 1.74 | 436 |
+| `ssm_out` | 48 | 2.8 | 0.85 | 299 |
+| `attn_gate` | 48 | 2.7 | 0.85 | 317 |
+| `attn_q` | 16 | 1.6 | 0.57 | 357 |
+| `output` (head) | 1 | 1.5 | 1.04 | 682 |
+| `attn_output`, `attn_k`, `attn_v` | 48 | 1.8 | 0.39 | about 300 |
+| `ssm_alpha`, `ssm_beta` (F32, 48 rows each) | 96 | 2.1 | 0.02 | 6 |
+
+- The drained matvecs sum to 42.2 ms for 14.72 GiB, 375 GB/s against a 757 GB/s stream; inside the step they
+  overlap to about 36 ms. The 96 alpha and beta dispatches take 21 µs each for 0.02 GiB, so 2.0 ms of a 66.6 ms
+  step is the fixed cost of two small dispatches per GDN layer; one dispatch for both matrices is the fusion.
+- One row per simdgroup, forced for this hidden size, is slower: 67.9 against 66.6 ms per step at 32K (five steps
+  each), `ffn_gate` and `ffn_up` at 365 against 391 GB/s, with the logits byte-identical over 63 steps. The
+  two-row kernel stays.
+
 ### Verification
 
 ```bash
@@ -109,6 +134,33 @@ cargo test --release --locked --features metal -p model --test all_models_23_qua
 - **Two-row and one-row kernels behave differently.** The one-row kernel reads 623 GB/s from the system cache where the two-row kernel reads 344, and changes that help one can hurt the other. Measure both.
 
 ---
+
+## Issue: The 27B's prefill would be a third faster with 16-bit weight copies, but the copy path is not reliable at that width — Rejected (scratch)
+
+**First spotted:** 2027-01-02 on fork main `d3a4629e`, Qwen3.8-27B Q4_K_M (`e00082f7…3e520`), the frozen 32,000-token
+prompt in 4,096-token chunks. [Receipts](receipts/plan-003/trials/m2-2027-01-02/prefill-f16-copies/README.md).
+
+### Symptom
+
+The 27B (hidden size 5,120) keeps the quantized prefill multiplies, which dequantize every weight tile for every
+64-token tile. With the copies forced on, prefill of 4,096 tokens takes 12.6 s against 19.7 s, of 16,384 tokens 60.1 s
+against 88.5 s, of 19,712 tokens 75.9 s against 110.0 s and of 28,672 tokens 110 to 123 s against 172.5 s.
+
+### Root cause: two findings
+
+- The speed is real and the arithmetic is exact where the copy path is deterministic: logits byte-identical at
+  4,096 (3 pairs), 16,384 (2), 19,712 (1) and 28,672 tokens (3 of 4 pairs).
+- At 5,120-wide matrices the copy path sometimes ends in a different state: one 28,672-token run gave cosine 0.999423
+  against the stock result, another 0.880768 with a different top-1 token, and two 24,576-token runs differ from each
+  other (cosine 0.997391), while the stock build repeats byte for byte at 28,672. The default scope is sound on this
+  chip: Qwen3.5-4B with and without copies is byte-identical at 8,192 and 28,672 tokens.
+- Not found. Hypotheses only: a dependency the copy path does not enforce at this width, or a tile or
+  scratch-size case in the wide multiply that only these shapes reach.
+
+### Fix
+
+None. The width stays excluded (`f16_weight_copies` returns false above 2,560). Until the cause is found, do not
+open the copies for hidden sizes above 2,560 on any chip.
 
 ## Issue: Drain and small kernels are 40 percent of a 4B token — Active
 

@@ -187,3 +187,25 @@ opened on Apple family 8 and later when that option is set (family 10 and later 
 `d3a4629e` and `cargo check --release --locked --features metal -p model` passes. The measured configuration used the
 same kernel through the scratch gate (`P003_SPLIT=1`, `LUNATIC_ATTN_SPLIT=32`, `LUNATIC_ATTN_R3=1`); this patch's
 own gating line has not been run end to end, and nothing here changes a default.
+
+## M2 lead: decode matvec audit and one-row test for the 27B (`decode-matvec-audit-27b.log`)
+
+`GpuDecode::matvec_shapes` and `bench_matvec` on fork main `d3a4629e` with the stage-8 graph: every weight matvec of
+one step timed alone with the graph's barrier. Two scratch builds, one with one row per simdgroup allowed for
+hidden sizes up to 5,120. Fast steps at position 32,000 with an empty cache (the step profiler), and a 16,384-token
+prefill followed by 63 teacher-forced steps whose logits were written out and compared between the builds
+(byte-identical). Scratch test files were removed after the run; production files are unchanged.
+
+| Build | Step GPU ms at 32,000 (5 steps) | `ffn_gate` / `ffn_up` GB/s |
+| --- | ---: | ---: |
+| two rows per simdgroup (stock) | 66.55 to 66.70 | 391 |
+| one row per simdgroup | 67.74 to 68.00 | 365 |
+
+## M2 lead: 16-bit weight copies for the 27B's prefill (`prefill-f16-copies/`)
+
+The trunk's 16-bit weight copies (default for hidden sizes up to 2,560) opened for the 27B's 5,120-wide hidden state
+in a scratch build: a 4,096-token prefill takes 12.6 s against 19.7 s, 16,384 tokens 60.1 s against 88.5 s and 28,672
+tokens 110 to 123 s against 172.5 s, but the copy path is not reliable at this width: at 24,576 and 28,672 tokens
+some runs end in a different state (one with a different top-1), while the stock build repeats byte for byte. The
+default scope is unaffected (Qwen3.5-4B with and without copies byte-identical at 8,192 and 28,672 tokens). Rejected
+for this width; [details](prefill-f16-copies/README.md).
