@@ -1,0 +1,11 @@
+
+running 1 test
+test same_state_stage_diag ... one prefill of 32000 tokens took 198.5 s; 32 KV planes
+a0 (stage 0): 0 differing logit entries over 63 steps, largest 0.000e0, lowest cosine 1.000000; first differing step None
+b4 (stage 4): 0 differing logit entries over 63 steps, largest 0.000e0, lowest cosine 1.000000; first differing step None
+c8 (stage 8): 0 differing logit entries over 63 steps, largest 0.000e0, lowest cosine 1.000000; first differing step None
+d0 (stage 0): 0 differing logit entries over 63 steps, largest 0.000e0, lowest cosine 1.000000; first differing step None
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 247.40s
+

@@ -1,0 +1,321 @@
+diff --git a/crates/model/src/gpu.rs b/crates/model/src/gpu.rs
+index 3ab51e57..73e1cdc1 100644
+--- a/crates/model/src/gpu.rs
++++ b/crates/model/src/gpu.rs
+@@ -3890,4 +3890,48 @@ mod op_class_tests {
+         assert_eq!(attn_split_for(4, 512, 100), 8);
+         assert_eq!(attn_split_for(99, 2048, 1), 1);
+     }
+-}
+\ No newline at end of file
++}
++// SCRATCH (Plan 003 M2 lane, not for commit): save and restore the live decode state of one
++// graph so graphs that differ only in the fused-attention stage can step from identical state.
++#[doc(hidden)]
++impl GpuDecode {
++    pub fn p003_same_planes(&self) -> usize {
++        self.kv_idx.len() * 2
++    }
++    pub fn p003_same_save(&self, gpu: &Gpu, layer_bytes: u64) -> Result<(Buf, Buf, Buf)> {
++        let (s, c) = (&self.keep[self.i_ssm], &self.keep[self.i_conv_state]);
++        let ss = gpu.alloc(s.size)?;
++        let cc = gpu.alloc(c.size)?;
++        let kv = gpu.alloc(layer_bytes * (self.kv_idx.len() * 2) as u64)?;
++        let mut items = vec![
++            vk::Item::Copy(s, 0, &ss, 0, s.size),
++            vk::Item::Copy(c, 0, &cc, 0, c.size),
++        ];
++        let mut plane = 0u64;
++        for &(ik, iv) in &self.kv_idx {
++            for idx in [ik, iv] {
++                items.push(vk::Item::Copy(&self.keep[idx], 0, &kv, plane * layer_bytes, layer_bytes));
++                plane += 1;
++            }
++        }
++        gpu.run_items(&items, 1)?;
++        Ok((ss, cc, kv))
++    }
++    pub fn p003_same_rewind(&self, gpu: &Gpu, saved: &(Buf, Buf, Buf), layer_bytes: u64) -> Result<()> {
++        let (ss, cc, kv) = saved;
++        let (s, c) = (&self.keep[self.i_ssm], &self.keep[self.i_conv_state]);
++        let mut items = vec![
++            vk::Item::Copy(ss, 0, s, 0, s.size),
++            vk::Item::Copy(cc, 0, c, 0, c.size),
++        ];
++        let mut plane = 0u64;
++        for &(ik, iv) in &self.kv_idx {
++            for idx in [ik, iv] {
++                items.push(vk::Item::Copy(kv, plane * layer_bytes, &self.keep[idx], 0, layer_bytes));
++                plane += 1;
++            }
++        }
++        gpu.run_items(&items, 1)?;
++        Ok(())
++    }
++}
+diff --git a/crates/model/tests/p003_prefill_determinism.rs b/crates/model/tests/p003_prefill_determinism.rs
+new file mode 100644
+index 00000000..29415ae9
+--- /dev/null
++++ b/crates/model/tests/p003_prefill_determinism.rs
+@@ -0,0 +1,113 @@
++#![cfg(all(feature = "metal", target_os = "macos"))]
++//! Scratch diagnostic (Plan 003, M2 lane): is a prefill reproducible? For each length, prefill the same ids
++//! twice on one graph and once on a second graph, save the live state (recurrent, conv, all KV planes) and
++//! compare the saved bytes; print a SHA-256 of each so separate processes can be compared too.
++//!
++//! Q35_SAME_MODEL=<gguf> Q35_SAME_IDS=<ids.json> Q35_SAME_LENS=4096,16384 \
++//! cargo test --release --locked --features metal -p model --test p003_prefill_determinism -- --ignored --nocapture
++use gguf::Gguf;
++use model::config::Config;
++use model::gpu::GpuDecode;
++use model::gpu_prefill::GpuPrefill;
++use sidecar::Sidecar;
++use std::path::PathBuf;
++use std::time::Instant;
++
++const CHUNK: usize = 4096;
++
++fn prefill(graph: &mut GpuDecode, pf: &GpuPrefill, gpu: &vk::Gpu, g: &Gguf, ids: &[u32]) -> anyhow::Result<f64> {
++    graph.reset_state(gpu)?;
++    let t = Instant::now();
++    let mut pos = 0u32;
++    for chunk in ids.chunks(CHUNK) {
++        pf.run(graph, gpu, g, chunk, pos)?;
++        pos += chunk.len() as u32;
++    }
++    Ok(t.elapsed().as_secs_f64())
++}
++
++fn digest(bytes: &[u8]) -> String {
++    // FNV-1a 64-bit over the first byte of every 64-byte stride plus length: cheap and order
++    // sensitive, but it samples 1 byte in 64, so equal digests are a hint, not proof of equality; the
++    // byte comparisons above are the evidence.
++    let mut h: u64 = 0xcbf29ce484222325;
++    for b in bytes.chunks(64) {
++        h ^= b[0] as u64 | ((b.len() as u64) << 32);
++        h = h.wrapping_mul(0x100000001b3);
++    }
++    format!("{h:016x}{}", bytes.len())
++}
++
++fn read(gpu: &vk::Gpu, buf: &vk::Buf) -> anyhow::Result<Vec<u8>> {
++    let mut out = vec![0u8; buf.size as usize];
++    gpu.read_buf_at(buf, 0, &mut out)?;
++    Ok(out)
++}
++
++#[test]
++#[ignore = "needs Q35_SAME_MODEL and a Metal GPU"]
++fn prefill_determinism() -> anyhow::Result<()> {
++    let Some(model) = std::env::var_os("Q35_SAME_MODEL").map(PathBuf::from) else {
++        eprintln!("skipping: set Q35_SAME_MODEL");
++        return Ok(());
++    };
++    let ids: Vec<u32> = {
++        let text = std::fs::read_to_string(std::env::var("Q35_SAME_IDS")?)?;
++        let v: Vec<serde_json::Value> = serde_json::from_str(&text)?;
++        v.into_iter().map(|x| x.as_u64().unwrap() as u32).collect()
++    };
++    let lens: Vec<usize> = std::env::var("Q35_SAME_LENS").unwrap_or_else(|_| "4096,16384".into())
++        .split(',').filter_map(|s| s.parse().ok()).collect();
++    let ctx = (ids.len() + 4096).max(8192) as u32;
++    let gpu = vk::Gpu::new()?;
++    let g = Gguf::open(&model)?;
++    let cfg = Config::from_gguf(&g)?;
++    let sc = Sidecar::open(&model.with_extension("qsc"))?;
++    let mut a = GpuDecode::new(&g, &cfg, &sc, &gpu, ctx)?;
++    let pf_a = GpuPrefill::new(&a, &g, &sc, &gpu, CHUNK)?;
++    let mut b = GpuDecode::new(&g, &cfg, &sc, &gpu, ctx)?;
++    let pf_b = GpuPrefill::new(&b, &g, &sc, &gpu, CHUNK)?;
++    for &n in &lens {
++        let n = n.min(ids.len());
++        let layer_bytes = n as u64 * 4 * 256 * 2;
++        let sec = prefill(&mut a, &pf_a, &gpu, &g, &ids[..n])?;
++        let a1 = a.p003_same_save(&gpu, layer_bytes)?;
++        let sec2 = prefill(&mut a, &pf_a, &gpu, &g, &ids[..n])?;
++        let a2 = a.p003_same_save(&gpu, layer_bytes)?;
++        let (sec3, b1) = if std::env::var("Q35_SAME_TRIPLES").is_ok() {
++            let sec3 = prefill(&mut b, &pf_b, &gpu, &g, &ids[..n])?;
++            (sec3, Some(b.p003_same_save(&gpu, layer_bytes)?))
++        } else {
++            (0.0, None)
++        };
++        let names = ["recurrent", "conv", "kv planes"];
++        for i in 0..3 {
++            let x = read(&gpu, [&a1.0, &a1.1, &a1.2][i])?;
++            let y = read(&gpu, [&a2.0, &a2.1, &a2.2][i])?;
++            let first_ab = x.iter().zip(y.iter()).position(|(p, q)| p != q);
++            let differing_ab = x.iter().zip(y.iter()).filter(|(p, q)| p != q).count();
++            let mut line = format!("len {n} {} bytes {}: same graph again {} (first differing byte {first_ab:?}, {differing_ab} differing bytes); digest {} / {}",
++                x.len(), names[i], if first_ab.is_none() { "identical" } else { "DIFFERS" }, digest(&x), digest(&y));
++            if let Some(f) = first_ab {
++                if i == 2 {
++                    let plane = (f as u64) / layer_bytes;
++                    let pos = ((f as u64) % layer_bytes) / 2048;
++                    line += &format!("; first difference in plane {plane} (K/V pair {}, {}), position {pos}", plane / 2, if plane % 2 == 0 { "K" } else { "V" });
++                } else if i == 0 {
++                    // 48 GDN layers of FP16 recurrent state, 1,572,864 bytes each (conv: 122,880 bytes each).
++                    line += &format!("; first difference in recurrent layer {} byte {} (1,572,864 bytes per layer)", f / 1572864, f % 1572864);
++                } else if i == 1 {
++                    line += &format!("; first difference in conv layer {} byte {} (122,880 bytes per layer)", f / 122880, f % 122880);
++                }
++            }
++            if let Some(zb) = &b1 {
++                let z = read(&gpu, [&zb.0, &zb.1, &zb.2][i])?;
++                let first_bb = x.iter().zip(z.iter()).position(|(p, q)| p != q);
++                line += &format!("; second graph {} (first differing byte {first_bb:?}); digest {}", if first_bb.is_none() { "identical" } else { "DIFFERS" }, digest(&z));
++            }
++            println!("{line}");
++        }
++        println!("len {n}: prefill seconds {sec:.1}, {sec2:.1}, {sec3:.1}");
++    }
++    Ok(())
++}
+diff --git a/crates/model/tests/q35_same_state_diag.rs b/crates/model/tests/q35_same_state_diag.rs
+new file mode 100644
+index 00000000..256a27ca
+--- /dev/null
++++ b/crates/model/tests/q35_same_state_diag.rs
+@@ -0,0 +1,141 @@
++#![cfg(all(feature = "metal", target_os = "macos"))]
++//! Scratch diagnostic (Plan 003, M2 lane): decode logits from graphs with different fused-attention
++//! stages, each prefilled in this one process from the same token ids, plus a same-stage control.
++//!
++//! Q35_SAME_MODEL=<gguf> Q35_SAME_IDS=<ids.json> Q35_SAME_TOKENS=<ids.json> \
++//! cargo test --release --locked --features metal -p model --test q35_same_state_diag -- --ignored --nocapture
++use gguf::Gguf;
++use model::config::Config;
++use model::gpu::GpuDecode;
++use model::gpu_prefill::GpuPrefill;
++use sidecar::Sidecar;
++use std::path::PathBuf;
++use std::time::Instant;
++
++const CHUNK: usize = 4096;
++
++fn prefill(graph: &mut GpuDecode, pf: &GpuPrefill, gpu: &vk::Gpu, g: &Gguf, ids: &[u32]) -> anyhow::Result<f64> {
++    graph.reset_state(gpu)?;
++    let t = Instant::now();
++    let mut pos = 0u32;
++    for chunk in ids.chunks(CHUNK) {
++        pf.run(graph, gpu, g, chunk, pos)?;
++        pos += chunk.len() as u32;
++    }
++    Ok(t.elapsed().as_secs_f64())
++}
++
++fn compare(a: &[f32], b: &[f32]) -> (usize, f32, f64) {
++    let mut differing = 0usize;
++    let mut worst = 0.0f32;
++    let (mut dot, mut na, mut nb) = (0.0f64, 0.0f64, 0.0f64);
++    for (x, y) in a.iter().zip(b.iter()) {
++        if x.to_bits() != y.to_bits() {
++            differing += 1;
++            worst = worst.max((x - y).abs());
++        }
++        dot += (*x as f64) * (*y as f64);
++        na += (*x as f64) * (*x as f64);
++        nb += (*y as f64) * (*y as f64);
++    }
++    (differing, worst, dot / (na.sqrt() * nb.sqrt()))
++}
++
++#[test]
++#[ignore = "needs Q35_SAME_MODEL and a Metal GPU"]
++fn same_state_stage_diag() -> anyhow::Result<()> {
++    let Some(model) = std::env::var_os("Q35_SAME_MODEL").map(PathBuf::from) else {
++        eprintln!("skipping: set Q35_SAME_MODEL");
++        return Ok(());
++    };
++    let ids_file = std::env::var("Q35_SAME_IDS")?;
++    let ids: Vec<u32> = {
++        let text = std::fs::read_to_string(&ids_file)?;
++        let v: Vec<serde_json::Value> = serde_json::from_str(&text)?;
++        v.into_iter().map(|x| x.as_u64().unwrap() as u32).collect()
++    };
++    let toks: Vec<u32> = {
++        let text = std::fs::read_to_string(std::env::var("Q35_SAME_TOKENS")?)?;
++        let v: Vec<serde_json::Value> = serde_json::from_str(&text)?;
++        v.into_iter().map(|x| x.as_u64().unwrap() as u32).collect()
++    };
++    let ctx = (ids.len() + toks.len() + 4096).max(8192) as u32;
++    let gpu = vk::Gpu::new()?;
++    let g = Gguf::open(&model)?;
++    let cfg = Config::from_gguf(&g)?;
++    let sc = Sidecar::open(&model.with_extension("qsc"))?;
++    // One prefill, in a stage-0 graph; its live state is saved and the graph dropped.
++    let saved = {
++        unsafe { std::env::set_var("LUNATIC_ATTN_STAGE", "0") };
++        let mut graph = GpuDecode::new(&g, &cfg, &sc, &gpu, ctx)?;
++        unsafe { std::env::remove_var("LUNATIC_ATTN_STAGE") };
++        let pf = GpuPrefill::new(&graph, &g, &sc, &gpu, CHUNK)?;
++        let secs = prefill(&mut graph, &pf, &gpu, &g, &ids)?;
++        println!("one prefill of {} tokens took {secs:.1} s; {} KV planes", ids.len(), graph.p003_same_planes());
++        let layer_bytes = ids.len() as u64 * 4 * 256 * 2;
++        graph.p003_same_save(&gpu, layer_bytes)?
++    };
++    let pos0 = ids.len() as u32;
++    let layer_bytes = ids.len() as u64 * 4 * 256 * 2;
++    let steps = toks.len().saturating_sub(1).min(63);
++    let mut reference: Option<Vec<Vec<f32>>> = None;
++    let mut control: Option<Vec<Vec<f32>>> = None;
++    for (name, stage) in [("a0", 0u32), ("b4", 4u32), ("c8", 8u32), ("d0", 0u32)] {
++        unsafe { std::env::set_var("LUNATIC_ATTN_STAGE", stage.to_string()) };
++        let graph = GpuDecode::new(&g, &cfg, &sc, &gpu, ctx)?;
++        unsafe { std::env::remove_var("LUNATIC_ATTN_STAGE") };
++        graph.reset_state(&gpu)?;
++        graph.p003_same_rewind(&gpu, &saved, layer_bytes)?;
++        let mut trace = Vec::new();
++        let mut tok = toks[0];
++        for k in 0..steps {
++            graph.step(&gpu, &g, tok, pos0 + k as u32)?;
++            trace.push(graph.read_role(&gpu, "logits")?);
++            tok = toks[k + 1];
++        }
++        drop(graph);
++        let (differing, worst, cos, first) = match (&reference, &control, name) {
++            (None, _, _) => (0, 0.0f32, 1.0f64, None),
++            (Some(r), _, "d0") => {
++                let mut differing = 0usize;
++                let mut worst = 0.0f32;
++                let mut cos = 1.0f64;
++                let mut first = None;
++                for (k, (a, b)) in r.iter().zip(trace.iter()).enumerate() {
++                    let (d, w, c) = compare(a, b);
++                    differing += d;
++                    worst = worst.max(w);
++                    cos = cos.min(c);
++                    if d > 0 && first.is_none() {
++                        first = Some(k);
++                    }
++                }
++                (differing, worst, cos, first)
++            }
++            (Some(r), _, _) => {
++                let mut differing = 0usize;
++                let mut worst = 0.0f32;
++                let mut cos = 1.0f64;
++                let mut first = None;
++                for (k, (a, b)) in r.iter().zip(trace.iter()).enumerate() {
++                    let (d, w, c) = compare(a, b);
++                    differing += d;
++                    worst = worst.max(w);
++                    cos = cos.min(c);
++                    if d > 0 && first.is_none() {
++                        first = Some(k);
++                    }
++                }
++                (differing, worst, cos, first)
++            }
++        };
++        if reference.is_none() {
++            reference = Some(trace.clone());
++        }
++        if name == "d0" {
++            control = Some(trace.clone());
++        }
++        println!("{name} (stage {stage}): {differing} differing logit entries over {steps} steps, largest {worst:.3e}, lowest cosine {cos:.6}; first differing step {first:?}");
++    }
++    Ok(())
++}

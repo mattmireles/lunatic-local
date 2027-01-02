@@ -1,0 +1,32 @@
+{
+ "mem-same": {
+  "samples": 2304,
+  "pressure_max": 1,
+  "swapouts_first_last": [
+   "36132",
+   "36132"
+  ],
+  "swapins_first_last": [
+   "8524",
+   "8524"
+  ],
+  "host_wired_peak_gib": 30.49,
+  "host_wired_first_gib": 4.55,
+  "phys_footprint_peak_gib": 9.61
+ },
+ "mem-det3": {
+  "samples": 5219,
+  "pressure_max": 1,
+  "swapouts_first_last": [
+   "36132",
+   "36132"
+  ],
+  "swapins_first_last": [
+   "8524",
+   "8524"
+  ],
+  "host_wired_peak_gib": 36.62,
+  "host_wired_first_gib": 4.39,
+  "phys_footprint_peak_gib": 20.99
+ }
+}

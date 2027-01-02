@@ -83,3 +83,40 @@ stage-4 runs end in different states: prefix logits cosine 0.999982 (largest dif
 stage 0 differs by the same amount. Independent prefills cannot attribute the difference to a schedule or rule out a
 schedule contribution; that needs a comparison from one saved state. Across processes on this chip, compare outputs by
 cosine and generated tokens, not by byte identity.
+
+## M2 lead: decode from one saved state, and prefill repeatability (`same-state/`)
+
+Scratch-only diagnostics ([patch](same-state/m2-same-state-diagnostics.patch), [run script](same-state/run.sh),
+[scope](same-state/scope.json)); the production tree is unchanged. Model `Qwen3.8-27B-Q4_K_M.gguf`
+(`e00082f7…3e520`), the frozen 32,000 prompt ids (`4df04801…aad`), 4,096-token prefill chunks, the staged `monitor`
+around every run (pressure 1 throughout, swap counters unchanged; [summary](same-state/monitor-summary.json)).
+
+**Decode from one state is exact.** One stage-0 graph prefilled the prompt once; its live state was saved (recurrent
+buffer 75,497,472 bytes, conv buffer 5,898,240 bytes, 32 KV planes of 65,536,000 bytes) and the graph dropped. A stage 0,
+a stage 4, a stage 8 and a second stage 0 graph were each built fresh, reset, given that state and run for 63
+teacher-forced steps with the reference tokens at capacity 36,160. Logits were compared after every step:
+**0 differing entries in every pair** ([log](same-state/run-same.log)). This covers decode from one saved state only.
+
+**Prefill repeats exactly except for a partial chunk at high positions.** The same ids prefilled twice on one graph
+and, where noted, once on a second graph; state bytes compared position by position ([1](same-state/prefill-determinism-1.log),
+[3](same-state/prefill-determinism-3.log), [4](same-state/prefill-determinism-4.log), [5](same-state/prefill-determinism-5.log)):
+
+| Length | Chunks | Recurrent, conv and KV planes |
+| ---: | --- | --- |
+| 4,096 | 1 | byte-identical; also identical in a second process |
+| 16,384 | 4 | byte-identical; also identical in a second process |
+| 18,432 | 4 + 2,048 | byte-identical |
+| 19,712 | 4 + 3,328 | byte-identical |
+| 27,904 | 6 + 3,328 | differs: recurrent layer 33 byte 2, conv layer 34 byte 1, KV plane 22 (pair 11, K) |
+| 28,672 | 7 | byte-identical |
+| 32,000 | 7 + 3,328 | differs: recurrent layer 21 byte 0 (layer 15 against the second graph), conv layer 21 byte 1 (15), KV plane 14 (pair 7, K) at position 28,672; plane 10 against the second graph |
+
+The first KV difference at 32,000 sits at position 28,672, the first position of the partial chunk; 27.2 million of
+2.1 billion KV bytes differ against the second graph. A partial chunk is not by itself the trigger (19,712 repeats),
+nor seven full chunks (28,672 repeats); the same 3,328-token tail placed at 16,384 repeats and placed at 24,576 or
+28,672 does not. The comparisons test every byte; the stride digests in the logs sample one byte in 64 and are a hint only.
+
+So the state drift between independent runs on this chip comes from prefill, and only from a partial last chunk at
+high positions; the decode schedule adds nothing. Not tested: the mechanism. Candidates recorded for later work: a
+kernel in the last-chunk path whose result depends on the absolute position or on a scratch buffer sized from the
+position, a 16-bit position or offset intermediate, and a race that appears only at this workload shape.

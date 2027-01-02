@@ -265,6 +265,39 @@ PR 471 (head `1e8a685c`, `perf/m4-qwen35-kq-matvec`) speeds up the Q5_K decode m
 - Receipts: `runs/pr471` (`ab.txt`, the two prefill runs).
 
 
+## Issue: A long prompt's prefill is not repeatable when the last chunk is partial and starts high — Active
+
+**First measured:** 2027-01-02 on fork main `d3a4629e` for [Plan 003](../Plans/003-prism-bonsai-25-metal-plan.md), with
+Qwen3.8-27B Q4_K_M (`e00082f7…3e520`) and a frozen 32,000-token prompt, 4,096-token chunks, 4,096-token scratch state
+compared byte for byte. [Receipts](receipts/plan-003/trials/m2-2027-01-02/README.md).
+
+### Symptom
+
+Two independent processes that prefill the same 32,000 tokens end in slightly different states: prefix logits cosine
+0.999982, cached logits cosine 0.999992, captured activations cosine 0.99982 to 0.99994, with 128 of 128 greedy tokens
+identical.
+
+### Method
+
+Scratch functions in `gpu.rs` saved one graph's live state (recurrent, conv and every KV plane) so the same bytes could
+be compared, and fed the same state to graphs that differ only in the fused-attention stage.
+
+### Root cause: TBD, located to one path
+
+- Decode from one saved state is exact: stages 0, 4, 8 and a stage-0 control give 0 differing logit entries over 63
+  teacher-forced steps. The decode schedule is not the source.
+- Prefill of the same ids repeats byte for byte at 4,096, 16,384, 18,432 (4 + 2,048), 19,712 (4 + 3,328) and 28,672
+  (7 full chunks) tokens, across graphs and processes.
+- It does not repeat at 27,904 (6 + 3,328), nor at 32,000 (7 + 3,328): the first differences are in a GDN layer's
+  recurrent and conv state and in one attention layer's K at the first position of the partial chunk. The same partial
+  chunk at a lower position repeats, so the trigger is a partial last chunk that starts at a high position.
+
+### Fix
+
+None yet. Until the cause is found, compare long-prompt runs on this chip by cosine and generated tokens, not byte
+identity. Candidates not yet tested: a last-chunk kernel that depends on absolute position or on a scratch buffer
+sized from the position, a 16-bit position or offset intermediate, and a race that only appears at this shape.
+
 ## Ternary (PTQ1_0) projections on this chip: table lookups do not pay, the float pipe is the floor (scratch)
 
 **First measured:** 2027-01-02, for [Plan 003](../Plans/003-prism-bonsai-25-metal-plan.md) on PrismML Ternary

@@ -1,0 +1,30 @@
+{
+  "host": "m2-studio, Apple M2 Ultra 60 GPU cores, 64 GiB, macOS 27.3.1",
+  "base": "perf/bonsai-003-m2u at 5bcd9bc2 (fork main d3a4629e plus Plan 003 receipts); the patch applies to the working tree only",
+  "build": "cargo build --release --locked --features metal -p model --test q35_same_state_diag --test p003_prefill_determinism",
+  "model": {
+    "file": "Qwen3.8-27B-Q4_K_M.gguf",
+    "lmstudio-community revision": "5a7da681f60570ab5b439a587e912d2e5eddb582",
+    "sha256": "e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520",
+    "sidecar": "file, built once with lunatic-local sidecar build (16.81 GB, align 16384)"
+  },
+  "ids": {
+    "prompt": "short.json, 32,000 frozen ids, sha256 4df048014fe870a3177e0e624dbe626ac1c05fb0caa85fefecc3c1de2af05aad",
+    "tokens": "toks.json, 64 reference generated ids taken from the s4 arm's prefix.json, sha256 8c895c993df6c95bc468692cc5886913fb60c6bdcf1735467b0f36ff0877fd44"
+  },
+  "same_state": {
+    "ctx": 36160,
+    "prefill_chunks": 4096,
+    "saved_state": "recurrent buffer 75,497,472 bytes (48 GDN layers, 1,572,864 bytes each), conv buffer 5,898,240 bytes (122,880 bytes each), 32 live KV planes of 65,536,000 bytes each (32,000 positions x 4 KV heads x 256 x 2 bytes), 2,097,152,000 bytes in the KV copy",
+    "graphs": "one stage-0 graph prefilled once and dropped; stage 0, stage 4, stage 8 and a second stage 0 built fresh, reset, state restored",
+    "steps": "63 teacher-forced steps with the reference tokens, logits compared after each step",
+    "result": "0 differing logit entries in every pair",
+    "scope": "decode from one saved state only; no claim about free-running stability beyond the measured ids, nor about prefill"
+  },
+  "prefill_determinism": {
+    "ctx": "prompt length + 4096 (8,192 minimum)",
+    "prefill_chunks": 4096,
+    "method": "the same ids prefilled twice on one graph (reset between) and once on a second graph where noted; saved state bytes compared position by position",
+    "lengths": [4096, 16384, 18432, 19712, 27904, 28672, 32000]
+  }
+}

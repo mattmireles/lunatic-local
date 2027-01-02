@@ -1,0 +1,14 @@
+
+running 1 test
+test prefill_determinism ... len 18432 75497472 bytes recurrent: same graph again identical (first differing byte None, 0 differing bytes); digest a75d2aeb046b037b75497472 / a75d2aeb046b037b75497472
+len 18432 5898240 bytes conv: same graph again identical (first differing byte None, 0 differing bytes); digest 640b7808dd5a43255898240 / 640b7808dd5a43255898240
+len 18432 1207959552 bytes kv planes: same graph again identical (first differing byte None, 0 differing bytes); digest 04a3192f65df75931207959552 / 04a3192f65df75931207959552
+len 18432: prefill seconds 102.3, 101.9, 0.0
+len 28672 75497472 bytes recurrent: same graph again identical (first differing byte None, 0 differing bytes); digest 37d43ca14d678a3f75497472 / 37d43ca14d678a3f75497472
+len 28672 5898240 bytes conv: same graph again identical (first differing byte None, 0 differing bytes); digest 640b7808dd5a43255898240 / 640b7808dd5a43255898240
+len 28672 1879048192 bytes kv planes: same graph again identical (first differing byte None, 0 differing bytes); digest 6514df0365a08ee31879048192 / 6514df0365a08ee31879048192
+len 28672: prefill seconds 172.7, 172.6, 0.0
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 555.79s
+

@@ -1,0 +1,14 @@
+
+running 1 test
+test prefill_determinism ... len 19712 75497472 bytes recurrent: same graph again identical (first differing byte None, 0 differing bytes); digest 4a1732b12c68a46475497472 / 4a1732b12c68a46475497472
+len 19712 5898240 bytes conv: same graph again identical (first differing byte None, 0 differing bytes); digest 640b7808dd5a43255898240 / 640b7808dd5a43255898240
+len 19712 1291845632 bytes kv planes: same graph again identical (first differing byte None, 0 differing bytes); digest 8d9c7df8d221fd721291845632 / 8d9c7df8d221fd721291845632
+len 19712: prefill seconds 110.5, 110.0, 0.0
+len 27904 75497472 bytes recurrent: same graph again DIFFERS (first differing byte Some(51904514), 15376902 differing bytes); digest 97ebd647074f6da875497472 / 45f768edd78c156375497472; first difference in recurrent layer 33 byte 2 (1,572,864 bytes per layer)
+len 27904 5898240 bytes conv: same graph again DIFFERS (first differing byte Some(4177921), 747081 differing bytes); digest 640b7808dd5a43255898240 / 640b7808dd5a43255898240; first difference in conv layer 34 byte 1 (122,880 bytes per layer)
+len 27904 1828716544 bytes kv planes: same graph again DIFFERS (first differing byte Some(1299185664), 126791312 differing bytes); digest 7ea12ad2160bbb4e1828716544 / 530ba50050c7e4481828716544; first difference in plane 22 (K/V pair 11, K), position 20480
+len 27904: prefill seconds 167.2, 158.2, 0.0
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 552.40s
+
