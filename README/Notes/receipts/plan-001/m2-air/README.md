@@ -48,6 +48,8 @@ Models: `Qwen3.5-0.8B-Q4_K_M.gguf` (SHA-256 `bd258782e35f7f45…`), `Qwen3.5-4B-
 | `seq35.txt`, `run_seq35.sh` | The scratch branch decf16-on-460 (PR 460's tile with PR 465's copies) on the M2 Air: Decision-8B default-layout rows, two runs |
 | `idlewake-m2-air.json`, `idlewake-m2-air.txt` | The first-token-after-idle test of the plan lead (ten pairs, seven arms, 3 s and 30 s idle) on the stock build of main `596a56ed` |
 | `idlewake-v2lead-m2air.json`, `idlewake-v2lead-m2air.txt` | The same test in its second form (ten pairs, six arms, 0, 3 and 30 s idle, chat shape with a cached prefix of 157 to 159 tokens) on the stock build of main `596a56ed` |
+| `idlewake-qos-unset1`, `idlewake-qos-interactive`, `idlewake-qos-unset2` (`.json`, `.txt`), `idlewake-qos-summary.txt` | The first-token-after-idle test with the server's quality-of-service class set to user-interactive and unset, in the order unset, interactive, unset (two arms, 0, 3 and 30 s idle, chat shape) on a build of `perf/qos-idle-01a2` `4db9c93f` |
+| `idlewake-spin-unset1`, `idlewake-spin-spin`, `idlewake-spin-unset2` (`.json`, `.txt`), `idlewake-spin-summary.txt`, `idlewake-spin-cost.txt` | The same test with the GPU completion polled instead of waited for, in the order unset, on, unset, plus the first-token and decode cost rows of that setting on the 0.8B and 4B models, on a build of `perf/spinwait-idle-01a2` `947a97f7` |
 | `seq10.txt`, `run_seq10.sh` | The staged build through the server: replies of 128 tokens at positions with short replies on either side, once staged and once with `LUNATIC_ATTN_STAGE=0` |
 
 Sources of the microbenchmarks, which compile with `xcrun clang++ -O2 -std=c++17 -framework Metal -framework Foundation <file>.mm`:

@@ -1,0 +1,597 @@
+{
+ "rows": [
+  {
+   "idle": 0,
+   "pair": 0,
+   "arm": "none",
+   "first_ms": 95.47,
+   "end_ms": 104.85,
+   "cached": 158,
+   "prompt": 189
+  },
+  {
+   "idle": 0,
+   "pair": 0,
+   "arm": "cpu",
+   "first_ms": 96.05,
+   "end_ms": 105.34,
+   "cached": 157,
+   "prompt": 188
+  },
+  {
+   "idle": 0,
+   "pair": 1,
+   "arm": "none",
+   "first_ms": 97.44,
+   "end_ms": 107.13,
+   "cached": 158,
+   "prompt": 190
+  },
+  {
+   "idle": 0,
+   "pair": 1,
+   "arm": "cpu",
+   "first_ms": 95.28,
+   "end_ms": 104.61,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 0,
+   "pair": 2,
+   "arm": "cpu",
+   "first_ms": 96.11,
+   "end_ms": 105.45,
+   "cached": 157,
+   "prompt": 188
+  },
+  {
+   "idle": 0,
+   "pair": 2,
+   "arm": "none",
+   "first_ms": 97.52,
+   "end_ms": 107.17,
+   "cached": 158,
+   "prompt": 188
+  },
+  {
+   "idle": 0,
+   "pair": 3,
+   "arm": "cpu",
+   "first_ms": 95.62,
+   "end_ms": 104.78,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 0,
+   "pair": 3,
+   "arm": "none",
+   "first_ms": 96.11,
+   "end_ms": 105.65,
+   "cached": 157,
+   "prompt": 188
+  },
+  {
+   "idle": 0,
+   "pair": 4,
+   "arm": "cpu",
+   "first_ms": 95.5,
+   "end_ms": 104.88,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 0,
+   "pair": 4,
+   "arm": "none",
+   "first_ms": 98.27,
+   "end_ms": 108.44,
+   "cached": 158,
+   "prompt": 189
+  },
+  {
+   "idle": 0,
+   "pair": 5,
+   "arm": "none",
+   "first_ms": 97.29,
+   "end_ms": 107.04,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 0,
+   "pair": 5,
+   "arm": "cpu",
+   "first_ms": 95.41,
+   "end_ms": 104.72,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 0,
+   "pair": 6,
+   "arm": "cpu",
+   "first_ms": 95.88,
+   "end_ms": 105.13,
+   "cached": 157,
+   "prompt": 189
+  },
+  {
+   "idle": 0,
+   "pair": 6,
+   "arm": "none",
+   "first_ms": 95.72,
+   "end_ms": 105.15,
+   "cached": 157,
+   "prompt": 188
+  },
+  {
+   "idle": 0,
+   "pair": 7,
+   "arm": "cpu",
+   "first_ms": 96.36,
+   "end_ms": 105.72,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 0,
+   "pair": 7,
+   "arm": "none",
+   "first_ms": 95.28,
+   "end_ms": 104.6,
+   "cached": 158,
+   "prompt": 188
+  },
+  {
+   "idle": 0,
+   "pair": 8,
+   "arm": "cpu",
+   "first_ms": 96.44,
+   "end_ms": 106.17,
+   "cached": 157,
+   "prompt": 188
+  },
+  {
+   "idle": 0,
+   "pair": 8,
+   "arm": "none",
+   "first_ms": 96.1,
+   "end_ms": 105.6,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 0,
+   "pair": 9,
+   "arm": "none",
+   "first_ms": 95.52,
+   "end_ms": 104.89,
+   "cached": 157,
+   "prompt": 188
+  },
+  {
+   "idle": 0,
+   "pair": 9,
+   "arm": "cpu",
+   "first_ms": 95.54,
+   "end_ms": 104.83,
+   "cached": 157,
+   "prompt": 189
+  },
+  {
+   "idle": 3,
+   "pair": 0,
+   "arm": "cpu",
+   "first_ms": 108.1,
+   "end_ms": 117.31,
+   "cached": 157,
+   "prompt": 188
+  },
+  {
+   "idle": 3,
+   "pair": 0,
+   "arm": "none",
+   "first_ms": 127.36,
+   "end_ms": 138.91,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 3,
+   "pair": 1,
+   "arm": "cpu",
+   "first_ms": 109.7,
+   "end_ms": 119.32,
+   "cached": 157,
+   "prompt": 188
+  },
+  {
+   "idle": 3,
+   "pair": 1,
+   "arm": "none",
+   "first_ms": 134.82,
+   "end_ms": 145.4,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 3,
+   "pair": 2,
+   "arm": "none",
+   "first_ms": 133.3,
+   "end_ms": 143.95,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 3,
+   "pair": 2,
+   "arm": "cpu",
+   "first_ms": 107.6,
+   "end_ms": 116.89,
+   "cached": 157,
+   "prompt": 188
+  },
+  {
+   "idle": 3,
+   "pair": 3,
+   "arm": "none",
+   "first_ms": 137.08,
+   "end_ms": 147.7,
+   "cached": 157,
+   "prompt": 189
+  },
+  {
+   "idle": 3,
+   "pair": 3,
+   "arm": "cpu",
+   "first_ms": 109.58,
+   "end_ms": 119.04,
+   "cached": 158,
+   "prompt": 190
+  },
+  {
+   "idle": 3,
+   "pair": 4,
+   "arm": "cpu",
+   "first_ms": 116.65,
+   "end_ms": 125.86,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 3,
+   "pair": 4,
+   "arm": "none",
+   "first_ms": 132.65,
+   "end_ms": 144.06,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 3,
+   "pair": 5,
+   "arm": "none",
+   "first_ms": 128.58,
+   "end_ms": 139.24,
+   "cached": 158,
+   "prompt": 189
+  },
+  {
+   "idle": 3,
+   "pair": 5,
+   "arm": "cpu",
+   "first_ms": 112.52,
+   "end_ms": 121.96,
+   "cached": 157,
+   "prompt": 188
+  },
+  {
+   "idle": 3,
+   "pair": 6,
+   "arm": "none",
+   "first_ms": 137.84,
+   "end_ms": 149.12,
+   "cached": 158,
+   "prompt": 189
+  },
+  {
+   "idle": 3,
+   "pair": 6,
+   "arm": "cpu",
+   "first_ms": 113.49,
+   "end_ms": 122.84,
+   "cached": 157,
+   "prompt": 188
+  },
+  {
+   "idle": 3,
+   "pair": 7,
+   "arm": "none",
+   "first_ms": 136.83,
+   "end_ms": 147.81,
+   "cached": 157,
+   "prompt": 188
+  },
+  {
+   "idle": 3,
+   "pair": 7,
+   "arm": "cpu",
+   "first_ms": 116.66,
+   "end_ms": 126.21,
+   "cached": 157,
+   "prompt": 189
+  },
+  {
+   "idle": 3,
+   "pair": 8,
+   "arm": "cpu",
+   "first_ms": 111.36,
+   "end_ms": 120.56,
+   "cached": 158,
+   "prompt": 189
+  },
+  {
+   "idle": 3,
+   "pair": 8,
+   "arm": "none",
+   "first_ms": 124.46,
+   "end_ms": 135.57,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 3,
+   "pair": 9,
+   "arm": "cpu",
+   "first_ms": 107.31,
+   "end_ms": 116.54,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 3,
+   "pair": 9,
+   "arm": "none",
+   "first_ms": 126.61,
+   "end_ms": 137.61,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 30,
+   "pair": 0,
+   "arm": "none",
+   "first_ms": 145.49,
+   "end_ms": 155.93,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 30,
+   "pair": 0,
+   "arm": "cpu",
+   "first_ms": 120.15,
+   "end_ms": 129.71,
+   "cached": 157,
+   "prompt": 189
+  },
+  {
+   "idle": 30,
+   "pair": 1,
+   "arm": "cpu",
+   "first_ms": 116.23,
+   "end_ms": 125.66,
+   "cached": 158,
+   "prompt": 189
+  },
+  {
+   "idle": 30,
+   "pair": 1,
+   "arm": "none",
+   "first_ms": 136.59,
+   "end_ms": 146.94,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 30,
+   "pair": 2,
+   "arm": "none",
+   "first_ms": 141.8,
+   "end_ms": 152.08,
+   "cached": 157,
+   "prompt": 188
+  },
+  {
+   "idle": 30,
+   "pair": 2,
+   "arm": "cpu",
+   "first_ms": 106.34,
+   "end_ms": 115.99,
+   "cached": 157,
+   "prompt": 188
+  },
+  {
+   "idle": 30,
+   "pair": 3,
+   "arm": "cpu",
+   "first_ms": 113.89,
+   "end_ms": 123.34,
+   "cached": 157,
+   "prompt": 189
+  },
+  {
+   "idle": 30,
+   "pair": 3,
+   "arm": "none",
+   "first_ms": 126.63,
+   "end_ms": 137.98,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 30,
+   "pair": 4,
+   "arm": "cpu",
+   "first_ms": 112.01,
+   "end_ms": 122.23,
+   "cached": 157,
+   "prompt": 189
+  },
+  {
+   "idle": 30,
+   "pair": 4,
+   "arm": "none",
+   "first_ms": 140.62,
+   "end_ms": 151.13,
+   "cached": 157,
+   "prompt": 188
+  },
+  {
+   "idle": 30,
+   "pair": 5,
+   "arm": "none",
+   "first_ms": 132.25,
+   "end_ms": 143.15,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 30,
+   "pair": 5,
+   "arm": "cpu",
+   "first_ms": 117.84,
+   "end_ms": 127.31,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 30,
+   "pair": 6,
+   "arm": "cpu",
+   "first_ms": 112.64,
+   "end_ms": 122.42,
+   "cached": 157,
+   "prompt": 189
+  },
+  {
+   "idle": 30,
+   "pair": 6,
+   "arm": "none",
+   "first_ms": 135.82,
+   "end_ms": 146.91,
+   "cached": 157,
+   "prompt": 188
+  },
+  {
+   "idle": 30,
+   "pair": 7,
+   "arm": "cpu",
+   "first_ms": 109.44,
+   "end_ms": 118.8,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 30,
+   "pair": 7,
+   "arm": "none",
+   "first_ms": 149.36,
+   "end_ms": 160.6,
+   "cached": 157,
+   "prompt": 188
+  },
+  {
+   "idle": 30,
+   "pair": 8,
+   "arm": "cpu",
+   "first_ms": 111.31,
+   "end_ms": 120.68,
+   "cached": 157,
+   "prompt": 187
+  },
+  {
+   "idle": 30,
+   "pair": 8,
+   "arm": "none",
+   "first_ms": 149.52,
+   "end_ms": 161.25,
+   "cached": 157,
+   "prompt": 188
+  },
+  {
+   "idle": 30,
+   "pair": 9,
+   "arm": "none",
+   "first_ms": 139.13,
+   "end_ms": 150.41,
+   "cached": 157,
+   "prompt": 188
+  },
+  {
+   "idle": 30,
+   "pair": 9,
+   "arm": "cpu",
+   "first_ms": 111.68,
+   "end_ms": 121.15,
+   "cached": 157,
+   "prompt": 187
+  }
+ ],
+ "summary": {
+  "0s/none": {
+   "n": 10,
+   "median": 96.1,
+   "min": 95.28,
+   "max": 98.27
+  },
+  "0s/cpu": {
+   "n": 10,
+   "median": 95.75,
+   "min": 95.28,
+   "max": 96.44
+  },
+  "3s/cpu": {
+   "n": 10,
+   "median": 110.53,
+   "min": 107.31,
+   "max": 116.66
+  },
+  "3s/none": {
+   "n": 10,
+   "median": 132.98,
+   "min": 124.46,
+   "max": 137.84
+  },
+  "30s/none": {
+   "n": 10,
+   "median": 139.88,
+   "min": 126.63,
+   "max": 149.52
+  },
+  "30s/cpu": {
+   "n": 10,
+   "median": 112.33,
+   "min": 106.34,
+   "max": 120.15
+  }
+ },
+ "energy": [],
+ "args": {
+  "bin": "/Users/mattmireles/.borg/worktrees.noindex/lunatic-local/m2-air-dflash-exact/tmp/bin-qos/lunatic-local",
+  "model": "/Users/mattmireles/GitHub/lunatic-local/tmp/models/Qwen3.5-0.8B-Q4_K_M.gguf",
+  "out": "tmp/m2air/idlewake-qos-interactive.json",
+  "pairs": 10,
+  "idles": "0,3,30",
+  "mode": "chat",
+  "arms": "none,cpu",
+  "keepwarm": "/Users/mattmireles/GitHub/lunatic-local/tmp/idlewake/lead/keepwarm",
+  "interval_ms": 20,
+  "max_tokens": 8,
+  "port": 18942,
+  "energy": false
+ }
+}

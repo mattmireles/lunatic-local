@@ -1,0 +1,32 @@
+== Qwen3.5-0.8B-Q4_K_M.gguf unset
+fresh prompt 484 tokens: first token 441 ms, 64 tokens in 1069 ms, decode 100.3 tok/s
+fresh prompt 481 tokens: first token 426 ms, 64 tokens in 1033 ms, decode 103.9 tok/s
+fresh prompt 483 tokens: first token 423 ms, 64 tokens in 1039 ms, decode 102.3 tok/s
+== Qwen3.5-0.8B-Q4_K_M.gguf spin
+fresh prompt 484 tokens: first token 441 ms, 64 tokens in 1038 ms, decode 105.5 tok/s
+fresh prompt 481 tokens: first token 411 ms, 64 tokens in 979 ms, decode 110.9 tok/s
+fresh prompt 483 tokens: first token 418 ms, 64 tokens in 1028 ms, decode 103.3 tok/s
+== Qwen3.5-0.8B-Q4_K_M.gguf unset
+fresh prompt 484 tokens: first token 434 ms, 64 tokens in 1022 ms, decode 107.1 tok/s
+fresh prompt 481 tokens: first token 410 ms, 64 tokens in 975 ms, decode 111.6 tok/s
+fresh prompt 483 tokens: first token 419 ms, 64 tokens in 1023 ms, decode 104.2 tok/s
+== Qwen3.5-0.8B-Q4_K_M.gguf spin
+fresh prompt 484 tokens: first token 445 ms, 64 tokens in 1047 ms, decode 104.6 tok/s
+fresh prompt 481 tokens: first token 412 ms, 64 tokens in 977 ms, decode 111.5 tok/s
+fresh prompt 483 tokens: first token 420 ms, 64 tokens in 1021 ms, decode 105.0 tok/s
+== Qwen3.5-4B-Q4_K_M.gguf unset
+fresh prompt 484 tokens: first token 2433 ms, 64 tokens in 4692 ms, decode 27.9 tok/s
+fresh prompt 481 tokens: first token 2370 ms, 64 tokens in 3789 ms, decode 44.4 tok/s
+fresh prompt 483 tokens: first token 2424 ms, 64 tokens in 3978 ms, decode 40.5 tok/s
+== Qwen3.5-4B-Q4_K_M.gguf spin
+fresh prompt 484 tokens: first token 2434 ms, 64 tokens in 4724 ms, decode 27.5 tok/s
+fresh prompt 481 tokens: first token 2371 ms, 64 tokens in 3771 ms, decode 45.0 tok/s
+fresh prompt 483 tokens: first token 2423 ms, 64 tokens in 3936 ms, decode 41.6 tok/s
+== Qwen3.5-4B-Q4_K_M.gguf unset
+fresh prompt 484 tokens: first token 2430 ms, 64 tokens in 4728 ms, decode 27.4 tok/s
+fresh prompt 481 tokens: first token 2368 ms, 64 tokens in 3752 ms, decode 45.5 tok/s
+fresh prompt 483 tokens: first token 2429 ms, 64 tokens in 3945 ms, decode 41.6 tok/s
+== Qwen3.5-4B-Q4_K_M.gguf spin
+fresh prompt 484 tokens: first token 2448 ms, 64 tokens in 4794 ms, decode 26.9 tok/s
+fresh prompt 481 tokens: first token 2372 ms, 64 tokens in 3752 ms, decode 45.7 tok/s
+fresh prompt 483 tokens: first token 2419 ms, 64 tokens in 3907 ms, decode 42.3 tok/s

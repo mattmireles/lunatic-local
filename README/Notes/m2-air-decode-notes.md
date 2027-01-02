@@ -488,6 +488,23 @@ Rows: [idlewake-v2lead-m2air.json](receipts/plan-001/m2-air/idlewake-v2lead-m2ai
 
 The first v2 harness timed a request made of the warm prompt with new words appended to the same user message, and every row showed `cached_tokens` 0, with one or two generated tokens and in streaming or not. Token ids show the cause (Qwen3.5-0.8B tokenizer): the warm prompt is 157 tokens, the same prompt with an added question is 163, and they agree on the first 152, which is the whole user text. The saved state exists at the end of the whole prompt (159 rows) and after the reply, never at the end of the user text, so no saved state lies at or before the point where the two prompts part, and nothing can be restored. An exact repeat of a prompt restores all of it (160 of 160), and the next turn of a conversation restores the earlier turns (157 of 174). This is where a key and value cache keeps its saved states, not a regression. A request that extends the last message by a few words is served as a full prefill.
 
+### Two changes that did not remove the penalty
+
+The plan lead built two one-switch experiments on the same harness, chat shape, arms `none` and `cpu`, idles 0, 3 and 30 s, 10 pairs each, run in the order unset, on, unset on one binary.
+
+| Setting | Run | Nothing: idle 0 / 3 / 30 s | One busy CPU core: idle 0 / 3 / 30 s |
+| --- | --- | ---: | ---: |
+| Quality-of-service class of the server's main thread set to user-interactive (`LUNATIC_QOS=interactive`, build `4db9c93f`) | unset | 95.8 / 129.9 / 143.8 ms | 96.2 / 112.6 / 115.4 ms |
+| | on | 96.1 / 133.0 / 139.9 ms | 95.8 / 110.5 / 112.3 ms |
+| | unset again | 95.8 / 139.4 / 141.2 ms | 95.5 / 113.8 / 124.2 ms |
+| GPU completion polled instead of waited for (`LUNATIC_SPIN_WAIT=1`, build `947a97f7`) | unset | 106.1 / 128.2 / 136.6 ms | 104.7 / 111.5 / 116.9 ms |
+| | on | 96.3 / 135.0 / 144.0 ms | 96.5 / 110.7 / 113.5 ms |
+| | unset again | 96.6 / 131.4 / 146.7 ms | 97.5 / 115.3 / 114.8 ms |
+
+Neither setting moves the first token outside the spread of its own two unset runs. The penalty is not the quality-of-service class the server's threads inherit, and it is not the parked thread that waits for the GPU. The polling wait costs nothing measurable: on fresh 481 to 484-token prompts the first token was 410 to 441 ms either way on Qwen3.5-0.8B and 2.37 to 2.45 s on Qwen3.5-4B, and the 64-token decode was 100 to 112 tok/s against 103 to 111 on the 0.8B and 27 to 46 tok/s either way on the 4B.
+
+Rows: [quality of service](receipts/plan-001/m2-air/idlewake-qos-summary.txt) and [polled wait](receipts/plan-001/m2-air/idlewake-spin-summary.txt), with the [cost rows](receipts/plan-001/m2-air/idlewake-spin-cost.txt).
+
 ---
 
 ## Measurement rules for this machine

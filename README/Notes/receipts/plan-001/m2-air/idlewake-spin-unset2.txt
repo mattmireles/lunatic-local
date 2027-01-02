@@ -1,0 +1,98 @@
+{'idle': 0, 'pair': 0, 'arm': 'none', 'first_ms': 96.71, 'end_ms': 107.02, 'cached': 157, 'prompt': 188}
+{'idle': 0, 'pair': 0, 'arm': 'cpu', 'first_ms': 97.09, 'end_ms': 107.57, 'cached': 158, 'prompt': 189}
+{'idle': 0, 'pair': 1, 'arm': 'none', 'first_ms': 96.52, 'end_ms': 106.29, 'cached': 157, 'prompt': 187}
+{'idle': 0, 'pair': 1, 'arm': 'cpu', 'first_ms': 97.82, 'end_ms': 108.53, 'cached': 158, 'prompt': 189}
+{'idle': 0, 'pair': 2, 'arm': 'cpu', 'first_ms': 98.06, 'end_ms': 109.16, 'cached': 157, 'prompt': 189}
+{'idle': 0, 'pair': 2, 'arm': 'none', 'first_ms': 97.67, 'end_ms': 107.45, 'cached': 158, 'prompt': 189}
+{'idle': 0, 'pair': 3, 'arm': 'cpu', 'first_ms': 98.15, 'end_ms': 109.47, 'cached': 157, 'prompt': 188}
+{'idle': 0, 'pair': 3, 'arm': 'none', 'first_ms': 96.75, 'end_ms': 106.44, 'cached': 157, 'prompt': 187}
+{'idle': 0, 'pair': 4, 'arm': 'cpu', 'first_ms': 96.22, 'end_ms': 105.93, 'cached': 158, 'prompt': 189}
+{'idle': 0, 'pair': 4, 'arm': 'none', 'first_ms': 98.61, 'end_ms': 108.79, 'cached': 157, 'prompt': 187}
+{'idle': 0, 'pair': 5, 'arm': 'none', 'first_ms': 96.22, 'end_ms': 106.51, 'cached': 157, 'prompt': 188}
+{'idle': 0, 'pair': 5, 'arm': 'cpu', 'first_ms': 98.38, 'end_ms': 109.0, 'cached': 157, 'prompt': 187}
+{'idle': 0, 'pair': 6, 'arm': 'cpu', 'first_ms': 96.3, 'end_ms': 105.71, 'cached': 157, 'prompt': 187}
+{'idle': 0, 'pair': 6, 'arm': 'none', 'first_ms': 96.23, 'end_ms': 105.92, 'cached': 158, 'prompt': 188}
+{'idle': 0, 'pair': 7, 'arm': 'cpu', 'first_ms': 96.69, 'end_ms': 105.97, 'cached': 157, 'prompt': 189}
+{'idle': 0, 'pair': 7, 'arm': 'none', 'first_ms': 96.78, 'end_ms': 106.44, 'cached': 157, 'prompt': 187}
+{'idle': 0, 'pair': 8, 'arm': 'cpu', 'first_ms': 96.44, 'end_ms': 106.42, 'cached': 157, 'prompt': 187}
+{'idle': 0, 'pair': 8, 'arm': 'none', 'first_ms': 96.26, 'end_ms': 105.89, 'cached': 157, 'prompt': 188}
+{'idle': 0, 'pair': 9, 'arm': 'none', 'first_ms': 96.36, 'end_ms': 105.91, 'cached': 158, 'prompt': 188}
+{'idle': 0, 'pair': 9, 'arm': 'cpu', 'first_ms': 99.11, 'end_ms': 109.28, 'cached': 157, 'prompt': 190}
+{'idle': 3, 'pair': 0, 'arm': 'cpu', 'first_ms': 114.98, 'end_ms': 124.53, 'cached': 157, 'prompt': 188}
+{'idle': 3, 'pair': 0, 'arm': 'none', 'first_ms': 137.74, 'end_ms': 147.51, 'cached': 157, 'prompt': 187}
+{'idle': 3, 'pair': 1, 'arm': 'cpu', 'first_ms': 112.6, 'end_ms': 122.33, 'cached': 157, 'prompt': 189}
+{'idle': 3, 'pair': 1, 'arm': 'none', 'first_ms': 127.93, 'end_ms': 139.24, 'cached': 157, 'prompt': 187}
+{'idle': 3, 'pair': 2, 'arm': 'none', 'first_ms': 131.78, 'end_ms': 143.44, 'cached': 157, 'prompt': 190}
+{'idle': 3, 'pair': 2, 'arm': 'cpu', 'first_ms': 113.91, 'end_ms': 123.92, 'cached': 157, 'prompt': 188}
+{'idle': 3, 'pair': 3, 'arm': 'none', 'first_ms': 132.6, 'end_ms': 144.08, 'cached': 157, 'prompt': 187}
+{'idle': 3, 'pair': 3, 'arm': 'cpu', 'first_ms': 118.14, 'end_ms': 128.31, 'cached': 157, 'prompt': 187}
+{'idle': 3, 'pair': 4, 'arm': 'cpu', 'first_ms': 125.68, 'end_ms': 135.04, 'cached': 157, 'prompt': 189}
+{'idle': 3, 'pair': 4, 'arm': 'none', 'first_ms': 124.77, 'end_ms': 134.8, 'cached': 157, 'prompt': 189}
+{'idle': 3, 'pair': 5, 'arm': 'none', 'first_ms': 132.79, 'end_ms': 144.14, 'cached': 157, 'prompt': 187}
+{'idle': 3, 'pair': 5, 'arm': 'cpu', 'first_ms': 118.0, 'end_ms': 127.73, 'cached': 157, 'prompt': 187}
+{'idle': 3, 'pair': 6, 'arm': 'none', 'first_ms': 129.23, 'end_ms': 140.53, 'cached': 157, 'prompt': 187}
+{'idle': 3, 'pair': 6, 'arm': 'cpu', 'first_ms': 115.67, 'end_ms': 128.66, 'cached': 157, 'prompt': 188}
+{'idle': 3, 'pair': 7, 'arm': 'none', 'first_ms': 127.66, 'end_ms': 138.65, 'cached': 157, 'prompt': 190}
+{'idle': 3, 'pair': 7, 'arm': 'cpu', 'first_ms': 119.61, 'end_ms': 129.37, 'cached': 157, 'prompt': 190}
+{'idle': 3, 'pair': 8, 'arm': 'cpu', 'first_ms': 106.29, 'end_ms': 116.8, 'cached': 157, 'prompt': 188}
+{'idle': 3, 'pair': 8, 'arm': 'none', 'first_ms': 137.28, 'end_ms': 147.33, 'cached': 157, 'prompt': 189}
+{'idle': 3, 'pair': 9, 'arm': 'cpu', 'first_ms': 110.02, 'end_ms': 119.91, 'cached': 157, 'prompt': 187}
+{'idle': 3, 'pair': 9, 'arm': 'none', 'first_ms': 130.99, 'end_ms': 142.64, 'cached': 157, 'prompt': 187}
+{'idle': 30, 'pair': 0, 'arm': 'none', 'first_ms': 146.13, 'end_ms': 157.67, 'cached': 157, 'prompt': 188}
+{'idle': 30, 'pair': 0, 'arm': 'cpu', 'first_ms': 114.2, 'end_ms': 123.57, 'cached': 157, 'prompt': 188}
+{'idle': 30, 'pair': 1, 'arm': 'cpu', 'first_ms': 122.69, 'end_ms': 132.21, 'cached': 157, 'prompt': 189}
+{'idle': 30, 'pair': 1, 'arm': 'none', 'first_ms': 158.16, 'end_ms': 169.6, 'cached': 158, 'prompt': 189}
+{'idle': 30, 'pair': 2, 'arm': 'none', 'first_ms': 139.26, 'end_ms': 150.58, 'cached': 157, 'prompt': 188}
+{'idle': 30, 'pair': 2, 'arm': 'cpu', 'first_ms': 116.69, 'end_ms': 126.25, 'cached': 157, 'prompt': 188}
+{'idle': 30, 'pair': 3, 'arm': 'cpu', 'first_ms': 111.65, 'end_ms': 120.92, 'cached': 157, 'prompt': 187}
+{'idle': 30, 'pair': 3, 'arm': 'none', 'first_ms': 139.46, 'end_ms': 150.46, 'cached': 157, 'prompt': 188}
+{'idle': 30, 'pair': 4, 'arm': 'cpu', 'first_ms': 116.12, 'end_ms': 125.53, 'cached': 157, 'prompt': 188}
+{'idle': 30, 'pair': 4, 'arm': 'none', 'first_ms': 156.28, 'end_ms': 167.41, 'cached': 157, 'prompt': 188}
+{'idle': 30, 'pair': 5, 'arm': 'none', 'first_ms': 138.18, 'end_ms': 149.23, 'cached': 157, 'prompt': 188}
+{'idle': 30, 'pair': 5, 'arm': 'cpu', 'first_ms': 109.44, 'end_ms': 118.71, 'cached': 157, 'prompt': 187}
+{'idle': 30, 'pair': 6, 'arm': 'cpu', 'first_ms': 115.49, 'end_ms': 124.93, 'cached': 157, 'prompt': 188}
+{'idle': 30, 'pair': 6, 'arm': 'none', 'first_ms': 148.38, 'end_ms': 159.51, 'cached': 157, 'prompt': 187}
+{'idle': 30, 'pair': 7, 'arm': 'cpu', 'first_ms': 112.98, 'end_ms': 122.26, 'cached': 157, 'prompt': 187}
+{'idle': 30, 'pair': 7, 'arm': 'none', 'first_ms': 132.64, 'end_ms': 144.05, 'cached': 157, 'prompt': 187}
+{'idle': 30, 'pair': 8, 'arm': 'cpu', 'first_ms': 117.49, 'end_ms': 127.54, 'cached': 157, 'prompt': 187}
+{'idle': 30, 'pair': 8, 'arm': 'none', 'first_ms': 147.22, 'end_ms': 159.0, 'cached': 157, 'prompt': 189}
+{'idle': 30, 'pair': 9, 'arm': 'none', 'first_ms': 152.02, 'end_ms': 163.21, 'cached': 157, 'prompt': 187}
+{'idle': 30, 'pair': 9, 'arm': 'cpu', 'first_ms': 109.56, 'end_ms': 119.32, 'cached': 158, 'prompt': 188}
+{
+ "0s/none": {
+  "n": 10,
+  "median": 96.61,
+  "min": 96.22,
+  "max": 98.61
+ },
+ "0s/cpu": {
+  "n": 10,
+  "median": 97.45,
+  "min": 96.22,
+  "max": 99.11
+ },
+ "3s/cpu": {
+  "n": 10,
+  "median": 115.33,
+  "min": 106.29,
+  "max": 125.68
+ },
+ "3s/none": {
+  "n": 10,
+  "median": 131.38,
+  "min": 124.77,
+  "max": 137.74
+ },
+ "30s/none": {
+  "n": 10,
+  "median": 146.68,
+  "min": 132.64,
+  "max": 158.16
+ },
+ "30s/cpu": {
+  "n": 10,
+  "median": 114.84,
+  "min": 109.44,
+  "max": 122.69
+ }
+}
