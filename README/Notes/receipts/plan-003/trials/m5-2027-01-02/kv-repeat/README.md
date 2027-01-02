@@ -76,3 +76,34 @@ nominal), so byte counts are accounting, not a DRAM counter.
    would be ~6–10% of the step if integrated without new launch/reduce
    overhead. Integration into `attn_split.metal`/dispatch is left for the
    coordinator's plan reopening decision; this receipt stays kernel-isolated.
+
+## Isolated split-count (S) sweep — R=1,3,6 x S=2,4,6,8,12,16,24,32
+
+Added after coordinator #219 using only the existing scratch `kvbench` and
+`kv_attn.metallib` (committed median-kernel source; no graphs, no new shader,
+no full-step S change). `run_s_sweep.py` records two clearly distinct kinds in
+`s_sweep.jsonl`:
+- **Toy validation** (`kind=validate`, 24 cases): `kv_len=256`, layers=1,
+  dumped Q/K/V/part float/int arrays saved under scratch
+  `/Users/matt/p003-m5/kv-s-sweep-arrays/<kernel>_s<S>/` (96 files, 87.6 MB;
+  bytes + SHA-256 in each validation row). All 24 pass numpy reference with
+  `max_rel = 3.8846e-6`.
+- **Timing** (`kind=timing`, 24 cases): `kv_len=32000`, layers=16, S=32-style
+  full scan with 7 timed reps preserved in `raw` (9 lines incl. 2 warmups).
+
+32K GPU ms medians (min/max and all raw lines in `s_sweep.jsonl`):
+
+| kernel | R | S=2 | S=4 | S=6 | S=8 | S=12 | S=16 | S=24 | S=32 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `kv_r1_nopref` | 1 | 12.808 | 9.891 | 9.809 | 7.912 | 8.133 | 6.938 | 11.095 | 10.318 |
+| `kv_r3` | 3 | 16.143 | 8.015 | 5.691 | 4.463 | 4.141 | **2.536** | 3.482 | 4.796 |
+| `kv_r6` | 6 | 43.277 | 22.006 | 14.807 | 10.914 | 7.361 | 5.557 | 7.410 | 8.522 |
+
+- Non-monotonic S curves on M5 too; **R3 S=16 is best in this sweep
+  (2.536 ms)** vs R3 S=32 4.796 ms, R3 S=12 4.141, R3 S=24 3.482; R3 S=6
+  is 5.691 ms (M6 isolated found S=6 best on M6, so the optimum is
+  chip-specific). R6 never beats R3 here; R1 peaks at S=16 (6.938 ms).
+- This is isolated-kernel evidence only; no full-step S change was made, no
+  graphs or extra GPU experiments, and existing R3 A/B receipts remain
+  untouched. Absolute ms vary with clock state (see prior paired/reverse
+  batches), so use within-sweep comparisons only.
