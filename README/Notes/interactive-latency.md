@@ -139,6 +139,30 @@ M2 Air rows are in the room (#1493) and on `notes/m2-air-decode-roofline`.
 - A cached extension needs the chat shape: the saved state sits at the end of the whole prompt, so a timed
   request that only appends words to the last user message restores nothing on main `596a56ed`.
 
+### Results, chat shape (harness v2 `--mode chat`, cached 157–159 of about 190 tokens on every row)
+
+First-token median ms, idle 0 / 3 / 30 s, stock Qwen3.5-0.8B Q4_K_M, 10 pairs. M2 Air: MacBook Air M2, main
+`596a56ed`, receipt `receipts/plan-001/m2-air/idlewake-v2lead-m2air.json` (branch `notes/m2-air-decode-roofline`,
+`a35fb096`). M4 Max rows are miss mode (cached 0, prompt about 168), idle 3 / 30 s, receipt `idlewake-m4.json`.
+
+| Arm | M2 Air 0 / 3 / 30 s | M4 Max 3 / 30 s |
+| --- | ---: | ---: |
+| none | 96.0 / 134.3 / 145.4 | 110.6 / 111.5 |
+| GPU keep-warm | 96.1 / 136.5 / 140.1 | 109.3 / 110.0 |
+| GPU keep-warm, memory streaming | 120.1 / 161.9 / 167.1 | 110.3 / 111.4 |
+| GPU keep-warm stopped 100 ms before | 118.9 / 135.9 / 135.4 | 109.7 / 110.7 |
+| CPU spin, one core | 96.3 / 113.4 / 115.1 | 73.9 / 75.1 |
+| CPU spin, every core but one | 107.2 / 143.2 / 146.9 | not run |
+
+- The penalty is CPU state, not GPU power state: the GPU arms on three chips (M5 Ultra, M2 Air, M4 Max) remove
+  none of it. One busy core removes about half on the M2 Air (134 to 113 ms at 3 s) and a third on the M4 Max
+  (110 to 74 ms), and holds the first token within 3 ms of the idle-0 value on the M2 Air.
+- It appears within 3 s of idle and does not keep growing to 30 s. Every core busy does not help, so it is not
+  plain idle-core wake.
+- Thread QoS is not the cause. `LUNATIC_QOS=interactive` on the main thread (`perf/qos-idle-01a2`, binary
+  `7a8284d6`) on the M2 Air: none 129.9 / 143.8 ms unset, 133.0 / 139.9 interactive, 139.4 / 141.2 unset again
+  (3 s / 30 s); the two unset runs differ by 10 ms and interactive changes nothing outside that spread.
+
 ## M4 Max sampled prefill-cut split
 
 With stock `ae4568f`, an identical 229-token sampled chat (`T=0.6`, `seed=947`, `top_k=40`, `top_p=0.95`)
