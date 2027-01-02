@@ -20,13 +20,14 @@ ap.add_argument('--model', required=True)
 ap.add_argument('--out', required=True)
 ap.add_argument('--pairs', type=int, default=10)
 ap.add_argument('--idles', default='0,3,30')
-ap.add_argument('--mode', choices=['extension', 'miss'], default='extension',
-                help='extension: the timed prompt extends the warm-up prompt (cached prefix); miss: a 170-token uncached prompt (v1)')
+ap.add_argument('--mode', choices=['chat', 'extension', 'miss'], default='chat',
+                help='chat: warm turn, the server reply, then a new user message (the shape the cache restores); '
+                     'extension: user text with words appended (restores nothing on main 596a56ed); miss: uncached prompt (v1)')
 ap.add_argument('--arms', default='none,gpu,gpu_mem,cpu,cpu_all,gpu_stop_100')
 ap.add_argument('--keepwarm', default=os.path.join(os.path.dirname(__file__), 'keepwarm'))
 ap.add_argument('--interval-ms', type=int, default=20)
-ap.add_argument('--max-tokens', type=int, default=2,
-                help='2 by default: on main 596a56ed a one-token reply is never saved for reuse (m2-air, #1500)')
+ap.add_argument('--max-tokens', type=int, default=8,
+                help='short reply of the warm turn; the timed request reuses it as the assistant message')
 ap.add_argument('--port', type=int, default=18931)
 ap.add_argument('--energy', action='store_true')
 a = ap.parse_args()
@@ -39,7 +40,7 @@ def post(body):
     t0 = time.perf_counter()
     c.request('POST', '/v1/chat/completions', json.dumps(body), {'Content-Type': 'application/json'})
     r = c.getresponse()
-    first = None; usage = None; usage_at = None
+    first = None; usage = None; usage_at = None; text = ''
     for line in r:
         if not line.startswith(b'data:'): continue
         d = line[5:].strip()
@@ -50,16 +51,18 @@ def post(body):
             usage = ev['usage']; usage_at = now
         ch = ev.get('choices') or []
         d0 = (ch[0].get('delta') or {}) if ch else {}
+        text += d0.get('content') or ''
         if first is None and (d0.get('content') or d0.get('reasoning_content')):
             first = now
     end = time.perf_counter() - t0
     c.close()
     if first is None: first = usage_at   # the only token was hidden (for example a think marker)
-    return first, end, usage
+    return first, end, usage, text
 
-def req(text):
-    return dict(model='m', stream=True, max_tokens=a.max_tokens, temperature=0, stream_options={'include_usage': True},
-                messages=[{'role': 'user', 'content': text}])
+def req(text, history=None, mt=None):
+    msgs = list(history or []) + [{'role': 'user', 'content': text}]
+    return dict(model='m', stream=True, max_tokens=mt or a.max_tokens, temperature=0,
+                stream_options={'include_usage': True}, messages=msgs)
 
 srv = subprocess.Popen([a.bin, 'serve', a.model, '--ctx', '16384', '--no-draft', '--no-mmproj', '--port', str(a.port)],
                        stdout=open(a.out + '.server.log', 'w'), stderr=subprocess.STDOUT)
@@ -117,11 +120,15 @@ try:
             for arm in order:
                 stop_all()
                 warm = PREFIX + ' warm ' + ' '.join(random.choice(WORDS) for _ in range(3))
-                post(req(warm))                                   # real GPU work, then the idle starts
+                _, _, _, reply = post(req(warm))                  # real GPU work, then the idle starts
                 wait_idle(arm, idle)
                 ask = ' ask ' + ' '.join(random.choice(WORDS) for _ in range(12))
-                text = (warm + ask) if a.mode == 'extension' else (PREFIX + ask)
-                first, end, usage = post(req(text))
+                if a.mode == 'chat':
+                    hist = [{'role': 'user', 'content': warm}, {'role': 'assistant', 'content': reply.strip() or 'Short.'}]
+                    first, end, usage, _ = post(req('And again?' + ask, hist, 2))
+                else:
+                    text = (warm + ask) if a.mode == 'extension' else (PREFIX + ask)
+                    first, end, usage, _ = post(req(text, None, 2))
                 stop_all()
                 cached = ((usage or {}).get('prompt_tokens_details') or {}).get('cached_tokens')
                 rows.append(dict(idle=idle, pair=pair, arm=arm, first_ms=None if first is None else round(first * 1e3, 2),
