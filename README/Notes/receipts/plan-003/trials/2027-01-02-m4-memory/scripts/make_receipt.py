@@ -24,6 +24,8 @@ FULL_ARMS = [
     'lunatic-q4-file-49152-nospec',
     'lunatic-q4-file-49152-r2',
     'lunatic-q4-memory-49152-r2',
+    'lunatic-q4-file-49152-nospec-r2',
+    'lunatic-q4-file-49152-control-r2',
 ]
 PARTIAL_ARMS = ['prism-q8k-49152-mmap', 'prism-q8v-49152-mmap']
 
@@ -114,7 +116,12 @@ def compact_full(name):
     if name != 'prism-f16-49152-mmap' and name.startswith('prism-'):
         compact['parity_vs_baseline'] = parity_labels('prism-f16-49152-mmap')
     if name != 'lunatic-q4-memory-49152' and name.startswith('lunatic-'):
-        compact['parity_vs_baseline'] = parity_labels('lunatic-q4-memory-49152')
+        base_name = {
+            'lunatic-q4-file-49152-nospec': 'lunatic-q4-file-49152',
+            'lunatic-q4-file-49152-nospec-r2': 'lunatic-q4-file-49152-control-r2',
+            'lunatic-q4-file-49152-control-r2': 'lunatic-q4-file-49152-r2',
+        }.get(name, 'lunatic-q4-memory-49152')
+        compact['parity_vs_baseline'] = parity_labels(base_name)
     return compact
 
 

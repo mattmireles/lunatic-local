@@ -10,7 +10,7 @@
      /// pipe index of `matvecs[i]`
 @@ -1163,13 +1164,24 @@
          };
- 
+
          let lane_plan = waves.into_iter().map(std::sync::Arc::new).collect();
 -        let v = build_verify(g, cfg, sc, gpu, &keep, &matvecs, &kv_idx, i_ssm, i_conv_state, ctx, 3, false)?;
 -        let v8 = if fuse_add_norm && !cfg.hunyuan {
@@ -33,7 +33,7 @@
 +        } else {
 +            build_mtp(g, cfg, sc, gpu, &matvecs, ctx)?
 +        };
- 
+
          let mut pipe_op_override = std::collections::HashMap::new();
          pipe_op_override.insert(delta, OP_DELTA);
 @@ -1208,6 +1220,7 @@
@@ -47,7 +47,7 @@
 @@ -1960,6 +1973,34 @@
      Ok(())
  }
- 
+
 +fn empty_verify() -> Verify {
 +    Verify {
 +        steps: Vec::new(),
