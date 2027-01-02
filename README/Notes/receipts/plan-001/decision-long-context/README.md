@@ -50,3 +50,25 @@ Ruling input: stock default stays. `state_sees_no_questions` is not a drop-in at
 | 65,536 | 1 (case 4 urgency, margin 0.552 to 0.087) | 0.594 | 460.2 / 151.4 |
 
 Flips are not monotone in length (0, 2, 4, 1), so this is near-tie sensitivity, not a length trend. No length passes the zero-flip gate. Shared layout stays opt-in; stock default unchanged.
+
+### Roofline pass split, 32,768-token state, stock tile path (M5 Ultra, 2027-01-01)
+
+Fork binary `tmp/lunatic-local.ndhead` (head `13d6627e`, hooks `ND_ABLATE`), `/v1/systemone` with three questions over one state of about 32K tokens, `Q = 1`. Each arm drops one dispatch class from the recorded list; timings only (ablated answers are not meaningful). Receipts: `roofline_32768/*.txt`.
+
+| Arm | Dispatch class removed | Request s | Class cost s | Share |
+|---|---|---:|---:|---:|
+| full (twice) | none | 106.65, 106.55 | | |
+| attn | attention (34 dispatches) | 20.27 | 86.3 | 81% |
+| mm | dense matrix multiplies | 87.38 | 19.3 | 18% |
+| quant | activation quantizations | 105.71 | 0.9 | 0.9% |
+| other | other ops | 105.67 | 0.9 | 0.9% |
+
+The four class costs sum to 107.4 s against 106.6 s full, so unattributed host and submission time is under 1 s (about 1%). Host gaps are not separately instrumented; this bound is what the ablation can show.
+
+Roofline gate (plan lane, #1483: a kernel starts only on a bucket with at least 25% of time and 1.5x headroom against the measured f16 matrix peak):
+
+- Attention: 81% of time, passes the share test. Sustained stock tile rate at 32K is 15.5 TFLOPS (section above); the M5 Ultra f16 matrix peak is 95.4 TFLOPS (MLX, `mlx_roof.py`, receipts `decode-roofline/README.md`), so headroom is about 6x on the stock tile path. The opt-in accelerator path (`LUNATIC_DEC_ATTN=1`, cap 32,768) measured 37.6 TFLOPS at 32K, still about 2.5x below peak, so it passes the headroom test and remains the open lever, within its existing exactness and cap rules.
+- Dense multiplies: 18% of time, fails the 25% share test. Closed with this number. Existing 16-bit copy work (PR 465) already covers the gate and up projections.
+- Quantization and other ops: under 1% each. Closed.
+
+Peak used: the f16 matrix peak is the MLX number (95.4 TFLOPS) measured on this chip on 2026-12-31. The plain simdgroup_matrix kernel (6.4 TFLOPS) is a lower bound, not a roof.
