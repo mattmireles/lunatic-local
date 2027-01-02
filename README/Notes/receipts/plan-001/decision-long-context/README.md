@@ -95,3 +95,28 @@ Head `93afdaab` (default-on accelerator decision attention up to 32,768 tokens).
 | 32,768 | 55.39 | 186.58 | 3.37x | 0 | 0.0009 |
 
 Default takes the accelerator path. Answers match with zero choice or predicate flips. The 32K off time (186.6 s) is one run, not a best-of; the earlier gate measured 121.7 s on the same length, so treat the off number as noisy. Answers are the required evidence here; the times are directional.
+
+### Track B: accelerator decision attention per-stage split at 32K (M5 Ultra, 2027-01-01)
+
+Base: upstream `3f517fa3`, NAX branch (`LUNATIC_DEC_ATTN=1`, head size 128). One `/v1/systemone` request, Q=1, one 32,768-token state, 34 layers, 32 query heads. Ablations are timing-only patches of `nemotron_decision_attn.metal` built in a clean worktree (`ndk_profile.py`); each removes one stage. Receipt `ndk_profile/timing_nax_branch.log`.
+
+Note: the first timing pass (`timing_invalid_tile_path_not_nax.log`) did not set `LUNATIC_DEC_ATTN=1`, so it timed the tile path and is excluded. Only the second pass is valid.
+
+| Arm | Total s | Delta vs stock | Share of request |
+|---|---:|---:|---:|
+| stock (run 1 / run 2) | 54.49 / 56.51 | baseline (mean 55.5) | 100% |
+| QK^T matmul removed | 42.30 | −13.2 (range −12.2 to −14.2) | ~24% (22–26%) |
+| PV matmul removed | 48.69 | −6.8 | ~12% |
+| softmax exp removed | 55.94 | ≈0 | ~0% |
+| in-loop barriers removed | 53.64 | −1.9 | ~3% |
+
+Headroom. Attention matmul FLOPs at 32K: QK and PV each 2·L²·D·H per layer = 8.8e12 per layer, times 34 layers = 3.0e14 each, 6.0e14 total. Derived rates: QK ≈ 23 TFLOPS (≈4.1× headroom under the 95.4 TFLOPS f16 peak); PV ≈ 43 TFLOPS (≈2.2×). Both clear the 1.5× headroom gate. FLOP counts are from the derivation above, not a counter, so the rates are estimates.
+
+Gate decision (plan lane #1511 Track B, gate ≥25% share and ≥1.5× headroom):
+- QK^T matmul: borderline on share (≈24%, range 22–26%), passes headroom. Next candidate if the lane wants a kernel; the gate says start only at ≥25%, so it is not opened here.
+- PV matmul: closed, 12% share.
+- Softmax exp: closed, no measurable share.
+- In-loop barriers: closed, 3% share.
+- Unmeasured: staging and the remaining ~35 s of this request (dense multiplies and other ops share it). Not ablated here; the previous whole-pass split already puts dense multiplies at 18% (tile path).
+
+Not measured: non-NAX (M2 Ultra / M4 Max) receipts, pending the machines returning.
