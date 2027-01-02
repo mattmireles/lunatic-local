@@ -12,7 +12,8 @@ Synthesis of the M1 Mac Mini (Apple M1, 8 cores, 16 GiB, macOS 27.3.1) measureme
 ## Bonsai 2.5 27B PTQ1_0 on the M1
 
 - Checkpoint: 5,993,834,848 bytes, SHA-256 `929560ec…dbbe` (verified). 402 PTQ1_0 + 449 F32 tensors; 5.572 GiB resident weights.
-- **Prism Metal backend** (pinned `prism-b12397-30256a2`, `GGML_METAL=ON`): pp64 **30.38 tok/s**, tg16 **6.08 tok/s**, prefill 27.82 tok/s on 1,240 tokens, load 2.2–3.6 s, footprint 5,090 MB. Roofline (active-byte convention: 5,704,596,576 + 2×156,893,184 bytes + KV at 65,536/position) ≈ **103.36 ms/token** at 58.23 GB/s; Prism Metal decode ≈ 58% of that.
+- **Prism Metal backend** (pinned `prism-b12397-30256a2`, `GGML_METAL=ON`): pp64 **30.38 tok/s**, tg16 **6.08 tok/s**, prefill 27.82 tok/s on 1,240 tokens, load 2.2–3.6 s, footprint 5,090 MB. Roofline (active-byte convention: 5,704,596,576 + 2×156,893,184 bytes + KV at 65,536/position) ≈ **103.36 ms/token** at 58.23 GB/s; Prism Metal decode at 6.08 tok/s (164.5 ms/token) ≈ **62.8%** of that one-pass bandwidth.
+- Bounded prefill diagnostic (Prism Metal, same checkpoint, fixed prompt text): prefill rate is constant ~26–28 tok/s at 992 / 1,984 / 3,968 / 5,952 tokens with a flat ~5,090–5,100 MB footprint and no swap pressure. The earlier "~6,100-token prompt did not finish in 400 s" observation is fully explained: that prompt was ~20,165 tokens, needing ~750 s. No memory wall, no Apple7 fault.
 - **Prism CPU backend**: 5.00 tok/s eval, 5.51 tok/s prompt eval (4 threads).
 - **lunatic-local**: cannot run the checkpoint (PTQ1_0 unsupported; `serve` fails closed with `tensor output.weight uses ggml type id 143, which this build cannot decode`; `info` under-reports weights as 0.10 GiB — to be fixed by the M6 prototype).
 - The M1's GPU is only marginally faster than its CPU for this model; the chip is bandwidth-bound and far from the roofline.
