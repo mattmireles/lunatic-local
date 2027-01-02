@@ -1,0 +1,1 @@
+{"capacity":256512,"tokens":513,"hot":{"host_rc":0,"proc_rc":0,"pressure_rc":0,"phys_bytes":36641632360,"swapouts":36132,"pressure":1,"wired_bytes":42282844160,"page_size":16384},"after_load":{"host_rc":0,"proc_rc":0,"pressure_rc":0,"phys_bytes":36630474832,"swapouts":36132,"pressure":1,"wired_bytes":41684795392,"page_size":16384}}

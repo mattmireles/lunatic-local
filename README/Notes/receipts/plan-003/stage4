@@ -1,0 +1,4 @@
+#!/bin/bash
+set -eu
+# Secondary diagnostic only. Compare with the base run's four zero-state probes.
+env LUNATIC_SIDECAR=memory LUNATIC_BANK_BUDGET_MB=0 LUNATIC_ATTN_STAGE=4 P003_PROBE=1 ./p003v2 data/q.gguf prompt.json suffix.json evidence/staged 1
