@@ -388,3 +388,47 @@ TBD in part. With `state_sees_no_questions` the state rows do not attend to the 
 - A 100,000-token decision state in the default layout was not attempted: it packs eight copies of it, 1,024 KB of workspace capacity per state token by the per-token figure, about 190 GB for 100,000 tokens.
 
 [Back to the notes index](README.md)
+
+## Decision roofline: where a cold state goes on an M2 Ultra (2027-01-01)
+
+The priority-2 receipt asked for in the room (#1513): a cold `Nemotron-3.5-Decision-8B` state at 8K and 32K tokens, split into dispatch classes, and the same 32K pass with the paired tile. Scratch build from upstream `fb5fef4f` plus fork-only measurement hooks (`ND_ABLATE` drops one class of recorded dispatch; `ND_WORK` appends each forward's dense-projection and attention FLOPs), pushed as `scratch/m2-ultra-ablate-fb5fef4f` at `c6129914` (not for merge). Binary `lunatic-local` SHA-256 `403653f721c7601a`, recorded in every row. `Q4_K_M`, default layout, one question per request, `ND_WARM=0`, one untimed first request followed by one timed request per arm; the tables use the timed request (the first is in the JSON). Full-path answers are correct (`1/1`) and stock and paired answer objects including probabilities are equal at both lengths. Ablated answers are meaningless and were kept only in the JSON.
+
+Requests: one 8,283-token state (`--ctx 10240`, target 5,818) and one 32,754-token state (`--ctx 32768`, target 23,700); the state generator quantizes to paragraph groups, so these are the actual counts, not round numbers. FLOPs per request from `ND_WORK` (each file holds two identical one-request entries; take one): 8K `mm` 122.845661233152e12, `attn` 38.218547625984e12; 32K `mm` 485.776504651776e12, `attn` 597.623333584896e12.
+
+| State | Arm | Full request s | Class | Class ms | Share | Class TFLOPS |
+|---|---|---:|---|---:|---:|---:|
+| 8K | stock | 15.291 | attention | 6,455 | 42.2% | 5.92 |
+| 8K | stock | | dense multiplies | 8,660 | 56.6% | 14.19 |
+| 8K | stock | | quantization | 2 | 0.0% | — |
+| 8K | stock | | other ops | 82 | 0.5% | — |
+| 8K | `LUNATIC_DECISION_PAIRED=1` | 13.964 | attention | 5,132 | 36.8% | 7.45 |
+| 8K | paired | | dense multiplies | 8,664 | 62.0% | 14.18 |
+| 8K | paired | | quantization | 6 | 0.0% | — |
+| 8K | paired | | other ops | 74 | 0.5% | — |
+| 32K | stock | 153.465 | attention | 118,586 | 77.3% | 5.04 |
+| 32K | stock | | dense multiplies | 34,634 | 22.6% | 14.03 |
+| 32K | stock | | quantization | 382 | 0.2% | — |
+| 32K | stock | | other ops | 152 | 0.1% | — |
+| 32K | `LUNATIC_DECISION_PAIRED=1` | 119.807 | attention | 84,777 | 70.8% | 7.05 |
+| 32K | paired | | dense multiplies | 34,421 | 28.7% | 14.11 |
+| 32K | paired | | quantization | 701 | 0.6% | — |
+| 32K | paired | | other ops | 808 | 0.7% | — |
+
+Raw class sums miss or exceed full by less than 1 s at 32K (−289 ms stock, −900 ms paired) and are 88–92 ms short at 8K. That is the spread between separately started servers, not positive host work, so there is no separately measurable host gap in these runs (the 32K negative gap is noise/overlap, not a remainder).
+
+**The measured f16 matrix peak** (scratch test `f16_peak.rs`, same pipe and shape as the kernels BF16 prefill bench: 12,288 x 512 x 2,048, `gpu.run_items` batches, six dispatches per iteration): best `22.35 TFLOPS` for `BM=128 BN=256` (1.153 ms). Other tilings give 10.88 / 10.05 / 11.41 TFLOPS for `128x128`, `64x128`, `64x64`, so a tiling that mismatches the engine is not a peak to divide by. This is a plain `simdgroup_matrix` engine-pipe measurement on an M2 Ultra, which has no matrix accelerators; it is the reference the lane rule asks for, not an MLX peak (the M5 lane's 95.4 TFLOPS does not transfer).
+
+Gate arithmetic (bucket needs a 25 percent share and 1.5x headroom against that peak):
+
+| State | Bucket | Stock gate | Paired gate |
+|---|---|---|---|
+| 8K | attention | 42.2%, 22.35 / 5.92 = **3.78x**, qualifies | 36.8%, **3.00x**, qualifies |
+| 8K | dense multiplies | 56.6%, **1.57x**, qualifies | 62.0%, **1.58x**, qualifies |
+| 8K | quantization + other | under 1%, closed | under 1%, closed |
+| 32K | attention | 77.3%, 22.35 / 5.04 = **4.44x**, qualifies | 70.8%, **3.17x**, qualifies |
+| 32K | dense multiplies | 22.6%, **1.59x**, **fails the share test** | 28.7%, **1.58x**, qualifies |
+| 32K | quantization + other | 0.3%, closed | 1.3%, closed |
+
+The paired tile takes the 8K request from 15.291 to 13.964 s (−8.7 percent) and the 32K request from 153.465 to 119.807 s (−21.9 percent). At 32K it removes about 34 s of attention while the multiply time stays at 34.6 to 34.4 s; its 28.7 percent share is the same multiply cost over the smaller total, not new multiply work. The multiply headroom is only 1.58x, and most of the remaining multiply rate depends on PR 465's 16-bit copies, which this build already uses. No new kernel is ordered by this receipt; the decision is the room's.
+
+Raw rows and scripts: `receipts/plan-001/m2-ultra/roofline/` (`run8k.sh`, `run32k.sh`, per-arm JSON with both request latencies and answers, `*-work.jsonl`, `f16-peak.log`). Re-run requires the scratch build above and `lockf -t 7200 /tmp/qween-gpu.lock bash run8k.sh` / `run32k.sh`; the peak test is `cargo test --release --locked -p kernels --test f16_peak -- --nocapture` in that worktree.
