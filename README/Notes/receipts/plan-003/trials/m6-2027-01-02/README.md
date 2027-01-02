@@ -58,12 +58,26 @@ Source `kv-repeat/` at `22a6ef53`, same Qwen35 24Q/4KV/HD256/16-layer geometry, 
 
 M6 ordering differs from M5: R=6 is fastest here, while R=3 already removes 64.5% of the R=1 scan. This is kernel-isolated evidence only. A full-step R=6 candidate requires its own opt-in diagnostic build, parity, pressure and replay checks; the published R3 patch only covers R=3.
 
+A follow-up run replaced the KV-prefetch variants with no-prefetch R=2/R=3/R=6 kernels. Console output is preserved in `kv-repeat/nopref-run.log`:
+
+| kernel | R | GPU ms median | min–max ms |
+|---|---:|---:|---:|
+| `kv_r1_nopref` | 1 | 81.629 | 81.189–82.437 |
+| `kv_r2` | 2 | 42.528 | 41.756–44.395 |
+| `kv_r3` | 3 | 28.208 | 27.940–28.805 |
+| `kv_r6` | 6 | 19.934 | 19.878–19.979 |
+| `kv_r2_nopref` | 2 | 42.197 | 41.395–45.257 |
+| `kv_r3_nopref` | 3 | 27.956 | 27.771–28.381 |
+| `kv_r6_nopref` | 6 | 19.890 | 19.820–19.986 |
+
+The run's final JSON write failed because the output directory was not created, so the table above is the console result, not a replacement raw-rep JSON. Removing V-prefetch changes the medians by well under 1%; R=6 remains the M6 leader.
+
 ## Full-step Q4 R1/R3 status
 
 No valid full-step result is published for this 32 GB host.
 
 - The first ABBA attempt used a 15.65 GiB in-memory sidecar at CAP=49152. It reached pressure 4 after sidecar load and more than 600,000 new swapout pages in the first arm.
-- A file-backed sidecar rerun reduced resident process memory, but still recorded pressure 2 and roughly 100,000 additional swapout pages during the first prefill (about 1.6 GB of swap writes).
+- A file-backed sidecar rerun reduced resident process memory, but still recorded pressure 2 and 219,069 additional swapout pages before the 20,480-token chunk (about 3.34 GiB of swap writes).
 - Both runs were stopped under the coordinator's stability rule before completing an R1/R3 comparison. Their partial logs remain in scratch (`tmp/p003-m6/r3-runtime/`, `tmp/p003-m6/r3-runtime-file/`) and are excluded from this receipt. No full-step timing or parity claim is made on M6.
 
 The isolated transform, prefill-tile and repeated-KV results above ran without the 16.8 GB sidecar and are the M6 evidence for this round.
