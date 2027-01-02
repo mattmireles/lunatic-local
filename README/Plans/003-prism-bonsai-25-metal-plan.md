@@ -35,7 +35,8 @@ The owner started one lead per Mac. Coordinate in Borg room `lunatic-local-plan-
 ### Decision checkpoints
 
 - [x] Confirm one lead per host, resolve duplicate host ownership and publish the Q4 identity in Borg.
-- [ ] Collect pull acknowledgements and first control receipts for each Mac.
+- [x] Verify all five leads read `6c44eedb`. [Pull acknowledgements and shared inputs](../Notes/receipts/plan-003/trials/README.md) distinguish a branch merge from an isolated read.
+- [ ] Verify the first independent control receipts for each Mac.
 - [ ] Verify the M6 host prototype against independent M1 reference and malformed-input results.
 - [ ] Reconcile replicated M2/M4 decode and memory results and M5/M6 prefill results. Keep negative results.
 - [ ] Recalculate each chip's 32K budget with the best parity-preserving Q4 schedule. Record the decision before building a vertical slice. The production gates below remain unchanged.
@@ -51,7 +52,9 @@ The owner started one lead per Mac. Coordinate in Borg room `lunatic-local-plan-
 
 **Why attention comes first.** At 32K on M5 Ultra, the 6.51 ms budget leaves 5.11 ms after the 1.40 ms transform cost. Reading the 5,599,641,600 folded weight bytes once in that time requires 1,096 GB/s, 99.7% of the measured stream rate. That leaves almost no room for decoding trits, activations or dispatches. Reduce the remaining work and fuse shared transforms before tuning individual dot products.
 
-**Reopen only on evidence.** At 32K compute `projection budget = measured Q4 wall ms / 1.5 − measured remaining ms` on the best parity-preserving schedule. Include shared rotations, all 401 projections, head, attention and recurrent state once. Require the count-weighted candidate to fit, check the secondary subtraction estimate and show a credible advantage over the same Bonsai weights in Prism. A passing estimate licenses a thin vertical slice, never a speed claim. If only one chip passes, restrict the experiment to it. Keep the production two-chip gate. If the obstacle is attention, fix and remeasure both baselines before scoring weight kernels.
+**Reopen only on evidence.** Keep the original 1.5× Q4 screen above. To also beat Prism at 32K, use `min(Q4 wall ms / 1.5, Prism Bonsai wall ms) − remaining ms`. The [two comparisons together](../Notes/receipts/plan-003/trials/README.md#time-available-for-projections) leave **−0.25 ms on M2 stage 4, 19.48 ms on M4 and 1.57 ms on M5**. Prioritize shared KV loads and other work outside the main projections on the Ultras. Test all eight decode shapes on M4. A faster FFN alone cannot establish a win.
+
+Use the best parity-preserving Q4 schedule and remeasure both baselines after shared changes. Count shared rotations, all 401 projections including the head, attention and recurrent state once. Replace the retained Q4 alpha/beta cost with the measured FP32 cost for Bonsai. Check the secondary subtraction estimate, then repeat on the cached suffix with its own state. A credible win over both baselines licenses a thin vertical slice only on the passing chip. Keep the production two-chip gate.
 
 ### Phase 0B — Test the optimizations that have worked elsewhere
 
