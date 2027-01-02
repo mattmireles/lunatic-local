@@ -325,8 +325,8 @@ step; [receipt](receipts/plan-003/trials/m2-2027-01-02/decode-step-sweep-32k.jso
 | Part | ms | Share |
 | --- | ---: | ---: |
 | Fused gated decode attention over the context, 16 dispatches | 26.0 | 38% |
-| Weight projections, alpha and beta matvecs, argmax | about 31 | 46% |
-| Elementwise and other fixed kernels | about 11 | 16% |
+| Weight matvecs drained on their own | 42.2 | |
+| Weight matvecs, alpha and beta, argmax and other kernels, by subtraction | about 41.8 | 62% |
 
 The attention reads 2.1 GB of keys and values per token, 2.8 ms at this chip's 757 GB/s if each byte were read once,
 so it runs at about nine times that. Measured end to end from one saved 32K state
@@ -338,6 +338,10 @@ first 16 of them equal to the reference tokens. The fused and split kernels redu
 logits differ (cosine 0.998141), so this is a candidate for a separate default, not a parity-preserving swap. In the isolated harness three heads per warp is fastest at 32 splits
 (3.80 ms); one head per warp takes 7.47 ms and six heads 15.30 ms at the same split count
 ([receipt](receipts/plan-003/trials/m2-2027-01-02/kv-split-count-sweep-m2.jsonl)).
+Through the server itself, with a 34,540-token coding prompt at a 49,152-token context and prompt-lookup
+speculation on, the same kernel decodes 14 percent faster after the prompt (14.0 against 12.2 tokens a second) and
+17 percent faster on the cached follow-up (19.2 against 16.4), with first-token latency unchanged
+([receipt](receipts/plan-003/trials/m2-2027-01-02/README.md)).
 
 ## Issue: A long prompt's prefill is not always repeatable — Active
 

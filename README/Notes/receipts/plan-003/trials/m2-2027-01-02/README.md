@@ -209,3 +209,28 @@ tokens 110 to 123 s against 172.5 s, but the copy path is not reliable at this w
 some runs end in a different state (one with a different top-1), while the stock build repeats byte for byte. The
 default scope is unaffected (Qwen3.5-4B with and without copies byte-identical at 8,192 and 28,672 tokens). Rejected
 for this width; [details](prefill-f16-copies/README.md).
+
+### Real-surface retest through `serve` (`same-state-r3/http-*`, `serve-*.log`)
+
+The candidate patch built into `lunatic-local` from `d3a4629e` (binary `7b16dd7e283fb9bf…`), `serve --ctx 49152
+--slots 1` on the M2 Ultra, four arms in A-B-B-A order under the GPU lock with the staged monitor. Each arm sent a
+streamed `/v1/chat/completions` request with a 34,540-token coding prompt (`temperature` 0, `max_tokens` 128) and then
+a follow-up turn on the same conversation (`max_tokens` 64). A is the stock engine with `LUNATIC_ATTN_STAGE=8`; B sets
+`LUNATIC_ATTN_R3=1` and `LUNATIC_ATTN_SPLIT=32`. The server's own `lunatic: done` lines supply the numbers
+([summary](same-state-r3/http-summary.json)):
+
+| Arm | First-token latency, 34,540 new tokens | Decode, 128 tokens | Follow-up turn, 34,538 cached tokens |
+| --- | ---: | ---: | ---: |
+| A stock stage 8, run 1 | 242.8 s | 12.24 tok/s | 16.40 tok/s, first token 1.9 s |
+| B split, three heads per warp, run 1 | 239.9 s | 13.97 tok/s | 19.16 tok/s, first token 1.9 s |
+| B split, three heads per warp, run 2 | 231.9 s | 14.02 tok/s | 19.15 tok/s, first token 1.9 s |
+| A stock stage 8, run 2 | 239.5 s | 12.24 tok/s | 16.36 tok/s, first token 1.9 s |
+
+- Through the server the candidate decodes **14 percent faster** after the long prompt (12.24 against 14.0 tok/s) and
+  **17 percent faster** on the cached follow-up (16.4 against 19.2 tok/s); first-token latency is unchanged within
+  run-to-run spread (231.9 to 242.8 s). The server decodes with prompt-lookup speculation on, which is why the gain is
+  smaller than the 37 percent of plain single-token steps measured from one saved state.
+- The prefix cache works in both arms (34,538 of 34,557 tokens cached on the follow-up). Pressure stayed 1 with swap
+  counters unchanged; host wired peak 29.7 GiB.
+- The client captured no answer text from the stream in this run, so the two arms' answers were not compared here;
+  the same-state test above is the output check for this kernel.
