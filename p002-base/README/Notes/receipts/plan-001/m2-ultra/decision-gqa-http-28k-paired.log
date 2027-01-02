@@ -1,0 +1,7 @@
+nd-http workspace pair=1 cap=256/32/32 bytes=59508888
+serving on 127.0.0.1:58667 (ctx 8192, metal4 (nemotron-decision); /v1/completions, /v1/chat/completions, /v1/responses, /v1/messages, /v1/messages/count_tokens, /v1/decisions, /v1/systemone)
+lunatic-local serve: http://127.0.0.1:58667 (/v1/completions, /v1/chat/completions, /v1/responses, /v1/messages, /v1/messages/count_tokens, /v1/decisions, /v1/systemone)
+lunatic: request 1798796177668 /v1/systemone agent=Python-urllib/3.9
+nd-http workspace pair=1 cap=28672/32/32 bytes=6577570968
+nd-http dispatch n_tok=28197 n_segs=9 n_ro=8 allocated=11523627080
+lunatic-local serve: received shutdown signal, flushing MoE profile & kv snapshot, exiting cleanly...

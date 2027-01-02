@@ -1,0 +1,158 @@
+[package]
+name = "lunatic-local"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "lunatic_local"
+path = "src/lib.rs"
+
+[features]
+default = ["vulkan"]
+vulkan = ["dep:vk", "dep:kernels", "model/vulkan", "serve/vulkan", "lunatic-asr/vulkan", "lunatic-tts/vulkan"]
+metal = ["vulkan", "model/metal", "serve/metal", "lunatic-asr/metal", "lunatic-tts/metal"]
+cuda = ["serve/cuda", "dep:cuda", "cuda/cuda", "lunatic-asr/cuda", "lunatic-tts/cuda"]
+cpu = ["lunatic-asr", "lunatic-tts"]
+
+[[bin]]
+name = "m_batch_probe"
+path = "src/bin/m_batch_probe.rs"
+required-features = ["vulkan"]
+
+[[bin]]
+name = "lunatic-local"
+path = "src/main.rs"
+
+[[bin]]
+name = "perf_inkling"
+path = "src/bin/perf_inkling.rs"
+
+[[bin]]
+name = "perf_qwen4"
+path = "src/bin/perf_qwen4.rs"
+
+[[bin]]
+name = "qwen4_divergence"
+path = "src/bin/qwen4_divergence.rs"
+required-features = ["vulkan"]
+
+[[bin]]
+name = "perf_flint"
+path = "src/bin/perf_flint.rs"
+
+[[bin]]
+name = "perf_glimmer_xe"
+path = "src/bin/perf_glimmer_xe.rs"
+required-features = ["vulkan"]
+
+[[bin]]
+name = "perf_glimmer"
+path = "src/bin/perf_glimmer.rs"
+
+[[bin]]
+name = "perf_glimmer_cuda"
+path = "src/bin/perf_glimmer_cuda.rs"
+required-features = ["cuda"]
+
+[[bin]]
+name = "perf_nemotron"
+path = "src/bin/perf_nemotron.rs"
+
+[[bin]]
+name = "perf_hy"
+path = "src/bin/perf_hy.rs"
+
+[[bin]]
+name = "perf_qwen35"
+path = "src/bin/perf_qwen35.rs"
+
+[[bin]]
+name = "perf_nemochonk"
+path = "src/bin/perf_nemochonk.rs"
+
+[[bin]]
+name = "perf_glm5"
+path = "src/bin/perf_glm5.rs"
+required-features = ["cuda"]
+
+[[bin]]
+name = "perf_tts"
+path = "src/bin/perf_tts.rs"
+required-features = ["lunatic-tts", "lunatic-asr"]
+
+[[bin]]
+name = "perf_diar"
+path = "src/bin/perf_diar.rs"
+
+[[bin]]
+name = "perf_voice_id"
+path = "src/bin/perf_voice_id.rs"
+required-features = ["lunatic-asr"]
+
+[[bin]]
+name = "cpu_gemv"
+path = "src/bin/cpu_gemv.rs"
+required-features = ["vulkan"]
+
+[[bin]]
+name = "ctx_probe"
+path = "src/bin/ctx_probe.rs"
+required-features = ["vulkan"]
+
+[[bin]]
+name = "flag_probe"
+path = "src/bin/flag_probe.rs"
+required-features = ["vulkan"]
+
+[[bin]]
+name = "lane_bisect"
+path = "src/bin/lane_bisect.rs"
+required-features = ["vulkan"]
+
+[[bin]]
+name = "memprobe"
+path = "src/bin/memprobe.rs"
+required-features = ["vulkan"]
+
+[[bin]]
+name = "perf_graph"
+path = "src/bin/perf_graph.rs"
+required-features = ["vulkan"]
+
+[[bin]]
+name = "perf_mtp"
+path = "src/bin/perf_mtp.rs"
+required-features = ["vulkan"]
+
+[[bin]]
+name = "perf_verify"
+path = "src/bin/perf_verify.rs"
+required-features = ["vulkan"]
+
+[dependencies]
+lunatic-asr = { path = "../lunatic-asr", default-features = false, optional = true }
+lunatic-tts = { path = "../lunatic-tts", default-features = false, optional = true }
+libc.workspace = true
+anyhow.workspace = true
+cuda = { path = "../cuda", optional = true }
+gguf = { path = "../gguf" }
+quant = { path = "../quant" }
+model = { path = "../model", default-features = false }
+sidecar = { path = "../sidecar" }
+kernels = { path = "../kernels", optional = true }
+vk = { path = "../vk", optional = true }
+serve = { path = "../serve", default-features = false }
+serde_json.workspace = true
+tokenizer = { path = "../tokenizer" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "io-util", "process", "signal", "sync", "time"] }
+hyper = { version = "1", features = ["http1", "server", "client"] }
+bytes = "1"
+http-body-util = "0.1"
+hyper-util = { version = "0.1", features = ["tokio"] }
+half.workspace = true
+yaml-rust2 = { version = "0.11", default-features = false }
+
+[dev-dependencies]
+tempfile.workspace = true

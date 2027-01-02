@@ -1,0 +1,17 @@
+
+running 1 test
+test decision_alias_workspace_probe ... alias=false rows=2302 cap=2560 hidden_values=4096 hidden=8ca3e2a1ae44caf7170651487276038d48d3e06bc27a57d478a816f78ef645ef label_logits=4 logits=912136b909b4f4e55d56456cbae1ad3e2c4b23fee3b4dbc6c00ed1ae0fc18184 ws_actual=351026328 ws32k=1712198808 ws100k=4741672728 ms=29639.181
+alias=false rows=2144 cap=2560 hidden_values=32768 hidden=073b11dd29eedcbaa2177bb8151b2a72dd1ea7674d4e3728e415e23a121433aa label_logits=32 logits=ef09349d1952c5aebebd0b9190831de941a77d450f422b5b225c4161b07e0793 ws_actual=351026328 ws32k=1712198808 ws100k=4741672728 ms=24033.445
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 55.82s
+
+
+running 1 test
+test decision_alias_workspace_probe ... unsafe partitions rejected before allocation: gap and overlap
+alias=true rows=2302 cap=2560 hidden_values=4096 hidden=8ca3e2a1ae44caf7170651487276038d48d3e06bc27a57d478a816f78ef645ef label_logits=4 logits=912136b909b4f4e55d56456cbae1ad3e2c4b23fee3b4dbc6c00ed1ae0fc18184 ws_actual=321666200 ws32k=1435374744 ws100k=3914084120 ms=29791.633
+alias=true rows=2144 cap=2560 hidden_values=32768 hidden=073b11dd29eedcbaa2177bb8151b2a72dd1ea7674d4e3728e415e23a121433aa label_logits=32 logits=ef09349d1952c5aebebd0b9190831de941a77d450f422b5b225c4161b07e0793 ws_actual=321666200 ws32k=1435374744 ws100k=3914084120 ms=24078.273
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 54.43s
+

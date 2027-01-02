@@ -1,0 +1,98 @@
+diff --git a/crates/model/src/nemotron_decision_gpu.rs b/crates/model/src/nemotron_decision_gpu.rs
+index d26b2bf5..6d5d3120 100644
+--- a/crates/model/src/nemotron_decision_gpu.rs
++++ b/crates/model/src/nemotron_decision_gpu.rs
+@@ -190,6 +190,24 @@ fn workspace_tile_tokens(cap_n: usize) -> usize {
+     if cfg!(target_os = "macos") && cap_n > 2048 { 1024 } else { cap_n }
+ }
+ 
++fn scratch_attention_alias(gpu: &Gpu, cap_n: usize) -> bool {
++    cfg!(target_os = "macos")
++        && gpu.apple_family() == 7
++        && workspace_tile_tokens(cap_n) < cap_n
++        && std::env::var("LUNATIC_ND_SCRATCH_ALIAS").as_deref() == Ok("1")
++}
++
++fn query_rows_partition(segments: &[DecisionSegment], n_tok: usize) -> bool {
++    let mut end = 0;
++    for s in segments {
++        if s.q_start != end || s.q_end < s.q_start {
++            return false;
++        }
++        end = s.q_end;
++    }
++    end as usize == n_tok
++}
++
+ fn whole_row_strides(e: usize, q: usize, kv: usize) -> [u64; 7] {
+     [e as u64 * 4, e as u64 * 2, q as u64 * 2, kv as u64 * 2, kv as u64 * 2, q as u64 * 2, 4]
+ }
+@@ -240,11 +258,26 @@ pub fn estimate_workspace_bytes_for_dims(
+     kv_dim: usize,
+     n_ff: usize,
+     use_i8: bool,
++) -> u64 {
++    estimate_workspace_bytes_with_alias(cap_n, cap_segs, cap_b, n_embd, q_dim, kv_dim, n_ff, use_i8, false)
++}
++
++fn estimate_workspace_bytes_with_alias(
++    cap_n: usize,
++    cap_segs: usize,
++    cap_b: usize,
++    n_embd: usize,
++    q_dim: usize,
++    kv_dim: usize,
++    n_ff: usize,
++    use_i8: bool,
++    alias: bool,
+ ) -> u64 {
+     let n = |x: usize, y: usize| x.saturating_mul(y);
+     let tile_n = workspace_tile_tokens(cap_n);
+     let mut total = 0u64;
+-    for stride in whole_row_strides(n_embd, q_dim, kv_dim) {
++    let [h, xn, q, k, v, attn, pos] = whole_row_strides(n_embd, q_dim, kv_dim);
++    for stride in [h, xn, q, k, v, pos].into_iter().chain((!alias).then_some(attn)) {
+         total = total.saturating_add(ws_row_bytes(cap_n, stride));
+         if tile_n < cap_n {
+             total = total.saturating_add(ws_row_bytes(tile_n, stride));
+@@ -287,7 +320,7 @@ pub fn estimate_workspace_bytes(
+     cap_segs: usize,
+     cap_b: usize,
+ ) -> u64 {
+-    estimate_workspace_bytes_for_dims(
++    estimate_workspace_bytes_with_alias(
+         cap_n,
+         cap_segs,
+         cap_b,
+@@ -296,6 +329,7 @@ pub fn estimate_workspace_bytes(
+         cfg.kv_dim() as usize,
+         cfg.n_ff as usize,
+         decider_int8(gpu),
++        scratch_attention_alias(gpu, cap_n),
+     )
+ }
+ 
+@@ -677,7 +711,11 @@ impl NdWorkspace {
+         let q = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, qs)?;
+         let k = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, ks)?;
+         let v = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, vs)?;
+-        let attn = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, ats)?;
++        let attn = if scratch_attention_alias(gpu, cap_n) {
++            q
++        } else {
++            NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, ats)?
++        };
+         let pos = NdRows::alloc(&mut bufs, gpu, cap_n, tile_n, ps)?;
+         let i_sub = alloc_f32(&mut bufs, gpu, tile_n * e)?;
+         let i_q32 = alloc_f32(&mut bufs, gpu, tile_n * qd)?;
+@@ -1301,6 +1339,10 @@ impl NemotronDecisionGpu {
+ 
+         let old = (self.ws.cap_n, self.ws.cap_segs, self.ws.cap_b);
+         let new = self.checked_workspace_growth(gpu, old, (n_tok, n_segs, n_ro))?;
++        if scratch_attention_alias(gpu, new.0) {
++            // Full coverage matters as well as disjoint writes. The post tile reads every row.
++            anyhow::ensure!(query_rows_partition(segments, n_tok), "aliased attention needs a sorted full query partition");
++        }
+         if new != old {
+             let (old_n, old_segs, old_b) = old;
+             let (new_n, new_segs, new_b) = new;

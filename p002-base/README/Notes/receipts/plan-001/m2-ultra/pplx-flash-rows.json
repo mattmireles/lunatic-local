@@ -1,0 +1,188 @@
+[
+ {
+  "ctx": 32768,
+  "layout": "default",
+  "ready_s": 0.79,
+  "footprint_after_load_mb": 128,
+  "first_request_s": 0.571,
+  "input_tokens": 375,
+  "q1": {
+   "latency_s": [
+    0.338
+   ],
+   "median_s": 0.338,
+   "correct": "1/1",
+   "usage": {
+    "input_tokens": 375,
+    "output_tokens": 0
+   },
+   "answers": {
+    "billed_city": {
+     "choice": "Tbilisi"
+    }
+   }
+  },
+  "q8": {
+   "latency_s": [
+    2.559
+   ],
+   "median_s": 2.559,
+   "correct": "8/8",
+   "usage": {
+    "input_tokens": 3033,
+    "output_tokens": 0
+   },
+   "answers": {
+    "billed_city": {
+     "choice": "Tbilisi"
+    },
+    "seen_h9177": {
+     "noul": 0.999421
+    },
+    "seen_zz000": {
+     "noul": 0.000308
+    },
+    "city_a4107": {
+     "choice": "Tallinn"
+    },
+    "amount_d8145": {
+     "score": 1.999001
+    },
+    "count_cities": {
+     "score": 1.992912
+    },
+    "city_f3028": {
+     "choice": "Pune"
+    },
+    "seen_e5190": {
+     "noul": 0.999498
+    }
+   }
+  },
+  "footprint_peak_mb": 357
+ },
+ {
+  "ctx": 32768,
+  "layout": "default",
+  "ready_s": 0.78,
+  "footprint_after_load_mb": 128,
+  "first_request_s": 9.1,
+  "input_tokens": 9081,
+  "q1": {
+   "latency_s": [
+    8.847
+   ],
+   "median_s": 8.847,
+   "correct": "1/1",
+   "usage": {
+    "input_tokens": 9081,
+    "output_tokens": 0
+   },
+   "answers": {
+    "billed_city": {
+     "choice": "Tbilisi"
+    }
+   }
+  },
+  "q8": {
+   "latency_s": [
+    70.155
+   ],
+   "median_s": 70.155,
+   "correct": "8/8",
+   "usage": {
+    "input_tokens": 72681,
+    "output_tokens": 0
+   },
+   "answers": {
+    "billed_city": {
+     "choice": "Tbilisi"
+    },
+    "seen_h9177": {
+     "noul": 0.999543
+    },
+    "seen_zz000": {
+     "noul": 0.000176
+    },
+    "city_a4107": {
+     "choice": "Tallinn"
+    },
+    "amount_d8145": {
+     "score": 1.999067
+    },
+    "count_cities": {
+     "score": 1.95786
+    },
+    "city_f3028": {
+     "choice": "Pune"
+    },
+    "seen_e5190": {
+     "noul": 0.999561
+    }
+   }
+  },
+  "footprint_peak_mb": 2687
+ },
+ {
+  "ctx": 32768,
+  "layout": "default",
+  "ready_s": 1.05,
+  "footprint_after_load_mb": 128,
+  "first_request_s": 48.96,
+  "input_tokens": 29649,
+  "q1": {
+   "latency_s": [
+    48.31
+   ],
+   "median_s": 48.31,
+   "correct": "1/1",
+   "usage": {
+    "input_tokens": 29649,
+    "output_tokens": 0
+   },
+   "answers": {
+    "billed_city": {
+     "choice": "Tbilisi"
+    }
+   }
+  },
+  "q8": {
+   "latency_s": [
+    382.493
+   ],
+   "median_s": 382.493,
+   "correct": "8/8",
+   "usage": {
+    "input_tokens": 237225,
+    "output_tokens": 0
+   },
+   "answers": {
+    "billed_city": {
+     "choice": "Tbilisi"
+    },
+    "seen_h9177": {
+     "noul": 0.999458
+    },
+    "seen_zz000": {
+     "noul": 0.00018
+    },
+    "city_a4107": {
+     "choice": "Tallinn"
+    },
+    "amount_d8145": {
+     "score": 1.999058
+    },
+    "count_cities": {
+     "score": 1.584602
+    },
+    "city_f3028": {
+     "choice": "Pune"
+    },
+    "seen_e5190": {
+     "noul": 0.999529
+    }
+   }
+  },
+  "footprint_peak_mb": 4574
+ }
+]

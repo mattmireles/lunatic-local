@@ -1,0 +1,5 @@
+{"enabled": 0, "turn": 1, "ttft_ms": 59106.969582964666, "wall_ms": 59902.70454098936, "answer_sha256": "e6a329281d06d925c395778db62d7e142817b4856c76c842610323a354b3bbc8", "finish": "stop", "prompt_tokens": 7367, "cached_tokens": 0, "completion_tokens": 8}
+{"enabled": 0, "turn": 2, "ttft_ms": 7473.862499988172, "wall_ms": 8540.707167005166, "answer_sha256": "15f9c7e2a96fe98c9b69e42b6b1246281c9df81516efaaf89fe7d8270c4bc809", "finish": "stop", "prompt_tokens": 8026, "cached_tokens": 7363, "completion_tokens": 13}
+{"enabled": 1, "turn": 1, "ttft_ms": 55671.043334004935, "wall_ms": 56461.13404200878, "answer_sha256": "e6a329281d06d925c395778db62d7e142817b4856c76c842610323a354b3bbc8", "finish": "stop", "prompt_tokens": 7367, "cached_tokens": 0, "completion_tokens": 8}
+{"enabled": 1, "turn": 2, "ttft_ms": 6814.6152080153115, "wall_ms": 7832.152041024528, "answer_sha256": "15f9c7e2a96fe98c9b69e42b6b1246281c9df81516efaaf89fe7d8270c4bc809", "finish": "stop", "prompt_tokens": 8026, "cached_tokens": 7363, "completion_tokens": 13}
+same-binary pair: both reply hashes, finish reasons, prompt/output counts and cached tokens exact

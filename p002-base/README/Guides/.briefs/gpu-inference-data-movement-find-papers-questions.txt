@@ -1,0 +1,3 @@
+Which primary papers quantify GPU batch-one or small-batch LLM inference limits with measured memory traffic, low-bit dequantization, occupancy or dispatch, especially on Apple Silicon and unified memory GPUs?
+Which papers reduce target or draft traffic per emitted token through multi-row or tree verification, prompt lookup, GPU sampling, MoE expert reuse or exact hybrid recurrent rollback, with algorithmic detail or measured costs?
+Which papers demonstrate shared-prefix caching, recurrent state checkpoints, segmented or chunked prefill and scheduling for hybrid or transformer serving with concrete isolation mechanisms or TTFT and inter-token latency evidence?

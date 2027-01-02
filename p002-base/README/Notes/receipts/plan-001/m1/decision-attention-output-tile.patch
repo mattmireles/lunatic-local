@@ -1,0 +1,32 @@
+diff --git a/crates/vk/metal_shaders/nemotron_decision_attn.metal b/crates/vk/metal_shaders/nemotron_decision_attn.metal
+index afcf1703..0d72c59d 100644
+--- a/crates/vk/metal_shaders/nemotron_decision_attn.metal
++++ b/crates/vk/metal_shaders/nemotron_decision_attn.metal
+@@ -51,8 +51,9 @@ struct Pc {
+     uint n_head;
+     uint n_kv;
+     uint n_segs;
+-    uint pad;
++    uint out_start;
+     float scale;
++    uint out_end;
+ };
+ 
+ kernel void main0(
+@@ -392,13 +393,13 @@ kernel void main0(
+         uint r_sub = lane >> 2u;
+         uint p2    = lane & 3u;
+         uint r     = r0 + r_sub;
+-        if (r < q_len) {
+-            uint tok = q_start + r;
++        uint tok = q_start + r;
++        if (r < q_len && tok >= pc.out_start && tok < pc.out_end) {
+             float inv_l = (sh_l[r] > 0.0f) ? (1.0f / sh_l[r]) : 0.0f;
+             float v0 = sg_stg[r_sub * 8u + p2 * 2u + 0u] * inv_l;
+             float v1 = sg_stg[r_sub * 8u + p2 * 2u + 1u] * inv_l;
+             uint col2 = (d0 + j * 8u + p2 * 2u) >> 1u;
+-            b3u[(tok * pc.n_head + h) * HD2 + col2] = as_type<uint>(half2(half(v0), half(v1)));
++            b3u[((tok - pc.out_start) * pc.n_head + h) * HD2 + col2] = as_type<uint>(half2(half(v0), half(v1)));
+         }
+         simdgroup_barrier(mem_flags::mem_threadgroup);
+     }

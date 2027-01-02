@@ -1,0 +1,11 @@
+
+running 1 test
+test decision_readout_tiles_probe ... q1-4k: tokens=4096 tiles=[128, 1] times_ms=[[404.8490416680579, 410.56566146289697], [3.522473962220829, 3.543984377756715]] exact_retained_words=65536
+q8-isolated: tokens=4000 tiles=[128, 8] times_ms=[[48.55546874750871, 48.64274999999907], [3.487135414616205, 4.000838540378027]] exact_retained_words=327680
+q8-shared-no: tokens=4096 tiles=[134, 8] times_ms=[[397.6472447902779, 400.40755207883194], [25.39565625193063, 25.582786460290663]] exact_retained_words=180224
+q8-shared-all: tokens=4096 tiles=[134, 8] times_ms=[[412.3176770808641, 415.1980625028955], [25.02480729162926, 24.98445833043661]] exact_retained_words=180224
+arbitrary-readouts: tokens=131 tiles=[4, 4] times_ms=[[0.5287552121444605, 0.5403281247708946], [0.5516718811122701, 0.5521145794773474]] exact_retained_words=256000
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.83s
+

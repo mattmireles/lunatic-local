@@ -1,0 +1,172 @@
+diff --git a/crates/model/src/nemotron_decision_gpu.rs b/crates/model/src/nemotron_decision_gpu.rs
+index 6b50bde8..6d566317 100644
+--- a/crates/model/src/nemotron_decision_gpu.rs
++++ b/crates/model/src/nemotron_decision_gpu.rs
+@@ -476,7 +476,8 @@ struct NdWorkspace {
+     i_ro_f32: usize,
+     pipes: Vec<Pipe>,
+     steps: Vec<OpTemplate>,
+-    cached_key: Option<(u32, u32, u32, u32)>,
++    pair_attn: Option<usize>,
++    cached_key: Option<(u32, u32, u32, u32, bool)>,
+     /// Chained (watchdog-sized) submissions rather than one giant command buffer: a single queue
+     /// submit longer than the Xe (~5 s) or amdgpu (~2 s) job watchdog resets the device.
+     cached_cmd: Option<RecordedChain>,
+@@ -806,6 +807,21 @@ impl NdWorkspace {
+             });
+         }
+ 
++        let mut pair_attn = None;
++        #[cfg(all(test, target_os = "macos"))]
++        if std::env::var_os("NEMOTRON_DECISION_GQA_PROBE").is_some()
++            && hd == 128 && nh == 32 && nkv == 8
++        {
++            let src = include_str!("../tests/decision_gqa_share_candidate.metal")
++                .replace("[[buffer(30)]]", "[[buffer(5)]]");
++            pair_attn = Some(pipes.len());
++            pipes.push(gpu.native_pipe(
++                &src,
++                &[&bufs[i_q16], &bufs[i_k16], &bufs[i_v16], &bufs[i_attn16], &bufs[i_segs]],
++                20,
++                384,
++            )?);
++        }
+         let ws = Self {
+             cap_n,
+             cap_segs,
+@@ -818,6 +834,7 @@ impl NdWorkspace {
+             i_ro_f32,
+             pipes,
+             steps,
++            pair_attn,
+             cached_key: None,
+             cached_cmd: None,
+         };
+@@ -833,8 +850,14 @@ impl NdWorkspace {
+         max_q_tiles: u32,
+         n_segs: u32,
+         n_ro: u32,
++        pair: bool,
+     ) -> Result<()> {
+-        let key = (n_tok, max_q_tiles, n_segs, n_ro);
++        let pair_pipe = if pair {
++            Some(self.pair_attn.context("paired scratch attention was not built")?)
++        } else {
++            None
++        };
++        let key = (n_tok, max_q_tiles, n_segs, n_ro, pair);
+         if self.cached_key != Some(key) {
+             let mut pushes = Vec::with_capacity(self.steps.len());
+             let mut meta = Vec::with_capacity(self.steps.len());
+@@ -906,7 +929,8 @@ impl NdWorkspace {
+                             scale: attn_scale,
+                         };
+                         pushes.push(bytemuck::bytes_of(&pc).to_vec());
+-                        meta.push((*pi, max_q_tiles.max(1), cfg.n_head, n_segs, *bar));
++                        let grid_heads = if pair { cfg.n_head / 2 } else { cfg.n_head };
++                        meta.push((pair_pipe.unwrap_or(*pi), max_q_tiles.max(1), grid_heads, n_segs, *bar));
+                     }
+                 }
+             }
+@@ -1151,6 +1175,18 @@ impl NemotronDecisionGpu {
+         position_ids: &[u32],
+         segments: &[DecisionSegment],
+         readout_positions: &[u32],
++    ) -> Result<Vec<f32>> {
++        self.eval_readout_hidden_pair_probe(gpu, input_ids, position_ids, segments, readout_positions, false)
++    }
++
++    fn eval_readout_hidden_pair_probe(
++        &mut self,
++        gpu: &Gpu,
++        input_ids: &[u32],
++        position_ids: &[u32],
++        segments: &[DecisionSegment],
++        readout_positions: &[u32],
++        pair: bool,
+     ) -> Result<Vec<f32>> {
+         let n_tok = input_ids.len();
+         let n_segs = segments.len();
+@@ -1243,7 +1279,7 @@ impl NemotronDecisionGpu {
+         gpu.write_buf(&self.ws.bufs[self.ws.i_segs], bytemuck::cast_slice(segments))?;
+         gpu.write_buf(&self.ws.bufs[self.ws.i_ro_pos], bytemuck::cast_slice(readout_positions))?;
+ 
+-        let br = attn_br();
++        let br = if pair { 24 } else { attn_br() };
+         let max_q_tiles = segments
+             .iter()
+             .map(|s| s.q_end.saturating_sub(s.q_start).div_ceil(br))
+@@ -1252,7 +1288,7 @@ impl NemotronDecisionGpu {
+             .max(1);
+ 
+         self.ws
+-            .submit(gpu, &self.cfg, n_tok as u32, max_q_tiles, n_segs as u32, n_ro as u32)?;
++            .submit(gpu, &self.cfg, n_tok as u32, max_q_tiles, n_segs as u32, n_ro as u32, pair)?;
+ 
+         let mut ro_f32 = vec![0.0f32; n_ro * n_embd];
+         gpu.read_buf(&self.ws.bufs[self.ws.i_ro_f32], bytemuck::cast_slice_mut(&mut ro_f32))?;
+@@ -1319,6 +1355,64 @@ impl NemotronDecisionGpu {
+     }
+ }
+ 
++#[cfg(all(test, target_os = "macos"))]
++mod gqa_shared_probe {
++    use super::*;
++    use crate::nemotron_decision::{pack_decision_batch, DecisionAttnLayoutKind as Layout};
++    use std::sync::atomic::Ordering;
++    use std::time::Instant;
++
++    #[test]
++    fn gqa_pair_real_q4km() -> Result<()> {
++        let gpu = Gpu::new()?;
++        let model = std::path::PathBuf::from(std::env::var("NEMOTRON_DECISION_GGUF")?);
++        let g = Gguf::open(&model)?;
++        let cfg = NemotronDecisionConfig::from_gguf(&g)?;
++        let sc = Sidecar::open(&model.with_extension("qsc"))?;
++        let mut eng = NemotronDecisionGpu::new(&g, &cfg, &sc, &gpu)?;
++        let labels = read_decision_output_rows(&g, &cfg, &[1065, 1066, 1067, 1068])?;
++        let d = cfg.n_embd as usize;
++        let score = |h: &[f32]| -> Vec<f32> {
++            h.chunks_exact(d)
++                .flat_map(|x| labels.chunks_exact(d).map(move |w| x.iter().zip(w).fold(0.0, |s, (&x, &w)| s + x * w)))
++                .collect()
++        };
++        let suf: Vec<Vec<u32>> = [7, 9, 13, 32, 35, 39, 41, 11].into_iter().enumerate().map(|(q, n)| {
++            (1..n).map(|i| 2221 + ((i * 61 + q * 71) % 557) as u32).chain([100]).collect()
++        }).collect();
++        let suf: Vec<_> = suf.iter().map(Vec::as_slice).collect();
++        for (name, layout, state_len, suf) in [
++            ("q1-isolated", Layout::StateSeesOwnQuestion, 1530, &suf[..1]),
++            ("q8-isolated", Layout::StateSeesOwnQuestion, 73, &suf[..]),
++            ("q8-shared", Layout::StateSeesNoQuestions, 73, &suf[..]),
++            ("unsorted-duplicate", Layout::StateSeesAllQuestions, 73, &suf[..3]),
++        ] {
++            let state: Vec<u32> = (0..state_len).map(|i| 1000 + (i * 331) % 1009).collect();
++            let (ids, pos, seg, native_ro) = pack_decision_batch(layout, &state, suf);
++            let ro = if name == "unsorted-duplicate" { vec![native_ro[1], native_ro[0], native_ro[1], native_ro[2], 3] } else { native_ro };
++            let _ = eng.eval_readout_hidden(&gpu, &ids, &pos, &seg, &ro)?;
++            let bytes = gpu.allocated.load(Ordering::Relaxed);
++            let mut arms = Vec::new();
++            for pair in [false, true, true, false] {
++                let t = Instant::now();
++                let hidden = eng.eval_readout_hidden_pair_probe(&gpu, &ids, &pos, &seg, &ro, pair)?;
++                arms.push((hidden, t.elapsed().as_secs_f64() * 1e3));
++            }
++            assert_eq!(gpu.allocated.load(Ordering::Relaxed), bytes, "{name}: GPU allocation growth");
++            let want = &arms[0].0;
++            assert!(want.iter().all(|f| f.is_finite()) && want.iter().any(|&f| f != 0.0));
++            let want_logits = score(want);
++            for (arm, (h, _)) in arms.iter().enumerate().skip(1) {
++                let hidden_diff = h.iter().zip(want).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
++                let logit_diff = score(h).iter().zip(&want_logits).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
++                anyhow::ensure!(hidden_diff == 0 && logit_diff == 0, "{name} arm {arm}: {hidden_diff}/{} hidden and {logit_diff}/{} logit words differ", want.len(), want_logits.len());
++            }
++            println!("{name}: tokens={} exact hidden={} logits={} ABBA_ms={:?}", ids.len(), want.len(), want_logits.len(), arms.iter().map(|a| a.1).collect::<Vec<_>>());
++        }
++        Ok(())
++    }
++}
++
+ #[cfg(test)]
+ mod fit_tests {
+     use super::{workspace_fits_in_heap, WORKSPACE_HEAP_MARGIN_PCT};
