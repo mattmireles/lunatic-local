@@ -4,6 +4,18 @@
 
 [Plan 003](../../../../Plans/003-prism-bonsai-25-metal-plan.md) · [Initial 32K–256K measurements and RAM floors](../../../bonsai-25-metal-benchmarks.md) · [Inputs and budget formula](README.md)
 
+## How close is Lunatic to the hardware limit at 32K?
+
+The first two timing columns compare one useful pass over 18.081 GB at measured stream bandwidth with a timed Q4 token. Their ratio estimates useful bandwidth. It does not measure DRAM utilization. The right columns ask whether a native Bonsai schedule could beat both 1.5× Q4 and the frozen Prism Bonsai time. All times are milliseconds per token.
+
+| Q4 experiment | One Q4 pass | Q4 measured | Useful bandwidth | Time left for Bonsai projections and transforms | One pass over folded weights |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| M2 Ultra stage 8 | 23.75 | 66.91 | 35.5% | 0.68 | 7.36 |
+| M4 Max split R3 | 47.92 | 62.13 | 77.1% | 22.31 | 14.84 |
+| M5 Ultra split R3 | 16.44 | 28.19 | 58.3% | 9.00 | 5.09 |
+
+On M2 the time left cannot cover a single read in this model. On M4 and M5 the 5.600 GB of projections would have to run at about **265 and 737 GB/s** after reserving the original 1.14 and 1.40 ms for transforms. This assumes the same remaining work and no extra launch cost. These are screening thresholds. The [baseline formulas and caveats](README.md#time-available-for-projections) still apply, including the 96 small projections whose format changes. The experiments have different cache capacities, and only M5 has passed the matched grouped-attention comparison against its split control without a change in either saved row and without a pressure caveat. No timing here establishes a production default.
+
 ## M2 Ultra attention staging
 
 The [paired stage 0/4/8 controls](m2-2027-01-02/README.md) compare the generic Q4 pipeline with two specialized ones at 32,000 live tokens, 262,144 slots and split off. The two stage 8 runs averaged 66.91 ms per token. That is 35.5% of measured stream bandwidth by the [one-pass model](../../../bonsai-25-metal-benchmarks.md#how-close-to-the-hardware-limit). Both branches matched the reference IDs. The two stage 8 cached endpoint rows differed (cosine 0.999883), and repeated stock runs also drifted. One stage 8 run exactly reproduced both frozen stock hashes. **Hold any default change.** Isolate the prefix state before attributing output differences to the decode schedule.
@@ -21,7 +33,7 @@ Each row uses the same Q4 binary in R1, R3, R3, R1 order with NAX attention, 32 
 | 32K / 262,144 | 27.68 → 35.47 (+28%) | 27.68 → 35.52 | 28.19 | 16.44 ms | 58.3% |
 | 64K / 65,536 | 21.24 → 32.22 (+52%) | 21.19 → 32.29 | 31.04 | 18.35 ms | 59.1% |
 
-The coordinator checked the original 248,320-float rows at both prefill endpoints and all 128 generated IDs per arm. The rows were finite and byte-identical within each length. Every ID matched the corresponding frozen Q4 sequence. No per-step logits were captured. All samples showed normal pressure and zero new swapouts. Capacity differs across rows, so compare memory only within a row.
+The coordinator checked the original 248,320-float rows at both prefill endpoints and all 128 generated IDs per arm. The rows were finite and byte-identical within each length. Every ID matched the corresponding frozen Q4 sequence. No per-step logits were captured. From prefill through cached decode all samples showed normal pressure and zero new swapouts. The replay has no pressure samples. Capacity differs across rows, so compare memory only within a row.
 
 - **Keep R3 as a diagnostic candidate.** The first branch saved 7.94 and 16.04 ms per token. Prefill and cached time to first token showed no material improvement from this switch. At 32K the earlier [NAX attention comparison](https://github.com/mattmireles/lunatic-local/tree/6a4161f85cc733156751959351e27df1ed636a65/README/Notes/receipts/plan-003/trials/m5-2027-01-02/attention) separately took prefill from 48.05 to 37.89 seconds and cached first token from 356 to 212 ms, with identical IDs and numerically close endpoints. Do not multiply those gains. Reject the [eight-split setting](https://github.com/mattmireles/lunatic-local/tree/6a4161f85cc733156751959351e27df1ed636a65/README/Notes/receipts/plan-003/trials/m5-2027-01-02/attention-decode) that changed prefix ID 32 (zero-based).
 - **Reprice both targets.** At 32K the rest of the Q4 step measured 17.29 → 9.38 ms. Against the historical 18.38 ms Prism Bonsai step and 1.5× the faster Q4, this leaves 9.00 ms for all 401 projections and shared transforms (9.22 by alternate subtraction). The original custom sum was 34.56 ms. Even the improved 64K budget is only 8.59 ms (8.83 alternate). These are prefix estimates. They still need the alpha/beta correction, a matched Prism repeat and a separate cached replay.
@@ -40,6 +52,20 @@ Compare [M5 Ultra](https://github.com/mattmireles/lunatic-local/tree/6a4161f85cc
 
 On M5 the 128-row wall sums for reference projections and the vectorized transform are 93.40 + 3.28 = 96.68 ms, close to the earlier 96.45 ms Prism projection measurement. The boundaries differ and neither is full prefill. On the separate M6 replication, the six-query group took 19.92 ms with prefetch and 19.96 without. The complete rerun supersedes the console-only first attempt. M6 full-step testing stopped on memory pressure with both anonymous and file-backed weights at 49,152 slots. Exclude both trials. Do not retry that workload without enough physical headroom.
 
+## M4 Max grouped attention
+
+The [M4 split test](https://github.com/mattmireles/lunatic-local/tree/bc14d09b575f59307e1bbd8f2d73e841fceae706/README/Notes/receipts/plan-003/trials/2027-01-02-m4-r3) at 32K with 49,152 slots and a file sidecar measured 11.20 tokens/s for split R1 and 16.09 for R3. **The incremental gain over the usual staged path was about 4%.** The same-binary reverse pair was 16.10 R3 against 15.44 staged. An earlier staged run used a different binary and supports only a cross-check. All IDs agreed. Both split variants produced identical saved rows. The cached row differed from staged (cosine 0.999994), so keep the result diagnostic.
+
+Using the average of both R3 prefixes, the Q4-only budget is 62.1345 / 1.5 − 13.51485 = 27.91 ms. The earlier Prism result tightens this to **22.31 ms** (22.40 alternate). The first independent custom measurement was 48.80 ms. A fresh portable candidate must cover the full output head, match the signed scalar oracle and charge transforms before comparison.
+
+## Portable decode projections
+
+**Reject the table kernel.** The [first M2 implementation](half-mask/README.md#signed-output-check) and its test agreed on incorrect unsigned weights. The coordinator independently checked the corrected M4 outputs against the GGUF, including every real row of the last partial head tile. Both variants passed.
+
+On [M4 with shared inputs](https://github.com/mattmireles/lunatic-local/tree/e732c97653b192eb3dbd0a0191c71902549dbcbf/README/Notes/receipts/plan-003/trials/2027-01-02-m4-gemv), the baseline GPU sum was 43.71 ms and the corrected table version took 47.31 ms. The gate/up and down projections together took 27.64 ms in the baseline and 32.74 ms in the table version. Even taking the lower median for each of eight shapes gives **41.98 ms versus 22.31 ms available** before transforms. We have yet to time that mixed schedule. The 47.17 ms figure in the receipt uses only v3's fastest dispatch for each shape.
+
+The GPU timings omit table construction and block sums. The separate synchronous wall totals were 47.34 ms for the baseline and 25.01 ms for Prism. No pressure trace was captured for this comparison. Use these runs to rule out this implementation for promotion. Do not infer sustained throughput, a physical limit or an end-to-end latency ratio from them.
+
 ## M4 Max memory at 32,000 live tokens
 
 The [M4 measurements and raw traces](https://github.com/mattmireles/lunatic-local/tree/816a8e1adf8cd9357b480f56f13a0b6d1e5700bf/README/Notes/receipts/plan-003/trials/2027-01-02-m4-memory) use 49,152 slots unless specified. Settled values below are medians of ten samples before teardown. Process and host counters overlap.
@@ -53,7 +79,14 @@ The [M4 measurements and raw traces](https://github.com/mattmireles/lunatic-loca
 The first resident Q4 run had 100 host swapouts. The repeat had zero new swapouts and normal pressure, but both arms still saw swap-ins. The 131,072-slot Q4 trial hit elevated pressure. Exclude affected results from clean memory claims. Reserving 131,072 instead of 49,152 FP16 positions alone costs 5 GiB. On Prism the wired difference was 5.25 GiB.
 
 The smaller-cache trial matched all 128 IDs but changed endpoint logits. Cached throughput increased, while cached time to first token rose from 746 to 831 ms. K-only and V-only Q8 caused large prefill slowdowns and were stopped early. **Reject releasing prefill scratch between turns** on this workload. It saved 0.168 GiB transiently, left peak and settled use unchanged and cost about 200 ms each to release and rebuild.
+
 **Retest the allocation of unused verifier and MTP graphs on an Ultra.** Skipping them for plain Q4 saved 0.771 GiB of process footprint in the initial diagnostic. The reverse-order pair on one binary confirmed 4.600 → 3.826 GiB process and 20.192 → 19.457 GiB wired growth. All 128 IDs and both saved rows matched. Pressure stayed normal, with zero new swapouts but 4 and 12 host swap-ins. Reducing prefill chunks from 512 to 256 saved only 0.090 GiB, slightly slowed prefill and changed both endpoint rows. Retain 512. Keep the speculative scratch saving provisional. Test at 256K with one schedule and identical capacity. Preserve all paths that actually require those graphs.
+
+## M1 CPU reference
+
+The [corrected CPU replay](https://github.com/mattmireles/lunatic-local/tree/630a1bf121d360c61ca2d4ed33a8a8c7ff705add/README/Notes/receipts/plan-003/trials/m1-mini) matched 64 of 64 free-running IDs on each of the 134- and 1,161-token prompts. The first logit rows had cosine 0.999995 and 0.999993 against the independent capture. This checks the Prism CPU reference. It does not qualify the Lunatic prototype or establish coding quality.
+
+The earlier 0.981511 result was invalid. [Prism's batch API](https://github.com/PrismML-Eng/llama.cpp/blob/30256a29ac568755d53fc5ee2eea3facd0a780a9/include/llama.h#L1047-L1060) rejects additions after 512 tokens at the original batch capacity. The harness ignored the failure and dropped 583 of the 1,095 prefix tokens. The corrected harness fails on the first rejected addition. With batch capacity 2,048 and microbatch 512, a single 1,095-token call and explicit 512 + 512 + 71 calls followed by the same 66 tokens produced byte-identical logits. The coordinator regenerated both input cases, verified the two reference vectors, compared the two original 248,320-float outputs and recomputed the cosine (0.999992707) and top token (328).
 
 ## Arithmetic and host readiness
 

@@ -40,6 +40,20 @@ To reproduce, build `project` in scratch with the [pinned release](../../prism/f
   ./monitor mem.csv python3 -B "$RUNNER" ./project "$GGUF" decode results
 ```
 
+## Signed output check
+
+**Reject the first M2 table kernel.** Its 48.23 ms estimate is invalid. It used the base-three digits 0, 1, 2 as weights. Its NumPy test added one to the signed digits and made the same mistake. The [independent FP64 check](m2-unsigned-failure.json) failed all eight matrices, with relative L2 error 0.352–2.222. For example, row zero of the vocabulary head was 2.02647 instead of 4.58643. The rejected scratch snapshot had SHA-256 prefixes `3b81a0f80703` (Metal), `4ba24bd3a149` (host), `503d1002248b` (Python) and `3d69fc13fdee` (timing JSON).
+
+The [corrected source and M4 timings](https://github.com/mattmireles/lunatic-local/tree/e732c97653b192eb3dbd0a0191c71902549dbcbf/README/Notes/receipts/plan-003/trials/2027-01-02-m4-gemv) subtract the sum of the 128 activations once per block before multiplying by the block scale. The independent check uses signed digits directly. On M4 the [corrected table variant](m4-v3-signed.json) and [row-major control](m4-mv1-signed.json) passed on all eight shapes. The largest sampled relative L2 errors were 2.96 × 10⁻⁷ or less. Both also passed all 512 real rows in the head's last 1,024-row tile.
+
+Run [check_outputs.py](check_outputs.py) in this directory against each variant's fresh output folder containing one `out_K_N.f32` per shape. Preserve the output and input hashes before trying another variant.
+
+```sh
+python3 -B check_outputs.py "$GGUF" "$DECODE_DIR" "$OUTPUT_DIR" > signed-check.json
+```
+
+The check pins the GGUF and activation manifests, checks all values for finiteness and compares 128 evenly spaced rows per shape plus the head tail against FP64. The relative L2 limit is 0.002 for each check. The eight representative matrices have a combined timing weight of 401. They cover three input widths and a single post-rotation vector per width. They cannot verify every layer or the preceding rotations. This v3 harness saved only the first copy from warm-up. For any candidate that could pass the speed screen, verify the final timed outputs across copies as well and include setup work in the step.
+
 ## Run in disposable scratch
 
 Copy `build.sh`, `masked.metal` and `qualify.mm` into one directory on each Mac. Work there. The offline build includes the host-only check and prints hashes. Use `METAL_STD=metal4.0 bash build.sh` for a separate Metal 4 build. Record the actual flags and hashes on each host.

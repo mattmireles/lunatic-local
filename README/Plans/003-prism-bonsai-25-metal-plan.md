@@ -10,13 +10,13 @@ The production choice, if the screen reopens, is a small Bonsai-specific Metal s
 
 ### What the five-Mac tests changed
 
-The [verified comparisons and receipts](../Notes/receipts/plan-003/trials/results.md) extend the frozen screen. Keep production paused. Recalculate the target every time shared runtime work accelerates Q4.
+The [verified comparisons and receipts](../Notes/receipts/plan-003/trials/results.md) extend the frozen screen. The experimental 32K Q4 paths reach 35.5%, 77.1% and 58.3% of the one-pass bandwidth estimate on M2 Ultra, M4 Max and M5 Ultra. Recalculate the target every time shared runtime work accelerates Q4.
 
-- **M2 Ultra.** Stage 8 averaged 66.91 ms/token at 32K. It leaves only 0.68 ms to beat Prism versus 7.36 ms for one read of folded weights. Hold any dispatch change until repeated prefill and cached logit differences are explained. Prioritize the work outside projections on M2. Continue testing the portable projection kernels for M4, where the original budget was 19.48 ms.
+- **M2 Ultra.** Stage 8 averaged 66.91 ms/token at 32K. It leaves only 0.68 ms to beat Prism versus 7.36 ms for one read of folded weights. Hold any dispatch change until repeated prefill and cached logit differences are explained. Prioritize the work outside projections on M2. Continue testing the portable projection kernels for M4.
 - **M5 Ultra.** Grouping three queries per KV head in a diagnostic split shader took plain Q4 from 27.68 to 35.47 tokens/s at 32K and 21.24 to 32.22 at 64K. Both orders passed on the same prompts and cached follow-ups. This leaves **9.00 ms at 32K** for the entire Bonsai projection and transform path, versus 34.56 ms in the first custom test. Validate 128K and 256K with the 24-query, four-KV, 256-wide shape guard. Keep the existing fallback everywhere else.
 - **M6 mini.** The isolated scan favored six queries over three. Neither 32K full-step attempt passed the memory checks. Do not retry under the same pressure conditions. The M5 single-row transform choice also lost on M6. Reject the two wider prefill tiles on both chips.
-- **M4 Max.** Keep 49,152 slots for the 32K comparison. Mapping the Q4 sidecar cut process footprint by 15.65 GiB while settled wired growth stayed near 20 GiB. Credit no physical RAM saving for this change. Verify the separate 0.77 GiB reduction from skipping unused speculative graphs at 256K on M5. Keep FP16 KV until a broader quality test qualifies Q8.
-- **All five GPUs.** The [masked-half arithmetic check](../Notes/receipts/plan-003/trials/half-mask/README.md) passed all exact cases. Default and strict compilation differ on stress sums. Verify each real matrix and evaluate single-token and prefill kernels independently.
+- **M4 Max.** Grouped attention improved on staged decode by about 4% in a same-binary pair. It leaves an estimated 22.31 ms for projections, up from 19.48, with a cached logit difference still under review. Keep 49,152 slots for the 32K comparison. Mapping the Q4 sidecar cut process footprint by 15.65 GiB while settled wired growth stayed near 20 GiB. Credit no physical RAM saving for this change. Verify the separate 0.77 GiB reduction from skipping unused speculative graphs at 256K on M5. Keep FP16 KV until a broader quality test qualifies Q8.
+- **All five GPUs.** The [masked-half arithmetic check](../Notes/receipts/plan-003/trials/half-mask/README.md) passed all exact cases. Default and strict compilation differ on stress sums. Reject [the first tiled projection](../Notes/receipts/plan-003/trials/half-mask/README.md#signed-output-check). Both the Metal code and its first test used unsigned trits. The [corrected M4 version](../Notes/receipts/plan-003/trials/results.md#portable-decode-projections) passed the signed checks, but even choosing the quicker kernel per shape would take 41.98 ms before transforms. Verify each real matrix and evaluate single-token and prefill kernels independently.
 
 **Host work remains separate.** M6 preserved the unaccepted prototype after three reviews. Seven issues remain and the last reviewer stopped before a verdict. No consumers should depend on its API. Keep the independent CPU reference tests running. Another managed repair cycle requires an owner decision under the `execute-plan` skill.
 
@@ -48,7 +48,7 @@ The owner started one lead per Mac. Coordinate in Borg room `lunatic-local-plan-
 
 - [x] Confirm one lead per host, resolve duplicate host ownership and publish the Q4 identity in Borg.
 - [x] Verify all five leads read `6c44eedb`. [Pull acknowledgements and shared inputs](../Notes/receipts/plan-003/trials/README.md) distinguish a branch merge from an isolated read.
-- [ ] Verify the first independent control receipts for each Mac.
+- [x] Verify the first independent control receipts for each Mac. M1 matched both CPU prompts after the [batching correction](../Notes/receipts/plan-003/trials/results.md#m1-cpu-reference). The M6 control covers isolated kernels only.
 - [x] Check synthetic half conversions and partial dots on all five GPUs under both compiler modes. Check M5/M6 prefill and grouping results independently.
 - [ ] Verify the M6 host prototype against independent M1 reference and malformed-input results. Blocked on host acceptance.
 - [ ] Reconcile replicated M2/M4 decode and memory results and M5/M6 prefill results. Keep negative results.
