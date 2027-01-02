@@ -1,0 +1,10 @@
+#!/bin/bash
+set -eu
+mkdir -p evidence/settle
+for n in 32512 64512 128512 256512; do
+ sleep 12
+ ./monitor evidence/settle/b-$n-mem.csv ./prism/cap data/b.gguf prompt.u32 suffix.u32 $n >evidence/settle/b-$n.txt 2>evidence/settle/b-$n.log
+ sleep 12
+ ./monitor evidence/settle/q-$n-mem.csv env LUNATIC_SIDECAR=memory LUNATIC_BANK_BUDGET_MB=0 CAP=$n ./cap data/q.gguf short.json suffix.json evidence/settle/q-$n 1 >evidence/settle/q-$n.txt 2>evidence/settle/q-$n.log
+done
+touch evidence/settle/complete
