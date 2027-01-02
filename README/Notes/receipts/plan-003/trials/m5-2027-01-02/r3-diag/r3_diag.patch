@@ -1,0 +1,210 @@
+# M5 Ultra disposable Q4 diagnostic patch: opt-in R=3 query-grouped split-KV decode attention
+# Base: clean d3a4629e22195eab76db4557c7ed15984190c87f + receipts/plan-003/p003v2.patch
+# Apply from qbench root: patch -p1 < r3_diag.patch
+# Enable with LUNATIC_ATTN_R3=1; default/unset keeps R=1 path unchanged.
+--- a/crates/vk/metal_shaders/attn_split.metal
++++ b/crates/vk/metal_shaders/attn_split.metal
+@@ -110,6 +110,97 @@
+         part[base + 2u + 2u * di] = acc2[c].x;
+         part[base + 2u + 2u * di + 1u] = acc2[c].y;
+     }
++#elif SPEC_0 == 2
++    // Opt-in diagnostic R=3 query grouping: 3 query heads sharing one KV head
++    // per warp read each K/V row once for all 3 queries. Shape is gated in
++    // gpu.rs to head_dim=256; partials use the unchanged per-head layout, so
++    // the existing SPEC_0==1 reduce consumes them unchanged.
++    constexpr uint R = 3u;
++    const uint split = wg_id.x % Smax;
++    const uint hg = wg_id.x / Smax;
++    const uint h0 = hg * R;
++    if (h0 >= pc.n_heads) return;
++    uint S = pos_buf[1];
++    if (S == 0u || S > Smax) S = 1u;
++    if (split >= S) return;
++    const uint pos = pos_buf[0];
++    const uint kv_len = pos + 1u;
++    const uint chunk = (kv_len + S - 1u) / S;
++    const uint p0 = split * chunk;
++    if (p0 >= kv_len) {
++        if (lane == 0u) {
++            #pragma unroll
++            for (uint r = 0u; r < R; ++r) {
++                const uint b = ((h0 + r) * Smax + split) * (KV_WARPS * part_warp) + warp * part_warp;
++                part[b + 1u] = 0.0f;
++            }
++        }
++        return;
++    }
++    const uint p1 = min(p0 + chunk, kv_len);
++    const uint rep = pc.n_heads / pc.n_kv;
++    const uint kvh = h0 / rep;
++    const uint kvw2 = pc.n_kv * hd2;
++    const uint kvh2 = kvh * hd2;
++    float2 q2[R][4];
++    float2 acc2[R][4];
++    float m_w[R];
++    float l_w[R];
++    #pragma unroll
++    for (uint r = 0u; r < R; ++r) {
++        const uint qb = (h0 + r) * hd;
++        #pragma unroll
++        for (uint c = 0u; c < 4u; ++c) {
++            const uint d0 = (c * 32u + lane) * 2u;
++            q2[r][c] = float2(A[qb + d0], A[qb + d0 + 1u]) * pc.scale;
++            acc2[r][c] = float2(0.0f);
++        }
++        m_w[r] = -3.4e38f;
++        l_w[r] = 0.0f;
++    }
++    for (uint p = p0 + warp; p < p1; p += KV_WARPS) {
++        const uint row_u = p * kvw2 + kvh2 + lane;
++        const float2 k0 = float2(as_type<half2>(K[row_u]));
++        const float2 k1 = float2(as_type<half2>(K[row_u + 32u]));
++        const float2 k2 = float2(as_type<half2>(K[row_u + 64u]));
++        const float2 k3 = float2(as_type<half2>(K[row_u + 96u]));
++        const float2 v0 = float2(as_type<half2>(V[row_u]));
++        const float2 v1 = float2(as_type<half2>(V[row_u + 32u]));
++        const float2 v2 = float2(as_type<half2>(V[row_u + 64u]));
++        const float2 v3 = float2(as_type<half2>(V[row_u + 96u]));
++        #pragma unroll
++        for (uint r = 0u; r < R; ++r) {
++            float d = 0.0f;
++            d = fma(q2[r][0].x, k0.x, fma(q2[r][0].y, k0.y, d));
++            d = fma(q2[r][1].x, k1.x, fma(q2[r][1].y, k1.y, d));
++            d = fma(q2[r][2].x, k2.x, fma(q2[r][2].y, k2.y, d));
++            d = fma(q2[r][3].x, k3.x, fma(q2[r][3].y, k3.y, d));
++            const float score = simd_sum(d);
++            const float m_new = max(m_w[r], score);
++            const float alpha = exp(m_w[r] - m_new);
++            const float w = exp(score - m_new);
++            l_w[r] = l_w[r] * alpha + w;
++            m_w[r] = m_new;
++            acc2[r][0] = fma(float2(w), v0, acc2[r][0] * alpha);
++            acc2[r][1] = fma(float2(w), v1, acc2[r][1] * alpha);
++            acc2[r][2] = fma(float2(w), v2, acc2[r][2] * alpha);
++            acc2[r][3] = fma(float2(w), v3, acc2[r][3] * alpha);
++        }
++    }
++    #pragma unroll
++    for (uint r = 0u; r < R; ++r) {
++        const uint base = ((h0 + r) * Smax + split) * (KV_WARPS * part_warp) + warp * part_warp;
++        if (lane == 0u) {
++            part[base] = m_w[r];
++            part[base + 1u] = l_w[r];
++        }
++        #pragma unroll
++        for (uint c = 0u; c < 4u; ++c) {
++            const uint di = c * 32u + lane;
++            part[base + 2u + 2u * di] = acc2[r][c].x;
++            part[base + 2u + 2u * di + 1u] = acc2[r][c].y;
++        }
++    }
+ #else
+     const uint h = wg_id.x;
+     if (h >= pc.n_heads || t >= hd) return;
+--- a/crates/kernels/src/lib.rs
++++ b/crates/kernels/src/lib.rs
+@@ -808,6 +808,31 @@
+     )
+ }
+ 
++/// Opt-in diagnostic R=3 query-grouped split-KV scan (macOS, hd=256).
++/// Writes the same per-head partial layout as `attn_split_pipe`, so the
++/// existing SPEC_0==1 reduce pipeline applies unchanged.
++#[allow(clippy::too_many_arguments)]
++pub fn attn_split_r3_pipe(
++    gpu: &Gpu,
++    a: &Buf,
++    b: &Buf,
++    k: &Buf,
++    v: &Buf,
++    out: &Buf,
++    scores: &Buf,
++    pos_buf: &Buf,
++    partial: &Buf,
++) -> Result<Pipe> {
++    gpu.new_pipe_sg(
++        ATTN_SPLIT_SPV,
++        &[a, b, k, v, out, scores, pos_buf, partial],
++        std::mem::size_of::<AttnPush>() as u32,
++        256,
++        &[(0, 2)],
++        None,
++    )
++}
++
+ /// A generic-f32 GEMV bound to caller-owned input/output buffers: the decode
+ /// graph's matvec. `plan` supplies the shape; the fast dp4a paths are skipped
+ /// until GPU-side act quantization exists. Keeps its codes/params/tab
+--- a/crates/model/src/gpu.rs
++++ b/crates/model/src/gpu.rs
+@@ -429,6 +429,7 @@
+         let mut attend_idx = HashMap::new();
+         let mut attn_split_idx = HashMap::new();
+         let mut attn_reduce_idx = HashMap::new();
++        let mut attn_split_r3_idx = HashMap::new();
+         let split_env = std::env::var("LUNATIC_ATTN_SPLIT").ok();
+         let split_force = split_env
+             .as_deref()
+@@ -446,6 +447,12 @@
+             && cfg.head_dim == 256
+             && !cfg.hunyuan
+             && split_enabled;
++        // Opt-in diagnostic: 3 query heads per warp sharing K/V reads.
++        let r3_ok = split_ok
++            && std::env::var("LUNATIC_ATTN_R3").as_deref() == Ok("1")
++            && cfg.head_dim == 256
++            && cfg.head_count % 3 == 0
++            && (cfg.head_count / cfg.head_count_kv) % 3 == 0;
+         let i_attn_split = if split_ok {
+             let kv_stride = if cfg.head_dim == 128 { 64usize } else { 128 };
+             alloc(&mut keep, gpu, (cfg.head_count as usize) * ATTN_SPLIT_MAX as usize * 8 * (2 + 2 * kv_stride))?
+@@ -605,6 +612,14 @@
+                                 b!(q8_attn), b!(sa_attn), b!(i_pos_buf), b!(i_attn_split),
+                             )?;
+                             attn_split_idx.insert(il, push_pipe(&mut pipes, ps));
++                            if r3_ok {
++                                let ps3 = kernels::attn_split_r3_pipe(
++                                    gpu,
++                                    b!(i_qg), b!(i_attn), b!(ikv), b!(ivv),
++                                    b!(q8_attn), b!(sa_attn), b!(i_pos_buf), b!(i_attn_split),
++                                )?;
++                                attn_split_r3_idx.insert(il, push_pipe(&mut pipes, ps3));
++                            }
+                             let pr = kernels::attn_split_reduce_pipe(
+                                 gpu,
+                                 b!(i_qg), b!(i_attn), b!(ikv), b!(ivv),
+@@ -983,8 +998,13 @@
+                             let at = steps.len();
+                             fused_patch.insert(at, fused_step);
+                             fused_skip.insert(at + 1);
++                            let (split_pi, split_groups) = if r3_ok {
++                                (attn_split_r3_idx[&il], (nh / 3) as u32 * ATTN_SPLIT_MAX)
++                            } else {
++                                (attn_split_idx[&il], nh as u32 * ATTN_SPLIT_MAX)
++                            };
+                             steps.push(Step::Fixed(
+-                                attn_split_idx[&il],
++                                split_pi,
+                                 bytemuck::bytes_of(&AttnPush {
+                                     op: 0,
+                                     pos: 0xFFFF_FFFF,
+@@ -996,7 +1016,7 @@
+                                     meta: ATTN_SPLIT_MAX,
+                                 })
+                                 .to_vec(),
+-                                nh as u32 * ATTN_SPLIT_MAX,
++                                split_groups,
+                             ));
+                             steps.push(Step::Fixed(
+                                 attn_reduce_idx[&il],
+@@ -1181,6 +1201,9 @@
+         for &pi in attn_split_idx.values().chain(attn_reduce_idx.values()) {
+             pipe_op_override.insert(pi, OP_ATTEND_FUSED);
+         }
++        for &pi in attn_split_r3_idx.values() {
++            pipe_op_override.insert(pi, OP_ATTEND_FUSED);
++        }
+         for &pi in consume_pi_of.values() {
+             pipe_op_override.insert(pi, OP_CONSUME);
+         }

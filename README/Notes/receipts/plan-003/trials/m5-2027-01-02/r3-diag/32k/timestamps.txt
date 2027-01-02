@@ -1,0 +1,4 @@
+1798885745 Jan  2 02:29:05 2027 /Users/matt/p003-m5/trials/r3-runtime/attn-r1a/run.jsonl
+1798885924 Jan  2 02:32:04 2027 /Users/matt/p003-m5/trials/r3-runtime/attn-r1d/run.jsonl
+1798885805 Jan  2 02:30:05 2027 /Users/matt/p003-m5/trials/r3-runtime/attn-r3b/run.jsonl
+1798885864 Jan  2 02:31:04 2027 /Users/matt/p003-m5/trials/r3-runtime/attn-r3c/run.jsonl

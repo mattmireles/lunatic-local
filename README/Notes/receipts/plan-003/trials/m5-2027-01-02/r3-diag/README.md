@@ -1,0 +1,119 @@
+# M5 Ultra disposable Q4 diagnostic: opt-in R=3 query-grouped split decode attention
+
+Host: Apple M5 Ultra (64 GPU cores, 96 GiB UMA, macOS 27.3.0). Base fork
+commit `d3a4629e22195eab76db4557c7ed15984190c87f`; diagnostic built in scratch
+from clean archive + `README/Notes/receipts/plan-003/p003v2.patch` +
+`controls.py` + `r3_diag.patch` here. **No production files, dispatch or native
+Bonsai graph were modified in the repository**; all runs used disposable
+scratch copies under host lock `/tmp/qween-gpu.lock` + `heavy.sh --quiet`.
+
+Opt-in switch: `LUNATIC_ATTN_R3=1` selects a new `SPEC_0 == 2` scan branch in
+`attn_split.metal` that groups 3 query heads per warp (2 head groups per KV
+head for 24Q/4KV) sharing K/V loads. It writes the unchanged per-head partial
+layout; the existing `SPEC_0 == 1` reduce is used unchanged. Default/unset
+keeps the R=1 path byte-for-byte. Shape gate in `gpu.rs`: `head_dim == 256`,
+`head_count % 3 == 0`, `(head_count / head_count_kv) % 3 == 0`.
+
+## Exact 32K diagnostic build steps
+
+```sh
+REPO=/Users/matt/.omp/wt/plan-003-bonsai-25-metal-739993c
+REC=$REPO/README/Notes/receipts/plan-003
+TRIAL=$REC/trials/m5-2027-01-02/r3-diag
+mkdir -p ~/p003-m5/r3build && cd ~/p003-m5/r3build
+mkdir -p qbench-r3
+git -C "$REPO" archive d3a4629e22195eab76db4557c7ed15984190c87f Cargo.toml Cargo.lock crates \
+  | tar -xf - -C qbench-r3
+(cd qbench-r3 && patch -p1 < "$REC/p003v2.patch")
+ln -sfn qbench-r3 qbench
+python3 "$REC/controls.py"          # adds controls.rs (SIZES=[32000]) + P003_SPLIT hook
+(cd qbench-r3 && patch -p1 < "$TRIAL/r3_diag.patch")
+export PATH="$HOME/.cargo/bin:$PATH"
+(cd qbench-r3 && CARGO_TARGET_DIR="$PWD/../target-r3" \
+  cargo build --release --locked --features metal -p model --bin controls)
+cp target-r3/release/controls ~/p003-m5/controls_r3   # SHA ebfe33f7…f172
+```
+
+`r3_diag.patch` (210 lines) contains only:
+- `crates/vk/metal_shaders/attn_split.metal`: `#elif SPEC_0 == 2` R=3 scan;
+- `crates/kernels/src/lib.rs`: `attn_split_r3_pipe` compiling `ATTN_SPLIT_SPV`
+  with spec `(0, 2)`;
+- `crates/model/src/gpu.rs`: `LUNATIC_ATTN_R3=1` opt-in, R3 pipe creation, scan
+  grid `(nh/3)*ATTN_SPLIT_MAX`, and `pipe_op_override` registration.
+
+## 32K ABBA command and inputs
+
+Scratch dir `~/p003-m5` has `data/q.gguf` (Q4_K_M SHA-256
+`e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520`),
+`short.json` SHA `4df04801…aad`, `suffix.json` SHA `f4e1e2a1…e231`, and
+`controls_r3` SHA `ebfe33f7b251efc5088455fe04a97f13e6857cb5f195b95559ec1f101a4bf172`.
+Run under `/usr/bin/lockf … /tmp/qween-gpu.lock` and `heavy.sh --quiet`:
+
+```sh
+export LUNATIC_SIDECAR=memory LUNATIC_BANK_BUDGET_MB=0 P003_EXTEND=1 CAP=262144 LUNATIC_ATTN_NAX=1
+for arm in r1a r3b r3c r1d; do
+  case "$arm" in r1*) export LUNATIC_ATTN_R3=0 ;; *) export LUNATIC_ATTN_R3=1 ;; esac
+  ./controls_r3 data/q.gguf short.json suffix.json "trials/r3-runtime/attn-$arm" 1 \
+    > "trials/r3-runtime/attn-$arm/run.jsonl" 2> "trials/r3-runtime/attn-$arm/run.log"
+done
+```
+
+`run_r3_abba.sh` wraps this (fresh output refusal, `bin.sha`, timestamps,
+per-arm comparison; stops on drift and keeps the first differing ID).
+`check_r3.py` compares 64 prefix + 64 cached generated IDs, all logits finite,
+bit equality, max_abs and cosine. Arms ran 02:28:17 r1a, 02:29:18 r3b,
+02:30:17 r3c, 02:31:15 r1d PT; artifacts in `32k/attn-*/` (logits `.f32`
+binaries remain in scratch; their hashes are in `32k/bin.sha`).
+
+## 32K results
+
+| arm | R switch | prefill s | prefix decode ms/step (tok/s) | cached decode ms/step (tok/s) | cached TTFT ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| r1a | R1 (`LUNATIC_ATTN_R3=0`) | 37.882 | 36.0285 (27.7558) | 36.0626 (27.7295) | 209.89 |
+| r3b | R3 (`=1`) | 37.781 | 28.1032 (35.5832) | 28.1816 (35.4841) | 212.77 |
+| r3c | R3 (`=1`) | 37.609 | 28.2849 (35.3546) | 28.1298 (35.5495) | 211.56 |
+| r1d | R1 (`=0`) | 37.839 | 36.2329 (27.5992) | 36.1865 (27.6346) | 213.00 |
+
+Replay at pos 32000 (median of 32 non-warmup rounds; `full` = whole step,
+`rest` = stripped graph without the 401 folded projections, `only` = those
+401 projection dispatches):
+
+| arm | replay split | full ms | rest ms | only ms | full_submit ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| r1a | 32 | 36.1569 | 17.3364 | 19.2467 | 35.7368 |
+| r3b | 32 | 28.0529 | 9.3300 | 18.9662 | 27.8891 |
+| r3c | 32 | 28.0688 | 9.4263 | 18.8321 | 27.9065 |
+| r1d | 32 | 36.0116 | 17.2341 | 19.0764 | 35.8421 |
+
+- **Decode wall win:** R1 36.03–36.23 ms/step (27.60–27.76 tok/s) → R3
+  28.10–28.28 ms/step (35.35–35.58 tok/s), −7.9 ms/step / **+28% tok/s** on
+  both prefix and cached branches. Remaining replay `rest` drops 17.3→9.3 ms
+  (−8.0 ms); projection-only `only` is unchanged (18.8–19.2 ms). Prefill and
+  cached TTFT are unchanged within noise; this switch only affects split
+  decode.
+- **Exact parity (no drift):** all four arms have 128/128 identical generated
+  IDs (64 prefix + 64 cached); all four comparison checks `ok=True` with
+  `id_diff_count=0` and `first_differing_id=null`. Prefix and cached logits
+  (248,320 floats each) are **bit-identical** across all arms: `bit_equal=true`,
+  `max_abs=0`, `cosine=1.0`, finite; SHA-256 `prefix.logits.f32`
+  `af0e367d…d2cb`, `cached.logits.f32` `88d7b3ab…4201` in every arm. The
+  captured `xn/gdn/gatef` fixtures also hash identically across arms.
+- **Tails exercised:** prefix decode covers positions 32000–32062 (KV length
+  32001–32063, S=32, chunk 1001–1002, last-split tail 970–1001) and cached
+  decode covers positions 32128–32190 (KV length 32129–32191, S=32, chunk
+  1005–1006, last-split tail 974–1005); replay at pos 32000 uses S=32,
+  chunk=1001, last=970. No drift across those non-uniform split tails.
+- **Memory/pressure:** every arm has sampled pressure 1, swapouts
+  30,247,681 constant (delta 0 from before load through prefix+cached),
+  `phys_footprint` 36.85–36.93 GB, wired 48.4–49.0 GB; `info.json` and
+  `after_load.json` are in each arm. R3 adds no buffer allocation (same
+  partial buffer/reduce).
+
+## 64K diagnostic (running / follow-up)
+
+The same R3 patch applies to a 64K harness binary built with an additional
+diagnostic-only `controls64.rs` (`SIZES=[64000]`, diff in
+`controls64_harness.diff`); command/results will be recorded here with the
+same `run_r3_64.sh`/`check_r3.py` logic and same input (`prompt64k.json` =
+first 64,000 IDs of `~/p003-m5/prompt.json`, prefix verified equal to
+`short.json`). **64K results not yet in this commit.**

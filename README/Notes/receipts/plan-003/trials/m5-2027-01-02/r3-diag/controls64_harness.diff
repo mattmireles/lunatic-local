@@ -1,0 +1,11 @@
+--- a/crates/model/src/bin/controls.rs
++++ b/crates/model/src/bin/controls64.rs
+@@ -142,7 +142,7 @@
+     )?;
+     Ok(())
+ }
+-const SIZES: [usize; 1] = [32000];
++const SIZES: [usize; 1] = [64000];
+ fn probe(e: &mut Engine, gpu: &Gpu, g: &Gguf, token: u32, out: &Path) -> Result<()> {
+     for n in SIZES {
+         e.dec.reset_state(gpu)?;

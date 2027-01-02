@@ -1,0 +1,28 @@
+{
+ "baseline": "/Users/matt/p003-m5/trials/r3-runtime/attn-r1a",
+ "candidate": "/Users/matt/p003-m5/trials/r3-runtime/attn-r3b",
+ "ok": true,
+ "id_count": [
+  128,
+  128
+ ],
+ "id_diff_count": 0,
+ "first_differing_id": null,
+ "prefix_logits": {
+  "bit_equal": true,
+  "count": 248320,
+  "max_abs": 0.0,
+  "cosine": 1.0,
+  "finite": true
+ },
+ "cached_logits": {
+  "bit_equal": true,
+  "count": 248320,
+  "max_abs": 0.0,
+  "cosine": 1.0,
+  "finite": true
+ },
+ "prefix_tps": 35.58316357199046,
+ "cached_tps": 35.48412837575031,
+ "prefill_ms": 37781.112959
+}
