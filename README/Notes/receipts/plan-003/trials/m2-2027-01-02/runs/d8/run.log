@@ -1,0 +1,12 @@
+lunatic-local: laid out 15.65 GiB of weights in memory in 2.6s, no .qsc written (runs/q.gguf)
+engine warm in 2956.8ms
+prefix 4096/32000 195.2 tok/s, cumulative 21.0s
+prefix 8192/32000 178.2 tok/s, cumulative 44.0s
+prefix 12288/32000 163.8 tok/s, cumulative 69.0s
+prefix 16384/32000 151.2 tok/s, cumulative 96.1s
+prefix 20480/32000 140.6 tok/s, cumulative 125.2s
+prefix 24576/32000 131.3 tok/s, cumulative 156.4s
+prefix 28672/32000 136.3 tok/s, cumulative 186.5s
+runs/d8/32000/prefix prompt=32000 cached=0 ttft=215108.915ms decode=14.959tok/s
+runs/d8/32000/cached prompt=32128 cached=32063 ttft=1145.318ms decode=14.922tok/s
+completed 32000 with fixed-state replays

@@ -1,0 +1,19 @@
+ProductName:		macOS
+ProductVersion:		27.3.1
+BuildVersion:		26C91
+machdep.cpu.brand_string: Apple M2 Ultra
+hw.memsize: 68719476736
+hw.pagesize: 16384
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+project: OK
+monitor: OK
+llama-prism-b12397-30256a2/libggml-base.0.dylib: OK
+llama-prism-b12397-30256a2/libggml-metal.0.dylib: OK
+aee7d6aaf88e878e805b1f19d1d9cf0267574115918234a6771407f261c1ca67  half-mask/project.py
+2027-01-02T03:08:27-0800
+2027-01-02T03:08:39-0800
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded

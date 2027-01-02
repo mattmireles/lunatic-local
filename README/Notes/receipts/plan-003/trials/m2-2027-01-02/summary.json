@@ -1,0 +1,190 @@
+{
+  "prism_frozen_ms": 31.377125666666668,
+  "arms": {
+    "a0": {
+      "prefix": {
+        "ttft_ms": 218130.575168,
+        "ms": 247.09523280952382,
+        "tps": 4.047022634268552,
+        "first_diff": null
+      },
+      "cached": {
+        "ttft_ms": 1146.341375,
+        "ms": 247.812166015873,
+        "tps": 4.035314391852527,
+        "first_diff": null
+      },
+      "rest_ms": 210.460542,
+      "full_ms": 246.71408350000002,
+      "only_ms": 36.271520499999994,
+      "memory": {
+        "peak_phys_gib": 34.75233123451471,
+        "peak_rss_gib": 28.049285888671875,
+        "peak_wired_delta_gib": 35.62980651855469,
+        "peak_compressed_delta_gib": 3.07916259765625,
+        "max_pressure": 1,
+        "swapouts": 0,
+        "swapins": 0
+      }
+    },
+    "b4": {
+      "prefix": {
+        "ttft_ms": 214771.086958,
+        "ms": 67.95253107936507,
+        "tps": 14.716155294231076,
+        "first_diff": null
+      },
+      "cached": {
+        "ttft_ms": 1144.845458,
+        "ms": 67.95167326984128,
+        "tps": 14.716341068290161,
+        "first_diff": null
+      },
+      "rest_ms": 31.6232085,
+      "full_ms": 68.053438,
+      "only_ms": 36.24968750000001,
+      "memory": {
+        "peak_phys_gib": 34.75143087655306,
+        "peak_rss_gib": 32.54498291015625,
+        "peak_wired_delta_gib": 36.02867126464844,
+        "peak_compressed_delta_gib": 0.0,
+        "max_pressure": 1,
+        "swapouts": 0,
+        "swapins": 0
+      }
+    },
+    "c8": {
+      "prefix": {
+        "ttft_ms": 218459.65516700002,
+        "ms": 66.97555423809524,
+        "tps": 14.930820825237857,
+        "first_diff": null
+      },
+      "cached": {
+        "ttft_ms": 1146.867583,
+        "ms": 67.06541733333333,
+        "tps": 14.910814541416011,
+        "first_diff": null
+      },
+      "rest_ms": 30.764792,
+      "full_ms": 67.104521,
+      "only_ms": 36.198749500000005,
+      "memory": {
+        "peak_phys_gib": 34.752148039638996,
+        "peak_rss_gib": 32.54829406738281,
+        "peak_wired_delta_gib": 36.022613525390625,
+        "peak_compressed_delta_gib": 0.0937957763671875,
+        "max_pressure": 1,
+        "swapouts": 0,
+        "swapins": 0
+      }
+    },
+    "d8": {
+      "prefix": {
+        "ttft_ms": 215108.91512700001,
+        "ms": 66.84893584126985,
+        "tps": 14.959101254423263,
+        "first_diff": null
+      },
+      "cached": {
+        "ttft_ms": 1145.31825,
+        "ms": 67.01566600000001,
+        "tps": 14.92188408602848,
+        "first_diff": null
+      },
+      "rest_ms": 30.637708,
+      "full_ms": 67.013375,
+      "only_ms": 36.326417,
+      "memory": {
+        "peak_phys_gib": 34.75217862427235,
+        "peak_rss_gib": 32.550262451171875,
+        "peak_wired_delta_gib": 36.357177734375,
+        "peak_compressed_delta_gib": 2.32470703125,
+        "max_pressure": 1,
+        "swapouts": 0,
+        "swapins": 0
+      }
+    },
+    "e4": {
+      "prefix": {
+        "ttft_ms": 218335.71149899997,
+        "ms": 67.79694179365079,
+        "tps": 14.749927851371764,
+        "first_diff": null
+      },
+      "cached": {
+        "ttft_ms": 1148.5365000000002,
+        "ms": 67.89372023809523,
+        "tps": 14.72890270989892,
+        "first_diff": null
+      },
+      "rest_ms": 31.4828955,
+      "full_ms": 67.858375,
+      "only_ms": 36.197708500000005,
+      "memory": {
+        "peak_phys_gib": 34.750439055263996,
+        "peak_rss_gib": 32.55751037597656,
+        "peak_wired_delta_gib": 36.41407775878906,
+        "peak_compressed_delta_gib": 0.0,
+        "max_pressure": 1,
+        "swapouts": 0,
+        "swapins": 0
+      }
+    },
+    "f0": {
+      "prefix": {
+        "ttft_ms": 217511.50374900002,
+        "ms": 247.8373736825397,
+        "tps": 4.034903957951563,
+        "first_diff": null
+      },
+      "cached": {
+        "ttft_ms": 1145.3835,
+        "ms": 248.4078326825397,
+        "tps": 4.025637956746639,
+        "first_diff": null
+      },
+      "rest_ms": 211.05002100000002,
+      "full_ms": 247.3681665,
+      "only_ms": 36.23427100000001,
+      "memory": {
+        "peak_phys_gib": 34.75405543297529,
+        "peak_rss_gib": 32.561004638671875,
+        "peak_wired_delta_gib": 36.05903625488281,
+        "peak_compressed_delta_gib": 0.0,
+        "max_pressure": 1,
+        "swapouts": 0,
+        "swapins": 0
+      }
+    }
+  },
+  "paired": {
+    "0": {
+      "ms": 247.46630324603177,
+      "tps": 4.0409542102619,
+      "rest_ms": 210.75528150000002,
+      "ids_match": true,
+      "q4_budget_ms": -45.7777460026455,
+      "joint_budget_ms": -179.37815583333335,
+      "alternate_joint_ms": -179.41110358333333
+    },
+    "4": {
+      "ms": 67.87473643650793,
+      "tps": 14.733022218589829,
+      "rest_ms": 31.553052,
+      "ids_match": true,
+      "q4_budget_ms": 13.696772291005288,
+      "joint_budget_ms": -0.17592633333333296,
+      "alternate_joint_ms": -0.3550828333333236
+    },
+    "8": {
+      "ms": 66.91224503968255,
+      "tps": 14.944947661028955,
+      "rest_ms": 30.70125,
+      "ids_match": true,
+      "q4_budget_ms": 13.906913359788362,
+      "joint_budget_ms": 0.6758756666666663,
+      "alternate_joint_ms": 0.5807609166666694
+    }
+  }
+}
