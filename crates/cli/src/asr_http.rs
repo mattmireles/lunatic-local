@@ -31,6 +31,8 @@ use lunatic_asr::{
 pub struct VadConfig {
     pub model: Option<SileroVad>,
     pub default_enabled: bool,
+    /// When `true` (from `--no-vad`), bypass internal engine VAD (TinyASR) by default.
+    pub default_skip_internal_vad: bool,
     pub default_options: VadOptions,
     pub default_whisper_filter: WhisperFilterOptions,
 }
@@ -40,6 +42,7 @@ impl Default for VadConfig {
         Self {
             model: None,
             default_enabled: false,
+            default_skip_internal_vad: false,
             default_options: VadOptions::default(),
             default_whisper_filter: WhisperFilterOptions::default(),
         }
@@ -497,6 +500,20 @@ impl RequestFields {
         Ok((enabled, opts))
     }
 
+    /// Whether to bypass internal engine VAD (TinyASR): `true` if the request explicitly sets
+    /// `vad_filter=false`, or if `vad_filter` is omitted and the server was started with `--no-vad`.
+    pub(crate) fn skip_internal_vad(&self, cfg: &VadConfig) -> bool {
+        match self
+            .vad_filter
+            .as_deref()
+            .and_then(|s| parse_bool_field("vad_filter", s).ok())
+        {
+            Some(false) => true,
+            Some(true) => false,
+            None => cfg.default_skip_internal_vad,
+        }
+    }
+
     pub(crate) fn resolve_whisper_filter(&self, base: &WhisperFilterOptions) -> Result<WhisperFilterOptions> {
         let mut opts = *base;
         if let Some(s) = self.whisper_filter.as_deref() {
@@ -616,7 +633,7 @@ fn format_response(text: &str, tm: &CohereTiming, lang: Option<&str>, response_f
             }
             let body = json!({
                 "task": task.as_str(),
-                "language": lang.unwrap_or("auto"),
+                "language": tm.detected_language.as_deref().or(lang).unwrap_or("auto"),
                 "duration": dur,
                 "text": text,
                 "words": words_json,
@@ -680,9 +697,15 @@ fn handle_jsonl_line(
         .and_then(|x| x.as_u64())
         .map(|x| x as usize)
         .unwrap_or(default_max_tokens);
-    let use_vad = match v.get("vad_filter") {
-        Some(x) => x.as_bool().context("'vad_filter' must be a boolean")?,
-        None => vad.default_enabled,
+    let vad_filter_explicit = match v.get("vad_filter") {
+        Some(x) => Some(x.as_bool().context("'vad_filter' must be a boolean")?),
+        None => None,
+    };
+    let use_vad = vad_filter_explicit.unwrap_or(vad.default_enabled);
+    let skip_internal_vad = match vad_filter_explicit {
+        Some(false) => true,
+        Some(true) => false,
+        None => vad.default_skip_internal_vad,
     };
     let mut vad_opts = vad.default_options.clone();
     if let Some(x) = v.get("vad_threshold") {
@@ -764,6 +787,7 @@ fn handle_jsonl_line(
                 mode: mode.to_owned(),
                 max_tokens,
                 whisper_filter,
+                skip_vad: skip_internal_vad,
                 ..Default::default()
             })?;
             filtered.remap_timing(&text, &mut tm);
@@ -775,6 +799,7 @@ fn handle_jsonl_line(
             mode: mode.to_owned(),
             max_tokens,
             whisper_filter,
+            skip_vad: skip_internal_vad,
             ..Default::default()
         })?
     };
@@ -992,6 +1017,7 @@ fn handle_conn(
                     return write_http(&mut stream, 400, "Bad Request", "application/json", err.as_bytes());
                 }
             };
+            let skip_internal_vad = rf.skip_internal_vad(vad);
             let whisper_filter = match rf.resolve_whisper_filter(&vad.default_whisper_filter) {
                 Ok(v) => v,
                 Err(e) => {
@@ -1082,6 +1108,7 @@ fn handle_conn(
                             task,
                             max_tokens,
                             whisper_filter,
+                            skip_vad: skip_internal_vad,
                             ..Default::default()
                         })
                         .and_then(|(text, mut tm)| {
@@ -1877,6 +1904,40 @@ mod tests {
     }
 
     #[test]
+    fn verbose_json_prefers_detected_language_over_request_string() {
+        let tm_detected = CohereTiming {
+            audio_s: 3.0,
+            total_ms: 40.0,
+            vad_ms: 5.25,
+            detected_language: Some("es".into()),
+            detected_language_prob: Some(0.94),
+            ..Default::default()
+        };
+        let (s, _) = format_transcription_response("hola mundo", &tm_detected, Some("en,es"), "verbose_json");
+        let v: Value = serde_json::from_str(&s).unwrap();
+        assert_eq!(v["language"], json!("es"));
+        assert_eq!(v["usage"]["vad_ms"], json!(5.25));
+
+        let (s_auto, _) = format_transcription_response("hola mundo", &tm_detected, None, "verbose_json");
+        let v_auto: Value = serde_json::from_str(&s_auto).unwrap();
+        assert_eq!(v_auto["language"], json!("es"));
+
+        let tm_none = CohereTiming {
+            audio_s: 3.0,
+            total_ms: 40.0,
+            ..Default::default()
+        };
+        let (s_fb, _) = format_transcription_response("hello", &tm_none, Some("en"), "verbose_json");
+        let v_fb: Value = serde_json::from_str(&s_fb).unwrap();
+        assert_eq!(v_fb["language"], json!("en"));
+        assert!(v_fb["usage"].get("vad_ms").is_none());
+
+        let (s_fb_auto, _) = format_transcription_response("hello", &tm_none, None, "verbose_json");
+        let v_fb_auto: Value = serde_json::from_str(&s_fb_auto).unwrap();
+        assert_eq!(v_fb_auto["language"], json!("auto"));
+    }
+
+    #[test]
     fn request_fields_parse_vad_query_and_multipart() {
         let mut rf = RequestFields::from_query(
             &parse_query(
@@ -2084,6 +2145,7 @@ mod tests {
         let vad_cfg = Arc::new(VadConfig {
             model: Some(vad),
             default_enabled: true,
+            default_skip_internal_vad: false,
             default_options: VadOptions::default(),
             default_whisper_filter: WhisperFilterOptions::default(),
         });
@@ -2094,5 +2156,23 @@ mod tests {
         assert_eq!(v["text"], "");
         assert!(v["usage"]["vad_ms"].as_f64().unwrap() >= 0.0);
         drop(_hold_engine_lock);
+    }
+
+    #[test]
+    fn skip_internal_vad_respects_explicit_false_and_no_vad() {
+        let default_cfg = VadConfig::default();
+        let no_vad_cfg = VadConfig {
+            default_skip_internal_vad: true,
+            ..Default::default()
+        };
+
+        let rf_none = RequestFields::from_query(&parse_query(""), "verbatim", 448);
+        let rf_false = RequestFields::from_query(&parse_query("vad_filter=false"), "verbatim", 448);
+        let rf_true = RequestFields::from_query(&parse_query("vad_filter=true"), "verbatim", 448);
+
+        assert!(!rf_none.skip_internal_vad(&default_cfg));
+        assert!(rf_false.skip_internal_vad(&default_cfg));
+        assert!(rf_none.skip_internal_vad(&no_vad_cfg));
+        assert!(!rf_true.skip_internal_vad(&no_vad_cfg));
     }
 }
