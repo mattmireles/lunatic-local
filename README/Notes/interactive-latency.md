@@ -116,6 +116,29 @@ which, with no engine change:
   Otherwise delete the idle workstream and keep stock behavior.
 - The cheaper alternative if a real client can announce intent is an opt-in warm call; no client sends one today.
 
+### Results so far (harness v1: a 170-token uncached prompt after the idle, 10 pairs, stock Qwen3.5-0.8B)
+
+First-token time, median ms, idle 3 s / 30 s. Receipts: `receipts/plan-001/idlewake-m5-ultra-v1.json`;
+M2 Air rows are in the room (#1493) and on `notes/m2-air-decode-roofline`.
+
+| Arm | M5 Ultra 3 s | M5 Ultra 30 s | M2 Air 3 s | M2 Air 30 s |
+| --- | ---: | ---: | ---: | ---: |
+| none | 72.5 | 76.2 | 252.7 | 262.4 |
+| GPU keep-warm (tiny) | 73.7 | 75.9 | 251.6 | 259.4 |
+| GPU keep-warm, 512 MB per tick | 74.7 | 78.3 | 303.8 | 300.4 |
+| CPU spin, one core | 71.5 | 74.6 | 224.2 | 227.3 |
+| GPU keep-warm stopped 20 / 100 / 500 ms before | 73.1 / 73.7 / 72.3 | 75.3 / 74.9 / 77.1 | 250.6 / 248.8 / 260.0 | 253.7 / 259.5 / 256.2 |
+
+- A GPU keep-warm removes none of the delay on either chip, so the wake is not GPU power state. Idle GPU power
+  on the M5 Ultra is about 1 W with or without a keep-warm (0.99 / 1.02 / 1.20 W), so a keep-warm would not have
+  been costly, but it buys nothing.
+- One busy CPU core is the only arm that helps: 1 to 3 ms on the M5 Ultra, 28 to 35 ms (11 to 13%) on the M2 Air.
+- v1 has no idle-0 control, and its timed request is a full prefill, not the cached extension the first screen
+  measured (where the rise appears between 0 and 3 s and does not keep growing to 30 s). The chat-shape
+  extension with an idle-0 control (harness v2, `--mode chat`) is the deciding run; its rows are pending.
+- A cached extension needs the chat shape: the saved state sits at the end of the whole prompt, so a timed
+  request that only appends words to the last user message restores nothing on main `596a56ed`.
+
 ## M4 Max sampled prefill-cut split
 
 With stock `ae4568f`, an identical 229-token sampled chat (`T=0.6`, `seed=947`, `top_k=40`, `top_p=0.95`)
