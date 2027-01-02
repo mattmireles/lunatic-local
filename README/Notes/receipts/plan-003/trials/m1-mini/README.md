@@ -85,6 +85,7 @@ Pinned Prism runtime rebuilt with `GGML_METAL=ON` (same tag/commit, Xcode 26.2 S
 - Load 2.2–3.6 s (vs 15–18 s CPU); greedy output coherent (`return 0 / elif`)
 - Process phys_footprint after load: **5,090 MB** (`footprint`, 16 KiB pages) — below the 5.57 GiB tensor bytes, consistent with no-copy Metal mapping
 - Prefill on a 1,240-token prompt: **27.82 tok/s** (35.94 ms/token)
+- A ~6,100-token prompt did not finish prefill within 400 s on this Mac under the GPU lock (the 1,240-token rate does not extrapolate linearly; attention cost grows). The M1 is not a good long-context host for this model.
 
 M1 roofline for short history (frozen-report active-byte convention): 5,704,596,576 Bonsai active weight bytes (incl. one embedding row) + 2 × 156,893,184 recurrent bytes + KV at 65,536 bytes/position. At the measured 58.23 decimal GB/s that is **~103.36 ms/token** with negligible KV (the 96 ms figure covers folded projections only). Prism Metal decode at 6.08 tok/s ≈ 58% of that. The M1's GPU is only marginally faster than its CPU for this model (CPU 5.00 tok/s). Note: the tg16 figure is a single-run smoke, not a populated-history comparison.
 
