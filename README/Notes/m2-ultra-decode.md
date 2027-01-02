@@ -265,7 +265,24 @@ PR 471 (head `1e8a685c`, `perf/m4-qwen35-kq-matvec`) speeds up the Q5_K decode m
 - Receipts: `runs/pr471` (`ab.txt`, the two prefill runs).
 
 
-## Issue: A long prompt's prefill is not repeatable when the last chunk is partial and starts high — Active
+## The 27B decode step at 32K on this chip: where the 68 ms go (2027-01-02)
+
+Qwen3.8-27B Q4_K_M at position 32,000, stage 4, split off, `q35_step_profile` with `Q35_SWEEP=1` (867 dispatches a
+step; [receipt](receipts/plan-003/trials/m2-2027-01-02/decode-step-sweep-32k.json)):
+
+| Part | ms | Share |
+| --- | ---: | ---: |
+| Fused gated decode attention over the context, 16 dispatches | 26.0 | 38% |
+| Weight projections, alpha and beta matvecs, argmax | about 31 | 46% |
+| Elementwise and other fixed kernels | about 11 | 16% |
+
+The attention reads 2.1 GB of keys and values per token, 2.8 ms at this chip's 757 GB/s if each byte were read once,
+so it runs at about nine times that. On the same chip the isolated split harness runs the same 16-layer scan in
+7.46 ms with one query head per warp and in 3.83 ms with three query heads sharing each key and value load
+([receipt](receipts/plan-003/trials/m2-2027-01-02/kv-repeat-m2.jsonl)). That is the largest known headroom in a long-context
+decode step here; no production kernel has been measured against it.
+
+## Issue: A long prompt's prefill is not always repeatable — Active
 
 **First measured:** 2027-01-02 on fork main `d3a4629e` for [Plan 003](../Plans/003-prism-bonsai-25-metal-plan.md), with
 Qwen3.8-27B Q4_K_M (`e00082f7…3e520`) and a frozen 32,000-token prompt, 4,096-token chunks, 4,096-token scratch state
@@ -282,21 +299,23 @@ identical.
 Scratch functions in `gpu.rs` saved one graph's live state (recurrent, conv and every KV plane) so the same bytes could
 be compared, and fed the same state to graphs that differ only in the fused-attention stage.
 
-### Root cause: TBD, located to one path
+### Root cause: TBD
 
 - Decode from one saved state is exact: stages 0, 4, 8 and a stage-0 control give 0 differing logit entries over 63
   teacher-forced steps. The decode schedule is not the source.
 - Prefill of the same ids repeats byte for byte at 4,096, 16,384, 18,432 (4 + 2,048), 19,712 (4 + 3,328) and 28,672
-  (7 full chunks) tokens, across graphs and processes.
-- It does not repeat at 27,904 (6 + 3,328), nor at 32,000 (7 + 3,328): the first differences are in a GDN layer's
-  recurrent and conv state and in one attention layer's K at the first position of the partial chunk. The same partial
-  chunk at a lower position repeats, so the trigger is a partial last chunk that starts at a high position.
+  (7 full chunks) tokens, across graphs and, at 4,096 and 16,384, processes.
+- It does not repeat at 27,904 (6 + 3,328) or 32,000 (7 + 3,328): a GDN layer's recurrent and conv state and an
+  attention layer's K differ. The first differing K byte is at position 20,480 for 27,904, a boundary after five full
+  chunks, and at 28,672 for 32,000, the first position of the partial chunk. Both cases have a partial tail at a high
+  position, and the same tail at 16,384 repeats, but the trigger is not established; the first differing byte in
+  plane-major storage need not be the earliest token chronologically.
 
 ### Fix
 
 None yet. Until the cause is found, compare long-prompt runs on this chip by cosine and generated tokens, not byte
-identity. Candidates not yet tested: a last-chunk kernel that depends on absolute position or on a scratch buffer
-sized from the position, a 16-bit position or offset intermediate, and a race that only appears at this shape.
+identity. Hypotheses not yet tested: a kernel that depends on absolute position or on a scratch buffer sized from
+the position, a 16-bit position or offset intermediate, and a race that appears only at some workload shapes.
 
 ## Ternary (PTQ1_0) projections on this chip: table lookups do not pay, the float pipe is the floor (scratch)
 

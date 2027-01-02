@@ -1,0 +1,27 @@
+{
+ "host": "m2-studio, Apple M2 Ultra 60 GPU cores, 64 GiB, macOS 27.3.1",
+ "date": "2027-01-02",
+ "binary": "q35_step_profile test built from perf/bonsai-003-m2u (fork main d3a4629e) with --features metal",
+ "model": "Qwen3.8-27B-Q4_K_M.gguf e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520",
+ "settings": {
+  "Q35_POS": 32000,
+  "LUNATIC_ATTN_STAGE": 4,
+  "LUNATIC_ATTN_SPLIT": 0,
+  "sidecar": "file",
+  "sweep": "Q35_SWEEP=1: dispatch i runs steps 1..=i; delta is the wall-time increase of the last step"
+ },
+ "dispatches_per_step": 867,
+ "step_ms_last_prefix": 67.819,
+ "fused_gated_decode_attention_op3": {
+  "dispatches": 16,
+  "grid": 24,
+  "sum_of_deltas_ms": 25.96
+ },
+ "attention_floor_ms": "2.1 GB of key and value per token at 757 GB/s is about 2.8 ms if each byte is read once",
+ "isolated_split_harness_ms": {
+  "kv_r1_pf": 7.46,
+  "kv_r3": 3.832
+ },
+ "reading": "About 26 of 68 ms in a 32K decode step on this chip is the fused decode attention over the context at stage 4, about nine times a single read of the keys and values; the isolated split harness on the same chip runs the same 16-layer scan in 7.46 ms with one query head per warp and 3.83 ms with three. This sizes the opportunity; it does not measure a production kernel.",
+ "caveat": "Per-dispatch deltas from a prefix sweep are noisy for small kernels (a few tenths of a millisecond); only the 16-dispatch attention sum is used here."
+}
