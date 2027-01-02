@@ -41,7 +41,7 @@ A lane-form Q6_K fast path was bit-identical (`gemv_kq_fast_path_bit_parity`) bu
 
 ## Issue: dense Qwen3.5 prefill attention diagonal-tile rescale (PR 464) — Resolved on M4 gate
 
-**Status:** [PR 464](https://github.com/lunaroute/lunatic-local/pull/464) head `69147f59`; default candidate pending owner merge. M4 gate positive.
+**Status:** [PR 464](https://github.com/lunaroute/lunatic-local/pull/464) head `69147f59` merged upstream. M4 gate positive.
 
 Two builds from the same source (`42d14e94` base vs `69147f59`), Qwen3.5-4B-Q5_K_M, no switch, alternating pairs:
 
@@ -57,7 +57,7 @@ Greedy verify text was identical across all four 16K runs (hash 4a4e52be405ea40a
 
 ## Issue: fused decode attention staged loop (PR 462) — M4 gate positive, opt-in pending promotion
 
-**Status:** [PR 462](https://github.com/lunaroute/lunatic-local/pull/462) head `97842d7b`; M4 gate positive. M4 default-promotion patch is stacked on branch `perf/m4-staged-decode-default`, commit `3ac1d55539` on top of `97842d7b` (held until #462 is audited/CI-green and merged).
+**Status:** [PR 462](https://github.com/lunaroute/lunatic-local/pull/462) merged upstream; M4 default promotion [PR 473](https://github.com/lunaroute/lunatic-local/pull/473) merged upstream (head `6f8dab1e`). Post-merge default-vs-plain hash recheck passed (greedy `648f6f64067721e7`, seeded `5543fed3706aae33`/`71acb5898c702ca9`).
 
 M4 Max, Qwen3.5-4B-Q5_K_M, fresh `.qsc`, `qwen35_decode_position` test with two graphs of the same weights in one process (`LUNATIC_ATTN_STAGE=4` vs plain):
 
@@ -106,6 +106,32 @@ The M2 Ultra note already records that the M4 Max Q5_K_M row is negative; see [m
 | router_ops | 0.26 | 40 | 6.4 |
 
 Active weights are about 2 GB/token; the largest headroom is the IQ MoE expert matvecs (~110 GB/s effective) and Q8/BF16 projections (~150-260 GB/s), not the launch gaps alone. A scratch exact fusion of `Q4_OP_GDN_CONV_SILU` + `Q4_OP_GDN_QK_NORM_GB` for M4 reduced steps 1103 -> 1073 and matched greedy text, but paired decode was 92.71 vs 92.73 tok/s (within noise); discarded.
+
+## Issue: Qwen4 M=1 expert SLM sized by K (PR 479) — Resolved
+
+**Status:** [PR 479](https://github.com/lunaroute/lunatic-local/pull/479) head `26dd97ae`; CI green and CLEAN.
+
+`ExpsW::pipe_m` now passes the expert block count as Metal `SPEC_2` for generic-format M=1 pipelines through `pipe_id_misc_m_tab_r_blocks` / `pipe_id_misc_m_tab_strided_blocks` (existing callers pass 0). `gemv_id_misc` sizes its half2 activation/scale SLM to actual K instead of K=4096 max, halving SLM at K=2048 (up to 4 WGs/core).
+
+- M4 Max Qwen4-35B-A3B UD-IQ1_M plain 128-token greedy, 5 alternating pairs: **93.28 -> 94.23 tok/s (+1.0%)**, all pairs faster, greedy text hash `aed72c4f4f1e` identical all 10 runs.
+- `gemv_id_misc_all_formats`: 6 passed, 1 ignored; `qwen4_q4km` all-21-formats kernel parity and verify-width parity pass.
+
+## Issue: Decision split-source state-cache attention (PR 481) — M4 parity verified, CI pending
+
+**Status:** [PR 481](https://github.com/lunaroute/lunatic-local/pull/481) head `911124bf`; rebased onto upstream main `fb5fef4f` including #466 and #467. NAX split path compiles offline but has no M5 runtime parity row yet.
+
+Cache hits read state K/V directly from `cache.layer_k/v` and suffix-local workspace K/V (`SPEC_3=1`, suffix-local k indices) instead of copying combined state+suffix K/V per layer. Supports stock tile, paired-head tile (`SPEC_4=2`) and Neural-Accelerator long-context (`SPEC_2=1`); attention mode is mixed into the state-cache fingerprint; capture workspace stays released while hits are served; `STATE_CACHE_KERNEL_VERSION=2`.
+
+- Synthetic cache (flat + tiled) and new paired-split word-for-word tile test pass; PPLX 10/10 + serve 2/2; serve fit HTTP passes.
+- Real Q4_K_M raw parity: 2,560 state default and paired (`LUNATIC_DECISION_PAIRED=1`) both 34/34 layers K/V byte-identical, hidden+logits bit-identical; 32,768 state default 34/34 K/V byte-identical, Q1/Q8 bit-identical (492 s).
+- M4 Max 32K server probe: Q1 build 157.4 s, Q1 hit 503 ms, Q8 hit 3.66 s, peak footprint 6.57 GB. Prior pre-rebase paired A/B: Q1 hit 517.9 -> 499.5 ms, steady vmmap 4.7 -> 4.5 GiB at 32K; 100K Q1 1259 -> 1186 ms, steady 13.8 -> 13.3 GiB.
+
+## Issue: M4 Max first-request-after-idle penalty is CPU state, not GPU
+
+Stock main `3f517fa3`, Qwen3.5-0.8B-Q4_K_M, harness 66e7a660/e0397de3 miss mode, 10 pairs, idles 3/30 s, binary SHA `2f607d2a`/`e5445ddd`.
+
+- 10 pairs all arms: none ~110/111 ms; gpu/gpu_mem/gpu_stop_20/100/500 all ~110 ms; full CPU busy core ~72-73 ms (-33%).
+- Duty-cycled CPU: none 106.2/109.2 ms, cpu_duty_10 112.1/109.2, cpu_duty_1 108.0/111.9, cpu 71.8/73.1 ms (3s/30s medians). Only a full busy core gets the gain; 10%/1% duty matches none. GPU keep-warm and partial core keep-warm do not help; no engine-side keep-warm adopted.
 
 ### If This Recurs
 
