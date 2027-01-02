@@ -25,6 +25,7 @@ After the synthetic checks passed, the coordinator ran [Prism's projection harne
 | [M1](m1/summary.json) | 151.08 | 120.02 | 121.77 | 145.14 | 1.225× | On won in both orders. |
 | [M2 Ultra](m2/summary.json) | 25.76 | 18.36 | 20.43 | 26.13 | 1.338× | On won in both orders. |
 | [M4 Max](m4/summary.json) | 39.13 | 33.77 | 33.36 | 33.47 | 1.081× | Second pair differs by only 0.11 ms. |
+| [M5 Ultra](m5/summary.json) | 24.84 | 19.47 | 19.72 | 25.22 | 1.277× | On won in both orders. |
 | [M6](m6/summary.json) | 74.87 | 64.61 | 61.68 | 56.16 | 1.038× | Order reversed the result. |
 | [M6 repeat](m6b/summary.json) | 62.09 | 69.91 | 77.07 | 51.67 | 0.774× | No consistent gain across the two runs. |
 
