@@ -72,3 +72,15 @@ Roofline gate (plan lane, #1483: a kernel starts only on a bucket with at least 
 - Quantization and other ops: under 1% each. Closed.
 
 Peak used: the f16 matrix peak is the MLX number (95.4 TFLOPS) measured on this chip on 2026-12-31. The plain simdgroup_matrix kernel (6.4 TFLOPS) is a lower bound, not a roof.
+
+### Track A flip gate on current main, 8K / 16K / 32K (M5 Ultra, 2027-01-01)
+
+Binary built from `upstream/main` `3f517fa3` (after PR 472 and PR 474). Frozen 27-question set (9 cases), `decision_gate.py compare`, stock vs `LUNATIC_DEC_ATTN=1`, same server path. Receipt `decision_gate_result_main3f51_8k16k32k.json`.
+
+| Length | Choice flips | Max probability delta | Stock s per request (case 004) | Kernel s per request | Speedup |
+|---:|---:|---:|---:|---:|---:|
+| 8,192 | 0 of 27 | 0.00055 | 11.5 | 8.2 | 1.4x |
+| 16,384 | 0 of 27 | 0.00131 | 34.4 | 21.2 | 1.6x |
+| 32,768 | 0 of 27 | 0.00052 | 121.7 | 62.5 | 1.95x |
+
+Zero flips, so no near-tie listing is needed. Gate for default promotion on accelerator-matrix devices at states up to 32,768 tokens (plan lane #1511, Track A) is met on M5 Ultra. Per-request times are whole `/v1/systemone` calls, not attention alone.
