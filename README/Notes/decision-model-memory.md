@@ -7,14 +7,14 @@
 
 SystemOne decision models are memory-dominated and were not previously a dedicated footprint track. The concrete host-memory leads are in `NemotronDecisionGpu`; the first fixes are assigned to 01a2ce00 (M4) while M1, M2 Air, M5 and M6 collect stock and candidate rows.
 
-### Priority order (owner, 2026-12-31)
+### Priority order (owner, 2026-12-31; amended 2027-01-01)
 
-1. **Local decision models** — Nemotron-3.5-Decision-8B, PPLX Decider models and `/v1/systemone` decision surfaces. Finish memory fixes and long-context work (32K/64K/100K, up to 131,072).
-2. **Local coding models** — primary targets from actual Borg local evidence: **Qwen3.5-4B-Q4_K_M** (the local `lunatic-local` model used in Borg Plan 113A E1, 19/20 tasks; also proxy coding model) and **Qwen4-35B-A3B** (`lunatic-local probe` default/proxy coding model on M5 Ultra). Optimize these through their shared engines (`qwen35` includes Qwen3.5/3.6/3.8; `qwen4`/`qwen4exp` + DFlash-2), and within this tier prioritize long context (32K/64K/100K+ up to model max) over short-context micro-optimizations.
+The dedicated focus list is [Target Models](target-models.md). Local decision models first, local coding models second; within both tiers prioritize long context (32K/64K/100K, up to each model's maximum).
 
-Borg's recent cloud coding usage (software-engineering dispatches: Gemini Helium 282/7d, Claude Haiku 5.5 207, GPT-6.1 Terra 66, Gemini 4 Neon 65, Grok 4.7 Fast 46; recent token volume includes GPT-6.3 Astra, DeepSeek 4.1 Flash, Gemini, Claude Opus) has no Lunatic local engine and is treated as workload/behavior evidence, not as local model targets. Other local families (Inkling, Dory, Flint, Glimmer, etc.) stay deprioritized unless Borg starts using them locally.
+- **Local decision targets:** Nemotron-3.5-Decision-8B, GLiDE 27B, mammoth-1 27B. Nemotron-3.5-Decision-8B is the currently supported path; finish its memory fixes and long-context work. GLiDE 27B and mammoth-1 27B are unsupported targets awaiting loader/decision-engine audits.
+- **Local coding targets:** Qwen4-35B-A3B, Qwen3.8-27B, Qwen3.8-Flash-Next, PrismML Ternary Bonsai 2.5 27B, Inkling-2-Mini. Optimize them through their shared engines (`qwen35`, `qwen4exp`, `inkling2_loop`) and the Bonsai Plan 003 path; preserve long-context priority.
 
-Other families and audio/TTS/vision/diarization/Voice ID work are deprioritized until the owner changes this order, except dependencies needed by the two tiers. Keep precision and exact decision/coding outputs; no approximate attention or requantization.
+PPLX Decider and other previously mentioned families remain supported prior art/reference implementations but are not optimization focus targets unless the owner adds them. Borg's recent cloud coding usage has no Lunatic local engine and is treated as workload/behavior evidence, not as local model targets. Audio/TTS/vision/diarization/Voice ID work stays deprioritized until the owner changes the order, except dependencies needed by the target tiers. Keep precision and exact decision/coding outputs; no approximate attention or requantization.
 
 ### Long-context priority (owner request, 2026-12-31)
 

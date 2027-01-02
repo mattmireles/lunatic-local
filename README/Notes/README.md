@@ -1,5 +1,6 @@
 Local measurements, decisions and debugging results. Use the [notes template](../Templates/Notes-template.md) and link to the relevant [benchmark](../../docs/BENCHMARKS.md).
 
+- [Target models](target-models.md): owner focus list for local decision models first and local coding models second; support status and long-context priorities.
 - [Prefix cache](prefix-cache.md): Metal bank eviction, CUDA request routing and misleading hit counts.
 - [Interactive latency](interactive-latency.md): idle first-request GPU wait, stage timing, image-prefix census and the M4 prefill-cut split.
 - [Direct-cache tail](direct-cache-tail.md): grouped Qwen3.5 GQA prefill attention (staged vs direct) and short-extension results.

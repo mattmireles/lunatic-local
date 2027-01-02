@@ -122,5 +122,5 @@ Binding prior art and constraints:
 - [llama.cpp PTQ1_0 codec](https://github.com/ggml-org/llama.cpp/pull/29672); [llama.cpp Hadamard/fold runtime](https://github.com/ggml-org/llama.cpp/pull/29077); [Prism reference baseline tag](https://github.com/PrismML-Eng/llama.cpp)
 - `crates/gguf/src/types.rs`, `crates/quant/src/{canonical.rs,dequant.rs}`, `crates/sidecar/src/{header.rs,open.rs,write.rs}`, `crates/kernels/src/qwen4.rs`
 - `crates/model/src/{qwen35_metal.rs,gpu_prefill.rs,qwen35_prefill.rs,gpu.rs}`, `crates/vk/metal_shaders/{qwen4_pf_ops.metal,qwen4_mm.metal,gemv.metal}`
-- Prior art: Qween `README/evaluations/bonsai2-4b-wsp-v1.md` and `README/Notes/prism-bonsai-phase0-dependency-discovery.md`; [Plan 001](001-inference-throughput-and-latency-plan.md) long-context priority; Borg `#ideas #37` 10x/Delete-the-Part review
+- Prior art: Qween `README/evaluations/bonsai2-4b-wsp-v1.md` and `README/Notes/prism-bonsai-phase0-dependency-discovery.md`; [Plan 001](001-inference-throughput-and-latency-plan.md) long-context priority; [Target models](../Notes/target-models.md); Borg `#ideas #37` 10x/Delete-the-Part review
 - Pinned Hugging Face revision: `prism-ml/Ternary-Bonsai-2.5-27B-GGUF@28a7093cc25bc151cc2b284c5570f12ce343fdcf`; file `Ternary-Bonsai-2.5-27B-PTQ1_0.gguf` SHA-256 `929560ec9d37cf3cadd4b00cc87b51c570082a628dd830b4692dc0b2ed18dbbe`
