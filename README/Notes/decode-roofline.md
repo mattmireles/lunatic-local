@@ -47,6 +47,13 @@ kernel, measure the gap per chip with one receipt:
 
 Repeated states are already handled by the state cache (PR 466); this item is the first, cold pass.
 
+**M5 Ultra receipt (dcb28f5a, `receipts/plan-001/decision-long-context/roofline_32768`):** at a 32K state,
+attention is 81% of the pass (86.3 of 106.6 s), dense multiplies 18% (19.3 s), quantization 0.9%, other ops
+0.9%, host gaps under 1%. The stock attention tile runs 15.5 TFLOPS against a 95.4 TFLOPS f16 peak (MLX
+number, 2026-12-31): about 6× headroom. The opt-in accelerator path (PR 452) runs 37.6 TFLOPS, 2.5×
+headroom left. Dense multiplies fail the 25% share rule and are closed. Attention is the lever; the
+per-chip attention share on M1 to M4 is not yet measured.
+
 ## Issue: More than half of a decode token is not weight reading — Active
 
 **First spotted:** 2026-12-31
