@@ -52,7 +52,7 @@ Snapshot staged by the coordinator at `/tmp/p003-gold-53uUWuMH` (SHA256SUMS: `re
 - margin: model 7.456 vs reference 7.457; max abs diff 0.0613
 - **greedy steps matched: 64/64, first_diff = -1**
 
-**Case 1 — serialization-vectors** (1,161 prompt tokens, `cached_prefix_tokens = 1095`, 64 greedy steps). The cached prefix must be decoded in `n_batch = 512` ubatches (512+512+71), exactly as the reference capture did — a single 1,095-token `llama_process` call yields cosine 0.98 (still top-1 match and 64/64 greedy) because the ubatch boundaries change the reduction order:
+**Case 1 — serialization-vectors** (1,161 prompt tokens, `cached_prefix_tokens = 1095`, 64 greedy steps). The cached prefix must be decoded in `n_batch = 512` ubatches (512+512+71), exactly as the reference capture did:
 
 - prefill cosine = **0.999993** (gate ≥ 0.9999)
 - top-1: model 328 = reference 328 — **match**
@@ -60,6 +60,8 @@ Snapshot staged by the coordinator at `/tmp/p003-gold-53uUWuMH` (SHA256SUMS: `re
 - **greedy steps matched: 64/64, first_diff = -1**
 
 Both frozen cases reproduce on the M1: cosine ≥ 0.9999, top-1 match, 64/64 greedy tokens identical, including the multi-chunk prompt with cached continuation.
+
+**Negative control and sensitivity check (corrected).** An earlier `single-prefix` run reported cosine 0.981511; that run was invalid — `llama_batch_ext_add_token` returns -1 when the batch is full (`n_tokens_max = llama_n_batch(ctx) = 512`), and the pre-fix `replay.cpp` ignored the return value, silently dropping 583 of the 1,095 prefix tokens. The 0.981511 figure was a truncated-input error, not a batch-numerics effect, and is withdrawn. The corrected `replay.cpp` fails closed on a bad `add_token`/`set_pos`/`set_output_logits` return; with the default `n_batch = 512` the oversized call now aborts with `fatal: llama_batch_ext_add_token returned -1 at token 512`. A valid single-prefix comparison uses `n_batch = 2048`, `n_ubatch = 512` (one call for the 1,095-token prefix, internally split into 512+512+71 ubatches) versus `chunked` at the same capacity; see `replay-results.json` for the digest comparison. `mode=no-cache-boundary` (512+512+137, no cache boundary) matches `mode=chunked` on the reported metrics (cosine 0.999993, max_abs_diff 0.083089).
 
 ## Top-2 margins (Bonsai, CPU, this Mac)
 
@@ -80,7 +82,9 @@ Pinned Prism runtime rebuilt with `GGML_METAL=ON` (same tag/commit, Xcode 26.2 S
 
 - `ggml_metal_device_init: GPU family: MTLGPUFamilyMetal4 (5002)`, `has tensor = false` (no NAX on Apple7), `recommendedMaxWorkingSetSize = 12713 MB`
 - pp64: **30.38 tok/s**; tg16: **6.08 tok/s**
-- Load 3.6 s (vs 15–18 s CPU); greedy output coherent (`return 0 / elif`)
+- Load 2.2–3.6 s (vs 15–18 s CPU); greedy output coherent (`return 0 / elif`)
+- Process phys_footprint after load: **5,090 MB** (`footprint`, 16 KiB pages) — below the 5.57 GiB tensor bytes, consistent with no-copy Metal mapping
+- Prefill on a 1,240-token prompt: **27.82 tok/s** (35.94 ms/token)
 
 M1 roofline for short history (frozen-report active-byte convention): 5,704,596,576 Bonsai active weight bytes (incl. one embedding row) + 2 × 156,893,184 recurrent bytes + KV at 65,536 bytes/position. At the measured 58.23 decimal GB/s that is **~103.36 ms/token** with negligible KV (the 96 ms figure covers folded projections only). Prism Metal decode at 6.08 tok/s ≈ 58% of that. The M1's GPU is only marginally faster than its CPU for this model (CPU 5.00 tok/s). Note: the tg16 figure is a single-run smoke, not a populated-history comparison.
 
