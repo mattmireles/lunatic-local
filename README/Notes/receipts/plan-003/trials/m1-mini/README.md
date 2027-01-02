@@ -52,7 +52,14 @@ Snapshot staged by the coordinator at `/tmp/p003-gold-53uUWuMH` (SHA256SUMS: `re
 - margin: model 7.456 vs reference 7.457; max abs diff 0.0613
 - **greedy steps matched: 64/64, first_diff = -1**
 
-**Case 1 — serialization-vectors** (1,161 prompt tokens, `cached_prefix_tokens = 1095`, 64 greedy steps): see below (run in flight at time of writing).
+**Case 1 — serialization-vectors** (1,161 prompt tokens, `cached_prefix_tokens = 1095`, 64 greedy steps). The cached prefix must be decoded in `n_batch = 512` ubatches (512+512+71), exactly as the reference capture did — a single 1,095-token `llama_process` call yields cosine 0.98 (still top-1 match and 64/64 greedy) because the ubatch boundaries change the reduction order:
+
+- prefill cosine = **0.999993** (gate ≥ 0.9999)
+- top-1: model 328 = reference 328 — **match**
+- margin: model 6.259 vs reference 6.264; max abs diff 0.0831
+- **greedy steps matched: 64/64, first_diff = -1**
+
+Both frozen cases reproduce on the M1: cosine ≥ 0.9999, top-1 match, 64/64 greedy tokens identical, including the multi-chunk prompt with cached continuation.
 
 ## Top-2 margins (Bonsai, CPU, this Mac)
 
