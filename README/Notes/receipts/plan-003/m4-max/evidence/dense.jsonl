@@ -1,0 +1,22 @@
+{"device":"Apple M4 Max","dense_n":64,"rep":-3,"wall_ms":28.0863750,"gpu_ms":23.3317083,"TFLOPs":5.8906511}
+{"device":"Apple M4 Max","dense_n":64,"rep":-2,"wall_ms":13.4820410,"gpu_ms":13.3192916,"TFLOPs":10.3187885}
+{"device":"Apple M4 Max","dense_n":64,"rep":-1,"wall_ms":13.4598750,"gpu_ms":13.3100833,"TFLOPs":10.3259274}
+{"device":"Apple M4 Max","dense_n":64,"rep":0,"wall_ms":13.4883330,"gpu_ms":13.3156250,"TFLOPs":10.3216300}
+{"device":"Apple M4 Max","dense_n":64,"rep":1,"wall_ms":13.4498330,"gpu_ms":13.2901667,"TFLOPs":10.3414018}
+{"device":"Apple M4 Max","dense_n":64,"rep":2,"wall_ms":13.4573330,"gpu_ms":13.3357916,"TFLOPs":10.3060214}
+{"device":"Apple M4 Max","dense_n":64,"rep":3,"wall_ms":13.4319170,"gpu_ms":13.2916250,"TFLOPs":10.3402671}
+{"device":"Apple M4 Max","dense_n":64,"rep":4,"wall_ms":13.4175420,"gpu_ms":13.3047916,"TFLOPs":10.3300343}
+{"device":"Apple M4 Max","dense_n":64,"rep":5,"wall_ms":13.3967090,"gpu_ms":13.2921667,"TFLOPs":10.3398458}
+{"device":"Apple M4 Max","dense_n":64,"rep":6,"wall_ms":13.4225840,"gpu_ms":13.3052500,"TFLOPs":10.3296784}
+{"dense_n":64,"max_threads":1024,"checked":128,"median_gpu_ms":13.3047916,"median_TFLOPs":10.3300343}
+{"device":"Apple M4 Max","dense_n":128,"rep":-3,"wall_ms":14.1945420,"gpu_ms":14.0310000,"TFLOPs":9.7953783}
+{"device":"Apple M4 Max","dense_n":128,"rep":-2,"wall_ms":14.1492500,"gpu_ms":14.0000833,"TFLOPs":9.8170097}
+{"device":"Apple M4 Max","dense_n":128,"rep":-1,"wall_ms":14.1637910,"gpu_ms":14.0344167,"TFLOPs":9.7929936}
+{"device":"Apple M4 Max","dense_n":128,"rep":0,"wall_ms":14.0966250,"gpu_ms":13.9773750,"TFLOPs":9.8329589}
+{"device":"Apple M4 Max","dense_n":128,"rep":1,"wall_ms":14.1132920,"gpu_ms":13.9934584,"TFLOPs":9.8216574}
+{"device":"Apple M4 Max","dense_n":128,"rep":2,"wall_ms":14.0861250,"gpu_ms":13.9710000,"TFLOPs":9.8374456}
+{"device":"Apple M4 Max","dense_n":128,"rep":3,"wall_ms":14.0805420,"gpu_ms":13.9768750,"TFLOPs":9.8333106}
+{"device":"Apple M4 Max","dense_n":128,"rep":4,"wall_ms":14.0899580,"gpu_ms":13.9756667,"TFLOPs":9.8341608}
+{"device":"Apple M4 Max","dense_n":128,"rep":5,"wall_ms":14.1070830,"gpu_ms":13.9906250,"TFLOPs":9.8236465}
+{"device":"Apple M4 Max","dense_n":128,"rep":6,"wall_ms":14.1150410,"gpu_ms":13.9966250,"TFLOPs":9.8194353}
+{"dense_n":128,"max_threads":1024,"checked":128,"median_gpu_ms":13.9773750,"median_TFLOPs":9.8329589}
