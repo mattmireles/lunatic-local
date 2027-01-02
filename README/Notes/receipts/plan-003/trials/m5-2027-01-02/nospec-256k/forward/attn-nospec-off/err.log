@@ -1,0 +1,69 @@
+engine warm in 3147.8ms
+prefix 4096/256000 1043.4 tok/s, cumulative 3.9s
+prefix 8192/256000 990.3 tok/s, cumulative 8.1s
+prefix 12288/256000 932.9 tok/s, cumulative 12.5s
+prefix 16384/256000 880.0 tok/s, cumulative 17.1s
+prefix 20480/256000 831.5 tok/s, cumulative 22.0s
+prefix 24576/256000 786.4 tok/s, cumulative 27.2s
+prefix 28672/256000 744.0 tok/s, cumulative 32.7s
+prefix 32768/256000 708.0 tok/s, cumulative 38.5s
+prefix 36864/256000 678.3 tok/s, cumulative 44.6s
+prefix 40960/256000 642.7 tok/s, cumulative 50.9s
+prefix 45056/256000 614.3 tok/s, cumulative 57.6s
+prefix 49152/256000 586.5 tok/s, cumulative 64.6s
+prefix 53248/256000 555.5 tok/s, cumulative 72.0s
+prefix 57344/256000 538.0 tok/s, cumulative 79.6s
+prefix 61440/256000 511.5 tok/s, cumulative 87.6s
+prefix 65536/256000 492.5 tok/s, cumulative 95.9s
+prefix 69632/256000 472.8 tok/s, cumulative 104.6s
+prefix 73728/256000 457.2 tok/s, cumulative 113.5s
+prefix 77824/256000 440.0 tok/s, cumulative 122.8s
+prefix 81920/256000 423.8 tok/s, cumulative 132.5s
+prefix 86016/256000 411.2 tok/s, cumulative 142.5s
+prefix 90112/256000 397.2 tok/s, cumulative 152.8s
+prefix 94208/256000 385.3 tok/s, cumulative 163.4s
+prefix 98304/256000 372.8 tok/s, cumulative 174.4s
+prefix 102400/256000 364.8 tok/s, cumulative 185.6s
+prefix 106496/256000 354.5 tok/s, cumulative 197.2s
+prefix 110592/256000 343.8 tok/s, cumulative 209.1s
+prefix 114688/256000 335.6 tok/s, cumulative 221.3s
+prefix 118784/256000 325.9 tok/s, cumulative 233.9s
+prefix 122880/256000 320.0 tok/s, cumulative 246.7s
+prefix 126976/256000 312.8 tok/s, cumulative 259.8s
+prefix 131072/256000 304.1 tok/s, cumulative 273.2s
+prefix 135168/256000 297.5 tok/s, cumulative 287.0s
+prefix 139264/256000 290.6 tok/s, cumulative 301.1s
+prefix 143360/256000 284.9 tok/s, cumulative 315.5s
+prefix 147456/256000 278.9 tok/s, cumulative 330.2s
+prefix 151552/256000 273.9 tok/s, cumulative 345.1s
+prefix 155648/256000 267.1 tok/s, cumulative 360.5s
+prefix 159744/256000 262.5 tok/s, cumulative 376.1s
+prefix 163840/256000 257.4 tok/s, cumulative 392.0s
+prefix 167936/256000 252.3 tok/s, cumulative 408.2s
+prefix 172032/256000 246.4 tok/s, cumulative 424.8s
+prefix 176128/256000 243.6 tok/s, cumulative 441.7s
+prefix 180224/256000 238.5 tok/s, cumulative 458.8s
+prefix 184320/256000 233.3 tok/s, cumulative 476.4s
+prefix 188416/256000 230.0 tok/s, cumulative 494.2s
+prefix 192512/256000 225.6 tok/s, cumulative 512.3s
+prefix 196608/256000 222.7 tok/s, cumulative 530.7s
+prefix 200704/256000 219.2 tok/s, cumulative 549.4s
+prefix 204800/256000 215.8 tok/s, cumulative 568.4s
+prefix 208896/256000 212.1 tok/s, cumulative 587.7s
+prefix 212992/256000 207.8 tok/s, cumulative 607.4s
+prefix 217088/256000 205.5 tok/s, cumulative 627.4s
+prefix 221184/256000 202.4 tok/s, cumulative 647.6s
+prefix 225280/256000 199.8 tok/s, cumulative 668.1s
+prefix 229376/256000 196.5 tok/s, cumulative 689.0s
+prefix 233472/256000 193.4 tok/s, cumulative 710.1s
+prefix 237568/256000 191.2 tok/s, cumulative 731.6s
+prefix 241664/256000 187.7 tok/s, cumulative 753.4s
+prefix 245760/256000 185.0 tok/s, cumulative 775.5s
+prefix 249856/256000 182.8 tok/s, cumulative 797.9s
+prefix 253952/256000 180.3 tok/s, cumulative 820.6s
+/Users/matt/p003-m5/trials/nospec-256k/attn-nospec-off/256000/prefix prompt=256000 cached=0 ttft=832150.757ms decode=21.886tok/s
+/Users/matt/p003-m5/trials/nospec-256k/attn-nospec-off/256000/cached prompt=256128 cached=256063 ttft=764.086ms decode=21.755tok/s
+completed 256000 with fixed-state replays
+real 849.62
+user 2.59
+sys 5.90

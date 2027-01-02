@@ -52,5 +52,48 @@ Protocol:
   and running the forward pair; if 256K R3 fails it exits without a no-spec
   claim and R3=0 must be used for both arms.
 
-**Results/status:** 128K R3 ABBA complete and published; 256K R3 ABBA running
-(lockf-7, started 03:45:52 PT); this no-spec chain is queued behind it.
+**Results/status:** forward pair complete 05:14:19 PT; reverse pair (on then
+off) qualified and is running under lockf-9; isolated S sweep queued behind it
+under lockf-10.
+
+### Forward pair (`trials/nospec-256k`, off then on) — 256K, R3=1, NAX=1, file sidecar
+
+Inputs: `prompt256k.json` SHA `13981a34…81f6`, `suffix.json` SHA
+`f4e1e2a1…e231`, scratch-clone GGUF SHA `e00082f7…3e520` (regular file,
+verified), scratch sidecar `q.qsc` 16,805,543,936 bytes SHA-256
+`958eed41188864676b40aac8cb1432eae2e33b4b8a27f78c920bb935aae8924f`.
+Arms: `attn-nospec-off` started 04:45:35, `nospec-on` started 04:59:57
+(12 s gap); files in `forward/` (mem.csv.gz, logs/json/replay, logits hashes
+in `bin.sha`; logits binaries stay in scratch).
+
+| metric | nospec-off (flag 0) | nospec-on (flag 1) | on − off |
+| --- | ---: | ---: | ---: |
+| process `phys_footprint` peak | 19.041 GiB | 17.265 GiB | **−1.776 GiB** (−1,907,471,480 B) |
+| process `phys_footprint` settled median | 18.819 GiB | 17.006 GiB | **−1.813 GiB** (−1,947,107,448 B) |
+| RSS peak | 32.087 GiB | 32.178 GiB | +0.091 GiB |
+| host wired peak Δ | 35.210 GiB | 33.855 GiB | −1.355 GiB |
+| host wired settled Δ | 34.233 GiB | 33.157 GiB | −1.075 GiB |
+| compressed pages peak / peak Δ | 278,672 / +35,927 | 257,066 / +1 | −35,926 pages |
+| compressed pages settled Δ | +14,359 | −5,316 | — |
+| swapouts Δ (base 30,247,681) | 0 | 0 | 0 |
+| swap-ins Δ (base 6,328,799) | +135 | +431 | +296 pages |
+| pressure max | 1 | 1 | — |
+| engine open ms | 3147.8 | 2752.7 | −395.0 ms |
+| prefill s | 832.151 | 832.565 | +0.414 s |
+| decode tok/s prefix / cached | 21.886 / 21.755 | 21.938 / 21.872 | unchanged within noise |
+
+Parity: hardened `check_r3.py` `ok=True`, 128/128 IDs identical
+(`id_diff_count=0`, `first_differing_id=null`), both 248,320-float prefill
+endpoint logits bit-identical (`bit_equal=true`, `max_abs=0`, `cosine=1`),
+top-1 and `generated[0]` consistency true. Logits SHA-256 in both arms:
+prefix `72d8ddcf78878274128e4381a23c873010c932e859b09886d2eb5c91cbc95570`,
+cached `1cabaa0e1f62ff17ce91c674083e52511b0ed01c2bed789ac00393c92ed3a831`.
+Dispatch recorded in `after_load.json`: `attn_stage=0`, `recorded_m1=true`,
+`split_graph_recorded=true`, `split_for_pos=32`, `split_selected_at_pos=true`,
+`cpu_lane=false`.
+
+Forward criteria for the reverse pair (coordinator #228): parity true,
+pressure normal (1), swapouts delta 0, allocation savings hold (process peak
+and settled lower with no-spec). Swap-ins are explicit (+135 vs +431 pages) and
+process/host counters overlap; do not add them or claim a clean physical
+saving until the reversed pair is recorded.
