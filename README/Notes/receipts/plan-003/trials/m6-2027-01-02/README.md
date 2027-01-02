@@ -72,6 +72,10 @@ A follow-up run replaced the KV-prefetch variants with no-prefetch R=2/R=3/R=6 k
 
 The run's final JSON write failed because the output directory was not created, so the table above is the console result, not a replacement raw-rep JSON. Removing V-prefetch changes the medians by well under 1%; R=6 remains the M6 leader.
 
+## Measured memory bandwidth
+
+The coordinator's `bandwidth.mm` stream test (1 GiB read, 256-thread threadgroups, 7 timed reps per thread count) gives a best median of **157.49 GB/s** here; medians by thread count are 147.44 / 157.33 / 156.70 / 156.90 / 154.08 / 151.01 GB/s for 262,144 through 8,388,608 threads. Raw samples are in `bandwidth.jsonl` (stderr, if any, in `bandwidth.log`). This is a measured stream ceiling for useful-byte roofline accounting, not a memory-controller counter. Re-reading it makes the repeated-KV R=1 scan already reach about 98% of that ceiling in the table above; R=6 changes the work per token rather than increasing the available bandwidth.
+
 ## Full-step Q4 R1/R3 status
 
 No valid full-step result is published for this 32 GB host.
