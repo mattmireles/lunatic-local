@@ -1,0 +1,35 @@
+[
+ {
+  "ctx": 10240,
+  "layout": "default",
+  "bin_sha": "403653f721c7601a",
+  "bin": "runs/ablate/lunatic-local-fb5fef4f-ndablate",
+  "ready_s": 1.31,
+  "footprint_after_load_mb": 5561,
+  "first_request_s": 6.846,
+  "input_tokens": 8283,
+  "q1": {
+   "latency_s": [
+    6.631
+   ],
+   "median_s": 6.631,
+   "correct": "1/1",
+   "usage": {
+    "input_tokens": 8283,
+    "output_tokens": 0
+   },
+   "answers": {
+    "billed_city": {
+     "type": "choice",
+     "choice": "Tbilisi",
+     "confidence": 0.002782,
+     "probabilities": {
+      "Tbilisi": 0.531041,
+      "Tallinn": 0.468959
+     }
+    }
+   }
+  },
+  "footprint_peak_mb": 6275
+ }
+]
