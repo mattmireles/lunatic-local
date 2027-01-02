@@ -1,0 +1,2 @@
+1798897474 Jan  2 05:44:34 2027 /Users/matt/p003-m5/trials/nospec-256k-r2/attn-nospec-off/run.jsonl
+1798896611 Jan  2 05:30:11 2027 /Users/matt/p003-m5/trials/nospec-256k-r2/attn-nospec-on/run.jsonl

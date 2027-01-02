@@ -53,8 +53,8 @@ Protocol:
   claim and R3=0 must be used for both arms.
 
 **Results/status:** forward pair complete 05:14:19 PT; reverse pair (on then
-off) qualified and is running under lockf-9; isolated S sweep queued behind it
-under lockf-10.
+off) complete 05:44:46 PT; both pairs exact, normal pressure, zero new
+swapouts. Isolated S sweep queued/running under lockf-10.
 
 ### Forward pair (`trials/nospec-256k`, off then on) — 256K, R3=1, NAX=1, file sidecar
 
@@ -97,3 +97,51 @@ pressure normal (1), swapouts delta 0, allocation savings hold (process peak
 and settled lower with no-spec). Swap-ins are explicit (+135 vs +431 pages) and
 process/host counters overlap; do not add them or claim a clean physical
 saving until the reversed pair is recorded.
+
+### Reverse pair (`trials/nospec-256k-r2`, on then off) — same settings
+
+Same binaries, inputs, scratch sidecar, `R3=1`, `NAX=1`, `CAP=262144`,
+`P003_EXTEND=1`, `LUNATIC_SIDECAR=file`; only `P003_NO_SPEC_SCRATCH` differs.
+`nospec-on` started 05:16:00, `nospec-off` started 05:30:23 (12 s gap).
+Files in `reverse/` (raw `mem.csv.gz`, logs/json/replay, logits hashes in
+`bin.sha`; logits binaries stay in scratch).
+
+| metric | nospec-on (flag 1) | nospec-off (flag 0) | on − off |
+| --- | ---: | ---: | ---: |
+| process `phys_footprint` peak | 17.141 GiB | 19.084 GiB | **−1.943 GiB** |
+| process `phys_footprint` settled median | 17.005 GiB | 18.819 GiB | **−1.814 GiB** |
+| RSS peak | 32.116 GiB | 32.167 GiB | −0.051 GiB |
+| host wired peak Δ | 33.683 GiB | 35.645 GiB | −1.962 GiB |
+| host wired settled Δ | 32.690 GiB | 35.258 GiB | −2.568 GiB |
+| compressed pages peak absolute / peak Δ | 251,733 / 0 | 248,604 / 0 | host state varies |
+| compressed pages settled Δ | −3,094 | −4,405 | — |
+| swapouts Δ (base 30,247,681) | 0 | 0 | 0 |
+| swap-ins Δ | +206 | +760 | −554 pages |
+| pressure max | 1 | 1 | — |
+| engine open ms | 2726.4 | 3001.1 | −274.7 ms |
+| prefill s | 833.841 | 832.742 | +1.099 s |
+| decode tok/s prefix / cached | 21.987 / 21.964 | 21.852 / 21.786 | unchanged within noise |
+
+Reverse parity: hardened `check_r3.py` `ok=True`, 128/128 IDs identical, both
+248,320-float endpoint logits bit-identical (`max_abs=0`, `cosine=1`), top-1
+and `generated[0]` match; SHA-256 same as forward (prefix `72d8ddcf…5570`,
+cached `1cabaa0e…a831`). `after_load.json` dispatch matches forward
+(`attn_stage=0`, `recorded_m1=true`, `split_graph_recorded=true`,
+`split_for_pos=32`, `split_selected_at_pos=true`, `cpu_lane=false`).
+
+### Combined conclusion (both orders)
+
+- **Allocation saving reproduces in both orders.** Process `phys_footprint`
+  peak saved **1.776 GiB (forward) / 1.943 GiB (reverse)**; settled median
+  saved **1.813 / 1.814 GiB**. Host wired growth is also lower with no-spec in
+  both orders (peak Δ −1.355 / −1.962 GiB; settled Δ −1.075 / −2.568 GiB),
+  but magnitude varies with host state and overlaps the process counter.
+  Do not add process and host counters or claim a clean physical saving.
+- **No pressure or swapouts:** all four arms pressure 1, swapouts delta 0.
+  Swap-ins are not zero and are reported explicitly: forward +135 off / +431
+  on; reverse +760 off / +206 on (pages; host state differs).
+- **Exact and speed-neutral:** 128/128 IDs and both endpoint logits
+  bit-identical in both orders; engine open saves 275–395 ms; prefill and
+  decode throughput unchanged within run noise (21.85–21.99 tok/s).
+- No production files or dispatch changed; test-only diagnostic patch and
+  scratch-built file sidecar only.
