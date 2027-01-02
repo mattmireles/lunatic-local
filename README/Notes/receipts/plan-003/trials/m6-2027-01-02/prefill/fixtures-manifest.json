@@ -1,0 +1,107 @@
+{
+ "date": "2027-01-02",
+ "chip": "Apple M6",
+ "gguf_sha256": "929560ec9d37cf3cadd4b00cc87b51c570082a628dd830b4692dc0b2ed18dbbe",
+ "inputs": {
+  "std": {
+   "file": "x_std_m128.f16",
+   "width": 5120,
+   "rows": 128,
+   "sha256_f16": "1ed504854232480794e174cdbd2ee21c050bdb2d36bbad1f30cb9037b4fc1ebb",
+   "rotated_f32_sha256": "283bfd5a68463944efab552dd0aba98f776c4e664324b8512e75f0520129d08a"
+  },
+  "gdn_perm": {
+   "file": "x_gdn_perm_m128.f16",
+   "width": 6144,
+   "rows": 128,
+   "sha256_f16": "e0d9a65d94d0b5cbb67f1d411acdf660cac715db6253c260763e5058fffb8a8d",
+   "rotated_f32_sha256": "f76ab225277300f9aa63c722b49ab56f35dc7d9a217d8ec01be2c919e27bc899"
+  },
+  "gatef": {
+   "file": "x_gatef_m128.f16",
+   "width": 17408,
+   "rows": 128,
+   "sha256_f16": "92488eeedd25669757c13866c54b60599ed2c80fe89ef219006a0e0cbd43e9c9",
+   "rotated_f32_sha256": "7d7cb2b224c266db5302d2f98204b95b4e25cfe0f424bcab4b6d08e9654b28ad"
+  },
+  "gdn_plain": {
+   "file": "x_gdn_plain_m128.f16",
+   "width": 6144,
+   "rows": 128,
+   "sha256_f16": "94470d5d510f2a57c4a2055c33cf362dfc2efb87a19f8547d3115d931f7feed5",
+   "rotated_f32_sha256": "d587f333a72e6b7f0da2bd69c08b4fcfdeb675dc01614c2b6d7715be5b4724c6"
+  }
+ },
+ "tensors": [
+  {
+   "name": "blk.11.attn_k.weight",
+   "kind": "std",
+   "type": 143,
+   "k": 5120,
+   "n": 1024,
+   "offset": 1503367392,
+   "count": 32,
+   "input": "x_std_m128.f16"
+  },
+  {
+   "name": "blk.0.attn_gate.weight",
+   "kind": "std",
+   "type": 143,
+   "k": 5120,
+   "n": 6144,
+   "offset": 567378272,
+   "count": 48,
+   "input": "x_std_m128.f16"
+  },
+  {
+   "name": "blk.0.attn_qkv.weight",
+   "kind": "std",
+   "type": 143,
+   "k": 5120,
+   "n": 10240,
+   "offset": 574280032,
+   "count": 48,
+   "input": "x_std_m128.f16"
+  },
+  {
+   "name": "blk.11.attn_q.weight",
+   "kind": "std",
+   "type": 143,
+   "k": 5120,
+   "n": 12288,
+   "offset": 1511417056,
+   "count": 16,
+   "input": "x_std_m128.f16"
+  },
+  {
+   "name": "blk.0.ffn_gate.weight",
+   "kind": "std",
+   "type": 143,
+   "k": 5120,
+   "n": 17408,
+   "offset": 605245792,
+   "count": 128,
+   "input": "x_std_m128.f16"
+  },
+  {
+   "name": "blk.0.ssm_out.weight",
+   "kind": "gdn_perm",
+   "type": 143,
+   "k": 6144,
+   "n": 5120,
+   "offset": 646391008,
+   "count": 64,
+   "input": "x_gdn_perm_m128.f16"
+  },
+  {
+   "name": "blk.0.ffn_down.weight",
+   "kind": "gatef",
+   "type": 143,
+   "k": 17408,
+   "n": 5120,
+   "offset": 585748832,
+   "count": 64,
+   "input": "x_gatef_m128.f16"
+  }
+ ]
+}
