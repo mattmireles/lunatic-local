@@ -120,6 +120,24 @@ Replay at pos 32000 (median of 32 non-warmup rounds; `full` = whole step,
   `after_load.json` are in each arm. R3 adds no buffer allocation (same
   partial buffer/reduce).
 
+### Repriced 32K joint projection budget after R3
+
+Mean of paired arms: R1 36.1307 ms/step, R3 28.1941 ms/step = **1.2815×**;
+R3 mean replay rest 9.3782 ms, full 28.0609 ms, only 18.8992 ms. Prism Bonsai
+32K wall is 18.3822 ms (`m5-ultra/summary.json`), Q4/1.5 is 18.7960 ms, so
+Prism stays the tighter target. Using the plan's
+`min(Q4 wall/1.5, Prism Bonsai wall) − stripped replay`:
+
+- both-constraint budget: 18.3822 − 9.3782 = **9.004 ms** (coordinator #80);
+- Q4-only budget: 18.7960 − 9.3782 = 9.418 ms;
+- alternate estimate `Prism − (full − only)`: 18.3822 − (28.0609 − 18.8992)
+  = 9.221 ms.
+
+This replaces the original 1.569 ms illustrative budget; the existing
+one-read-plus-transforms illustration (6.495 ms) now leaves +2.51 ms before
+counting unpack, activation loads and small projections. 64K/128K/256K
+repricing follows the same formula once the long-context replays land.
+
 ## 64K diagnostic ABBA
 
 Harness: `controls64.rs` = `controls.rs` with `SIZES=[64000]` and the extend
@@ -198,5 +216,56 @@ Inputs: `prompt128k.json` = first 128,000 IDs of `prompt.json` SHA-256
 pending generated token + 64 suffix tokens). `run_r3_long.sh N` runs the
 same-binary R1/R3 ABBA loop with `P003_EXTEND=1 CAP=262144
 LUNATIC_SIDECAR=memory LUNATIC_BANK_BUDGET_MB=0 LUNATIC_ATTN_NAX=1`.
-**128K/256K results pending (queued behind host heavy lock at time of this
-commit).**
+### 128K ABBA results (CAP=262144)
+
+Arms ran 03:25:28 r1a, 03:30:18 r3b, 03:35:03 r3c, 03:39:45 r1d PT under
+the host lock; inputs/binaries above; artifacts in `128k/attn-*/` (logits
+`.f32` stay in scratch; hashes in `128k/bin.sha`).
+
+| arm | R switch | prefill s | prefix decode ms/step (tok/s) | cached decode ms/step (tok/s) | cached TTFT ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| r1a | R1 | 264.859 | 68.2421 (14.6537) | 68.4104 (14.6177) | 446.52 |
+| r3b | R3 | 265.121 | 35.7832 (27.9461) | 35.8848 (27.8669) | 447.87 |
+| r3c | R3 | 263.767 | 35.6866 (28.0217) | 35.7025 (28.0092) | 448.12 |
+| r1d | R1 | 262.866 | 67.8667 (14.7348) | 67.8102 (14.7471) | 448.42 |
+
+Replay at pos 128000 (median of 32 non-warmup rounds):
+
+| arm | replay split | full ms | rest ms | only ms |
+| --- | ---: | ---: | ---: | ---: |
+| r1a | 32 | 68.6542 | 49.7186 | 19.0338 |
+| r3b | 32 | 35.8674 | 17.0913 | 19.2840 |
+| r3c | 32 | 35.7090 | 17.1044 | 18.7766 |
+| r1d | 32 | 67.8284 | 48.9847 | 18.9227 |
+
+- **128K decode win:** R1 67.87–68.24 ms/step (14.65–14.73 tok/s) → R3
+  35.69–35.78 ms/step (27.95–28.02 tok/s), −32.3 ms/step / **+91% tok/s**
+  (1.90×). Replay `rest` drops 49.0–49.7 → 17.09–17.10 ms (−32.0 ms);
+  projection-only `only` is unchanged (18.78–19.28 ms). Prefill (262.9–265.1 s)
+  and cached TTFT (446.5–448.4 ms) are unchanged within noise.
+- **Exact parity (no drift):** 128/128 generated IDs identical in all arms;
+  all four hardened checks `ok=True`, `id_diff_count=0`,
+  `first_differing_id=null`, top-1 matches and `generated[0]` consistency.
+  Both 248,320-float prefill-endpoint logit rows are bit-identical
+  (`max_abs=0`, `cosine=1.0`, finite); SHA-256 `prefix.logits.f32`
+  `11f4fd99a84a49607c8559c2e57fdb3aaf6b0f4c0ffbe53688645ad982cf1278`,
+  `cached.logits.f32`
+  `62d1050e7999a33e610a479a212135719a0cbbbaf99180e58b7a21c73dcbc94d`
+  in every arm.
+- **Tails at 128K:** prefix decode positions 128000–128062 (KV 128001–128063,
+  S=32, chunk 4001–4002, `KV−31*ceil(KV/32)` = 3970–4001); cached decode
+  positions 128128–128190 (KV 128129–128191, S=32, chunk 4005–4006, tail
+  3974–4005); replay pos 128000 S=32 chunk=4001 last=3970. No drift.
+- **Memory/pressure:** pressure 1 all arms; swapouts 30,247,681 constant
+  (delta 0); `phys_footprint` 36.75–36.93 GB; wired 48.15–48.92 GB (no
+  increase from R3).
+- **Repriced 128K budget:** paired means R1 68.0544 ms, R3 35.7349 ms
+  (1.904×), R3 rest 17.0979 ms, full 35.7882 ms, only 19.0303 ms. Prism
+  128K `ms` 28.2976 ms vs Q4/1.5 23.8233 ms (Q4/1.5 now binds); both/Q4-only
+  budget = 23.8233 − 17.0979 = **6.725 ms**; alternate
+  `23.8233 − (35.7882 − 19.0303)` = 7.065 ms.
+
+### 256K status
+
+256K same-binary R1/R3 ABBA (`prompt256k.json`, CAP=262144) is queued/running
+after the 128K run; results will be added here and in `256k/`.

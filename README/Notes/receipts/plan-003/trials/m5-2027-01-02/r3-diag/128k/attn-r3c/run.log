@@ -1,0 +1,39 @@
+lunatic-local: laid out 15.65 GiB of weights in memory in 1.3s, no .qsc written (data/q.gguf)
+engine warm in 3017.0ms
+prefix 4096/128000 1035.1 tok/s, cumulative 4.0s
+prefix 8192/128000 982.9 tok/s, cumulative 8.1s
+prefix 12288/128000 925.6 tok/s, cumulative 12.5s
+prefix 16384/128000 868.8 tok/s, cumulative 17.3s
+prefix 20480/128000 825.0 tok/s, cumulative 22.2s
+prefix 24576/128000 784.9 tok/s, cumulative 27.4s
+prefix 28672/128000 741.8 tok/s, cumulative 33.0s
+prefix 32768/128000 704.2 tok/s, cumulative 38.8s
+prefix 36864/128000 667.0 tok/s, cumulative 44.9s
+prefix 40960/128000 634.0 tok/s, cumulative 51.4s
+prefix 45056/128000 610.2 tok/s, cumulative 58.1s
+prefix 49152/128000 583.1 tok/s, cumulative 65.1s
+prefix 53248/128000 558.9 tok/s, cumulative 72.5s
+prefix 57344/128000 532.5 tok/s, cumulative 80.1s
+prefix 61440/128000 511.6 tok/s, cumulative 88.1s
+prefix 65536/128000 492.9 tok/s, cumulative 96.5s
+prefix 69632/128000 473.4 tok/s, cumulative 105.1s
+prefix 73728/128000 457.6 tok/s, cumulative 114.1s
+prefix 77824/128000 443.1 tok/s, cumulative 123.3s
+prefix 81920/128000 423.4 tok/s, cumulative 133.0s
+prefix 86016/128000 408.7 tok/s, cumulative 143.0s
+prefix 90112/128000 397.3 tok/s, cumulative 153.3s
+prefix 94208/128000 384.8 tok/s, cumulative 164.0s
+prefix 98304/128000 374.5 tok/s, cumulative 174.9s
+prefix 102400/128000 363.4 tok/s, cumulative 186.2s
+prefix 106496/128000 352.0 tok/s, cumulative 197.8s
+prefix 110592/128000 343.4 tok/s, cumulative 209.7s
+prefix 114688/128000 335.5 tok/s, cumulative 221.9s
+prefix 118784/128000 329.4 tok/s, cumulative 234.4s
+prefix 122880/128000 317.7 tok/s, cumulative 247.3s
+prefix 126976/128000 311.4 tok/s, cumulative 260.4s
+/Users/matt/p003-m5/trials/r3-128000/attn-r3c/128000/prefix prompt=128000 cached=0 ttft=263766.662ms decode=28.022tok/s
+/Users/matt/p003-m5/trials/r3-128000/attn-r3c/128000/cached prompt=128128 cached=128063 ttft=448.119ms decode=28.009tok/s
+completed 128000 with fixed-state replays
+real 277.67
+user 3.24
+sys 22.59

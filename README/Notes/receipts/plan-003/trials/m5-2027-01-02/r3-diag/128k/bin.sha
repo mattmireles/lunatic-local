@@ -1,0 +1,12 @@
+50b9690a5f9b7f2deffbcceccc2090b6022fc797edcd0f143628f13d48280429  controls_r3_long
+e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520  data/q.gguf
+772bd338a16f49a5a26ae4c9a467e4ccb7bb058e1ffca1d614b2f1be880a63e0  prompt128k.json
+f4e1e2a10e36350ef30a38fcd5577ba4f5befb6f8947ac21112ecbf78110e231  suffix.json
+62d1050e7999a33e610a479a212135719a0cbbbaf99180e58b7a21c73dcbc94d  /Users/matt/p003-m5/trials/r3-128000/attn-r1a/128000/cached.logits.f32
+11f4fd99a84a49607c8559c2e57fdb3aaf6b0f4c0ffbe53688645ad982cf1278  /Users/matt/p003-m5/trials/r3-128000/attn-r1a/128000/prefix.logits.f32
+62d1050e7999a33e610a479a212135719a0cbbbaf99180e58b7a21c73dcbc94d  /Users/matt/p003-m5/trials/r3-128000/attn-r3b/128000/cached.logits.f32
+11f4fd99a84a49607c8559c2e57fdb3aaf6b0f4c0ffbe53688645ad982cf1278  /Users/matt/p003-m5/trials/r3-128000/attn-r3b/128000/prefix.logits.f32
+62d1050e7999a33e610a479a212135719a0cbbbaf99180e58b7a21c73dcbc94d  /Users/matt/p003-m5/trials/r3-128000/attn-r3c/128000/cached.logits.f32
+11f4fd99a84a49607c8559c2e57fdb3aaf6b0f4c0ffbe53688645ad982cf1278  /Users/matt/p003-m5/trials/r3-128000/attn-r3c/128000/prefix.logits.f32
+62d1050e7999a33e610a479a212135719a0cbbbaf99180e58b7a21c73dcbc94d  /Users/matt/p003-m5/trials/r3-128000/attn-r1d/128000/cached.logits.f32
+11f4fd99a84a49607c8559c2e57fdb3aaf6b0f4c0ffbe53688645ad982cf1278  /Users/matt/p003-m5/trials/r3-128000/attn-r1d/128000/prefix.logits.f32

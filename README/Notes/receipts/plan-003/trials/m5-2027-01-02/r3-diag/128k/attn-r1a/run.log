@@ -1,0 +1,39 @@
+lunatic-local: laid out 15.65 GiB of weights in memory in 1.2s, no .qsc written (data/q.gguf)
+engine warm in 3030.7ms
+prefix 4096/128000 1043.0 tok/s, cumulative 3.9s
+prefix 8192/128000 980.7 tok/s, cumulative 8.1s
+prefix 12288/128000 927.9 tok/s, cumulative 12.5s
+prefix 16384/128000 871.6 tok/s, cumulative 17.2s
+prefix 20480/128000 826.2 tok/s, cumulative 22.2s
+prefix 24576/128000 782.2 tok/s, cumulative 27.4s
+prefix 28672/128000 740.8 tok/s, cumulative 32.9s
+prefix 32768/128000 705.4 tok/s, cumulative 38.7s
+prefix 36864/128000 670.8 tok/s, cumulative 44.9s
+prefix 40960/128000 638.4 tok/s, cumulative 51.3s
+prefix 45056/128000 610.9 tok/s, cumulative 58.0s
+prefix 49152/128000 585.8 tok/s, cumulative 65.0s
+prefix 53248/128000 558.2 tok/s, cumulative 72.3s
+prefix 57344/128000 531.1 tok/s, cumulative 80.0s
+prefix 61440/128000 510.0 tok/s, cumulative 88.0s
+prefix 65536/128000 488.9 tok/s, cumulative 96.4s
+prefix 69632/128000 468.3 tok/s, cumulative 105.2s
+prefix 73728/128000 454.9 tok/s, cumulative 114.2s
+prefix 77824/128000 433.0 tok/s, cumulative 123.6s
+prefix 81920/128000 420.8 tok/s, cumulative 133.4s
+prefix 86016/128000 409.6 tok/s, cumulative 143.4s
+prefix 90112/128000 393.3 tok/s, cumulative 153.8s
+prefix 94208/128000 381.6 tok/s, cumulative 164.5s
+prefix 98304/128000 371.4 tok/s, cumulative 175.5s
+prefix 102400/128000 362.2 tok/s, cumulative 186.9s
+prefix 106496/128000 350.8 tok/s, cumulative 198.5s
+prefix 110592/128000 345.2 tok/s, cumulative 210.4s
+prefix 114688/128000 332.6 tok/s, cumulative 222.7s
+prefix 118784/128000 326.3 tok/s, cumulative 235.3s
+prefix 122880/128000 316.4 tok/s, cumulative 248.2s
+prefix 126976/128000 308.6 tok/s, cumulative 261.5s
+/Users/matt/p003-m5/trials/r3-128000/attn-r1a/128000/prefix prompt=128000 cached=0 ttft=264858.601ms decode=14.654tok/s
+/Users/matt/p003-m5/trials/r3-128000/attn-r1a/128000/cached prompt=128128 cached=128063 ttft=446.519ms decode=14.618tok/s
+completed 128000 with fixed-state replays
+real 285.25
+user 3.25
+sys 21.30

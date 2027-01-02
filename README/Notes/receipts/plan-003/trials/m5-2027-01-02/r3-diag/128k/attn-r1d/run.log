@@ -1,0 +1,39 @@
+lunatic-local: laid out 15.65 GiB of weights in memory in 1.3s, no .qsc written (data/q.gguf)
+engine warm in 3014.1ms
+prefix 4096/128000 1040.3 tok/s, cumulative 3.9s
+prefix 8192/128000 993.3 tok/s, cumulative 8.1s
+prefix 12288/128000 930.6 tok/s, cumulative 12.5s
+prefix 16384/128000 879.3 tok/s, cumulative 17.1s
+prefix 20480/128000 836.6 tok/s, cumulative 22.0s
+prefix 24576/128000 786.6 tok/s, cumulative 27.2s
+prefix 28672/128000 747.6 tok/s, cumulative 32.7s
+prefix 32768/128000 711.3 tok/s, cumulative 38.5s
+prefix 36864/128000 674.6 tok/s, cumulative 44.5s
+prefix 40960/128000 645.5 tok/s, cumulative 50.9s
+prefix 45056/128000 613.3 tok/s, cumulative 57.6s
+prefix 49152/128000 589.7 tok/s, cumulative 64.5s
+prefix 53248/128000 564.2 tok/s, cumulative 71.8s
+prefix 57344/128000 537.8 tok/s, cumulative 79.4s
+prefix 61440/128000 515.0 tok/s, cumulative 87.3s
+prefix 65536/128000 492.9 tok/s, cumulative 95.6s
+prefix 69632/128000 474.5 tok/s, cumulative 104.3s
+prefix 73728/128000 456.4 tok/s, cumulative 113.2s
+prefix 77824/128000 439.0 tok/s, cumulative 122.6s
+prefix 81920/128000 425.1 tok/s, cumulative 132.2s
+prefix 86016/128000 410.9 tok/s, cumulative 142.2s
+prefix 90112/128000 400.3 tok/s, cumulative 152.4s
+prefix 94208/128000 385.3 tok/s, cumulative 163.0s
+prefix 98304/128000 374.9 tok/s, cumulative 174.0s
+prefix 102400/128000 362.7 tok/s, cumulative 185.3s
+prefix 106496/128000 353.6 tok/s, cumulative 196.8s
+prefix 110592/128000 342.6 tok/s, cumulative 208.8s
+prefix 114688/128000 336.4 tok/s, cumulative 221.0s
+prefix 118784/128000 326.6 tok/s, cumulative 233.5s
+prefix 122880/128000 318.6 tok/s, cumulative 246.4s
+prefix 126976/128000 312.1 tok/s, cumulative 259.5s
+/Users/matt/p003-m5/trials/r3-128000/attn-r1d/128000/prefix prompt=128000 cached=0 ttft=262866.443ms decode=14.735tok/s
+/Users/matt/p003-m5/trials/r3-128000/attn-r1d/128000/cached prompt=128128 cached=128063 ttft=448.425ms decode=14.747tok/s
+completed 128000 with fixed-state replays
+real 283.06
+user 3.23
+sys 22.21
