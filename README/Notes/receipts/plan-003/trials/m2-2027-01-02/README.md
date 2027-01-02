@@ -129,3 +129,49 @@ workload shapes.
 dispatches sum to 26.0 ms of a 67.8 ms step. Projections take about 31 ms and other kernels about 11 ms. The isolated split
 harness runs the same scan in 7.46 ms (one query head per warp) and 3.83 ms (three heads per warp), which sizes the
 headroom; no production kernel was measured against it.
+
+## M2 lead: forced split R3 against fused stage 8 from one state (`same-state-r3/`)
+
+Scratch-only ([scratch patch](same-state-r3/m2-r3-same-state-scratch.patch), [test](same-state-r3/q35_r3_same_state.rs),
+[run script](same-state-r3/run-r3.sh), [log](same-state-r3/run-r3.log), [monitor](same-state-r3/mem-r3.csv.gz): 2,113
+samples, pressure 1, swap counters unchanged, host wired peak 35.47 GiB). Base archive `d3a4629e` plus the receipts'
+`p003v2.patch`, `controls.py` (which lets the split path run on this Apple8 chip with `P003_SPLIT=1`), the M5
+`r3_diag.patch` and its exact-shape guard (24 query heads, 4 KV heads, head size 256; applied by hand after the
+`controls.py` edit). Production files are unchanged.
+
+One stage-0 graph prefilled the frozen 32,000 ids once (4,096-token chunks) and its state was saved; the same model,
+ids and token hashes as [above](same-state/scope.json), capacity 36,160. Each run restored that state and took 63
+teacher-forced steps; the first step is a warm-up and is not timed. The path each graph took is printed at
+construction: fused graph `split_ok=false r3_ok=false attn_stage=8`; split graph `split_ok=true r3_ok=true`.
+
+| Run | GPU ms per step, median of 62 [min, max] | Wall ms median |
+| --- | ---: | ---: |
+| A, fused stage 8, split off, run 1 | 66.608 [66.500, 66.814] | 66.783 |
+| B, forced split `LUNATIC_ATTN_SPLIT=32`, three query heads per warp, run 1 | 48.704 [48.545, 49.335] | 48.862 |
+| B, run 2 | 48.725 [48.563, 49.439] | 48.878 |
+| A, run 2 | 66.690 [66.524, 66.946] | 66.840 |
+| C, forced split `32`, one query head per warp (sanity) | 64.215 [63.981, 64.539] | 64.363 |
+
+- **Time:** the forced split path with three heads per warp takes 17.9 ms less per step than the fused stage-8
+  attention on this chip, 1.37 times faster end to end (66.6 to 48.7 ms; 15.0 to 20.5 tokens a second at 32K).
+- **Parity:** A1 against A2 and B1 against B2 are bit-identical, so restore and decode are exact; C against B is also
+  bit-identical (0 differing entries over 63 × 248,320 logits), so three heads per warp exactly reproduce the split
+  path with one head per warp. Fused against split differs as split reductions do (cosine 0.998141, largest logit
+  difference 1.632); the generated top-1 token matched the reference at all 63 steps in every run.
+- **Scope:** one chip, one prompt, 32K positions, decode only; the fused kernel is not parity-preserving against split.
+
+## M2 lead: isolated split-count sweep (`kv-split-count-sweep-m2.jsonl`)
+
+The M5 `kvbench` harness and `kv_attn_m2.metallib`, 32,000 positions, 16 layers, three passes forward and reverse,
+raw seven-replicate GPU times per pass preserved. Toy validation at 256 positions passed for all 24 settings
+(`max_rel` 3.88e-06); its dumped arrays lived in a temporary directory and were not kept. GPU ms, median of passes:
+
+| queries per warp | S=2 | S=4 | S=6 | S=8 | S=12 | S=16 | S=24 | S=32 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 17.20 | 9.23 | 7.20 | 10.54 | 7.67 | 7.91 | 8.09 | 7.47 |
+| 3 | 20.73 | 10.81 | 7.15 | 5.60 | 4.34 | 5.58 | 4.56 | 3.80 |
+| 6 | 158.98 | 63.60 | 53.12 | 40.35 | 21.39 | 20.35 | 15.06 | 15.30 |
+
+On this chip three heads per warp is fastest at `S=32` (3.80 ms), the setting the end-to-end run used; the curve is
+not monotonic (`S=16` is slower than `S=12` and `S=24`), and six heads per warp is slowest at every split count. The
+M6 mini measured its best at `S=6`, so the split count is chip-specific. No split count was changed in a full step.

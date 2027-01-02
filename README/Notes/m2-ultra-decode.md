@@ -277,10 +277,15 @@ step; [receipt](receipts/plan-003/trials/m2-2027-01-02/decode-step-sweep-32k.jso
 | Elementwise and other fixed kernels | about 11 | 16% |
 
 The attention reads 2.1 GB of keys and values per token, 2.8 ms at this chip's 757 GB/s if each byte were read once,
-so it runs at about nine times that. On the same chip the isolated split harness runs the same 16-layer scan in
-7.46 ms with one query head per warp and in 3.83 ms with three query heads sharing each key and value load
-([receipt](receipts/plan-003/trials/m2-2027-01-02/kv-repeat-m2.jsonl)). That is the largest known headroom in a long-context
-decode step here; no production kernel has been measured against it.
+so it runs at about nine times that. Measured end to end from one saved 32K state
+([receipt](receipts/plan-003/trials/m2-2027-01-02/README.md)), the forced split path with three query heads per warp
+and 32 splits (`LUNATIC_ATTN_SPLIT=32`, the M5 diagnostic kernel, `P003_SPLIT=1` to allow the split path on this
+chip) takes a 48.7 ms step against 66.6 ms for the fused stage-8 attention: 17.9 ms less, 1.37 times faster, with
+logits bit-identical to the split path with one head per warp and every generated token equal to the reference.
+Split reductions round differently from the fused kernel (logit cosine 0.998141), so this is a candidate for a
+separate default, not a parity-preserving swap. In the isolated harness three heads per warp is fastest at 32 splits
+(3.80 ms); one head per warp takes 7.47 ms and six heads 15.30 ms at the same split count
+([receipt](receipts/plan-003/trials/m2-2027-01-02/kv-split-count-sweep-m2.jsonl)).
 
 ## Issue: A long prompt's prefill is not always repeatable — Active
 

@@ -1,0 +1,24 @@
+
+running 1 test
+test fused_vs_split_r3_from_one_state ... SCRATCH attn path: split_ok=false r3_ok=false attn_stage=0 split_env=Some("0")
+one prefill of 32000 tokens took 198.5 s; 32 KV planes
+SCRATCH attn path: split_ok=false r3_ok=false attn_stage=8 split_env=Some("0")
+SCRATCH attn path: split_ok=true r3_ok=true attn_stage=8 split_env=Some("32")
+SCRATCH attn path: split_ok=true r3_ok=false attn_stage=8 split_env=Some("32")
+A fused stage 8, split off, run 1: 62 steps after one warm-up; GPU ms per step median 66.608 [66.500, 66.814], wall median 66.783; total GPU 4129.7 ms
+B forced split, R3, run 1: 62 steps after one warm-up; GPU ms per step median 48.704 [48.545, 49.335], wall median 48.862; total GPU 3020.4 ms
+B forced split, R3, run 2: 62 steps after one warm-up; GPU ms per step median 48.725 [48.563, 49.439], wall median 48.878; total GPU 3022.2 ms
+A fused stage 8, split off, run 2: 62 steps after one warm-up; GPU ms per step median 66.690 [66.524, 66.946], wall median 66.840; total GPU 4134.5 ms
+C forced split, R1 (sanity): 62 steps after one warm-up; GPU ms per step median 64.215 [63.981, 64.539], wall median 64.363; total GPU 3981.4 ms
+A1 vs A2: 0 differing logit entries, largest 0.000e0, lowest cosine 1.000000, 0 top-1 mismatches, first differing step none
+B1 vs B2: 0 differing logit entries, largest 0.000e0, lowest cosine 1.000000, 0 top-1 mismatches, first differing step none
+A vs B: 15644125 differing logit entries, largest 1.632e0, lowest cosine 0.998141, 0 top-1 mismatches, first differing step 0
+B vs A2: 15644125 differing logit entries, largest 1.632e0, lowest cosine 0.998141, 0 top-1 mismatches, first differing step 0
+A vs C: 15644125 differing logit entries, largest 1.632e0, lowest cosine 0.998141, 0 top-1 mismatches, first differing step 0
+C vs B: 0 differing logit entries, largest 0.000e0, lowest cosine 1.000000, 0 top-1 mismatches, first differing step none
+generated top-1 (A1): [25170, 283, 2958, 198, 262, 585, 283, 492, 283, 220, 15, 198, 262, 1345, 585, 361]
+reference tokens    : [25170, 283, 2958, 198, 262, 585, 283, 492, 283, 220, 15, 198, 262, 1345, 585, 361]
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 228.32s
+

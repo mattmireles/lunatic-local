@@ -1,0 +1,48 @@
+{"kind": "validate", "kernel": "kv_r1_pf", "R": 1, "S": 2, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r1_pf", "R": 1, "S": 4, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r1_pf", "R": 1, "S": 6, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r1_pf", "R": 1, "S": 8, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r1_pf", "R": 1, "S": 12, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r1_pf", "R": 1, "S": 16, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r1_pf", "R": 1, "S": 24, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r1_pf", "R": 1, "S": 32, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r3", "R": 3, "S": 2, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r3", "R": 3, "S": 4, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r3", "R": 3, "S": 6, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r3", "R": 3, "S": 8, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r3", "R": 3, "S": 12, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r3", "R": 3, "S": 16, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r3", "R": 3, "S": 24, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r3", "R": 3, "S": 32, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r6", "R": 6, "S": 2, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r6", "R": 6, "S": 4, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r6", "R": 6, "S": 6, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r6", "R": 6, "S": 8, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r6", "R": 6, "S": 12, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r6", "R": 6, "S": 16, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r6", "R": 6, "S": 24, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "validate", "kernel": "kv_r6", "R": 6, "S": 32, "kv_len": 256, "max_rel": 3.884625503814963e-06}
+{"kind": "timing", "kernel": "kv_r1_pf", "R": 1, "S": 2, "kv_len": 32000, "layers": 16, "passes_ms": [17.200875, 17.185292, 17.217708], "gpu_ms_median_of_medians": 17.200875, "gpu_ms_min": 17.163917, "assumed_kv_bytes": 12582912000.0, "implied_GBs": 731.5274368309751}
+{"kind": "timing", "kernel": "kv_r1_pf", "R": 1, "S": 4, "kv_len": 32000, "layers": 16, "passes_ms": [9.231583, 9.225125, 9.215167], "gpu_ms_median_of_medians": 9.225125, "gpu_ms_min": 9.2025, "assumed_kv_bytes": 12582912000.0, "implied_GBs": 1363.9828186609936}
+{"kind": "timing", "kernel": "kv_r1_pf", "R": 1, "S": 6, "kv_len": 32000, "layers": 16, "passes_ms": [7.1975, 7.248832999999999, 7.184457999999999], "gpu_ms_median_of_medians": 7.1975, "gpu_ms_min": 7.173417000000001, "assumed_kv_bytes": 12582912000.0, "implied_GBs": 1748.233692254255}
+{"kind": "timing", "kernel": "kv_r1_pf", "R": 1, "S": 8, "kv_len": 32000, "layers": 16, "passes_ms": [10.539916999999999, 10.535958, 10.5055], "gpu_ms_median_of_medians": 10.535958, "gpu_ms_min": 10.493375, "assumed_kv_bytes": 12582912000.0, "implied_GBs": 1194.2826651359087}
+{"kind": "timing", "kernel": "kv_r1_pf", "R": 1, "S": 12, "kv_len": 32000, "layers": 16, "passes_ms": [7.673832999999999, 7.66675, 7.64825], "gpu_ms_median_of_medians": 7.66675, "gpu_ms_min": 7.626625, "assumed_kv_bytes": 12582912000.0, "implied_GBs": 1641.2315518309583}
+{"kind": "timing", "kernel": "kv_r1_pf", "R": 1, "S": 16, "kv_len": 32000, "layers": 16, "passes_ms": [7.897125, 7.929292, 7.912833], "gpu_ms_median_of_medians": 7.912833, "gpu_ms_min": 7.839542000000001, "assumed_kv_bytes": 12582912000.0, "implied_GBs": 1590.1905171005128}
+{"kind": "timing", "kernel": "kv_r1_pf", "R": 1, "S": 24, "kv_len": 32000, "layers": 16, "passes_ms": [8.119625, 8.093875, 8.087167], "gpu_ms_median_of_medians": 8.093875, "gpu_ms_min": 8.0075, "assumed_kv_bytes": 12582912000.0, "implied_GBs": 1554.6214884712203}
+{"kind": "timing", "kernel": "kv_r1_pf", "R": 1, "S": 32, "kv_len": 32000, "layers": 16, "passes_ms": [7.46925, 7.469708, 7.492875], "gpu_ms_median_of_medians": 7.469708, "gpu_ms_min": 7.405042000000001, "assumed_kv_bytes": 12582912000.0, "implied_GBs": 1684.525285325745}
+{"kind": "timing", "kernel": "kv_r3", "R": 3, "S": 2, "kv_len": 32000, "layers": 16, "passes_ms": [20.701625, 20.725125, 20.921625], "gpu_ms_median_of_medians": 20.725125, "gpu_ms_min": 20.634417000000003, "assumed_kv_bytes": 4194304000.0, "implied_GBs": 202.37774199190596}
+{"kind": "timing", "kernel": "kv_r3", "R": 3, "S": 4, "kv_len": 32000, "layers": 16, "passes_ms": [10.807333, 10.804458, 10.827917], "gpu_ms_median_of_medians": 10.807333, "gpu_ms_min": 10.779583, "assumed_kv_bytes": 4194304000.0, "implied_GBs": 388.09797014675127}
+{"kind": "timing", "kernel": "kv_r3", "R": 3, "S": 6, "kv_len": 32000, "layers": 16, "passes_ms": [7.1348329999999995, 7.199332999999999, 7.149958], "gpu_ms_median_of_medians": 7.149958, "gpu_ms_min": 7.116, "assumed_kv_bytes": 4194304000.0, "implied_GBs": 586.6193899320807}
+{"kind": "timing", "kernel": "kv_r3", "R": 3, "S": 8, "kv_len": 32000, "layers": 16, "passes_ms": [5.6482079999999995, 5.584542000000001, 5.596125], "gpu_ms_median_of_medians": 5.596125, "gpu_ms_min": 5.568417, "assumed_kv_bytes": 4194304000.0, "implied_GBs": 749.5014854028458}
+{"kind": "timing", "kernel": "kv_r3", "R": 3, "S": 12, "kv_len": 32000, "layers": 16, "passes_ms": [4.348375, 4.340125, 4.330542], "gpu_ms_median_of_medians": 4.340125, "gpu_ms_min": 4.314208, "assumed_kv_bytes": 4194304000.0, "implied_GBs": 966.4016589383948}
+{"kind": "timing", "kernel": "kv_r3", "R": 3, "S": 16, "kv_len": 32000, "layers": 16, "passes_ms": [5.6115, 5.5697920000000005, 5.5755], "gpu_ms_median_of_medians": 5.5755, "gpu_ms_min": 5.553083, "assumed_kv_bytes": 4194304000.0, "implied_GBs": 752.274056138463}
+{"kind": "timing", "kernel": "kv_r3", "R": 3, "S": 24, "kv_len": 32000, "layers": 16, "passes_ms": [4.560458, 4.574792, 4.496125], "gpu_ms_median_of_medians": 4.560458, "gpu_ms_min": 4.4855, "assumed_kv_bytes": 4194304000.0, "implied_GBs": 919.7111342764258}
+{"kind": "timing", "kernel": "kv_r3", "R": 3, "S": 32, "kv_len": 32000, "layers": 16, "passes_ms": [3.796375, 3.946417, 3.79975], "gpu_ms_median_of_medians": 3.79975, "gpu_ms_min": 3.759792, "assumed_kv_bytes": 4194304000.0, "implied_GBs": 1103.8368313704848}
+{"kind": "timing", "kernel": "kv_r6", "R": 6, "S": 2, "kv_len": 32000, "layers": 16, "passes_ms": [126.798375, 159.0245, 158.9795], "gpu_ms_median_of_medians": 158.9795, "gpu_ms_min": 126.73125, "assumed_kv_bytes": 2097152000.0, "implied_GBs": 13.19133598986033}
+{"kind": "timing", "kernel": "kv_r6", "R": 6, "S": 4, "kv_len": 32000, "layers": 16, "passes_ms": [63.599375, 63.5905, 63.598], "gpu_ms_median_of_medians": 63.598, "gpu_ms_min": 63.55525, "assumed_kv_bytes": 2097152000.0, "implied_GBs": 32.97512500393094}
+{"kind": "timing", "kernel": "kv_r6", "R": 6, "S": 6, "kv_len": 32000, "layers": 16, "passes_ms": [53.105582999999996, 53.115792, 53.121625], "gpu_ms_median_of_medians": 53.115792, "gpu_ms_min": 53.068792, "assumed_kv_bytes": 2097152000.0, "implied_GBs": 39.482645763805984}
+{"kind": "timing", "kernel": "kv_r6", "R": 6, "S": 8, "kv_len": 32000, "layers": 16, "passes_ms": [40.36675, 40.045833, 40.352542], "gpu_ms_median_of_medians": 40.352542, "gpu_ms_min": 40.014125, "assumed_kv_bytes": 2097152000.0, "implied_GBs": 51.970753168412536}
+{"kind": "timing", "kernel": "kv_r6", "R": 6, "S": 12, "kv_len": 32000, "layers": 16, "passes_ms": [21.39025, 21.394292, 21.390292000000002], "gpu_ms_median_of_medians": 21.390292000000002, "gpu_ms_min": 21.376, "assumed_kv_bytes": 2097152000.0, "implied_GBs": 98.04223336455621}
+{"kind": "timing", "kernel": "kv_r6", "R": 6, "S": 16, "kv_len": 32000, "layers": 16, "passes_ms": [20.353333, 20.35525, 20.350375], "gpu_ms_median_of_medians": 20.353333, "gpu_ms_min": 20.334083, "assumed_kv_bytes": 2097152000.0, "implied_GBs": 103.03727649913654}
+{"kind": "timing", "kernel": "kv_r6", "R": 6, "S": 24, "kv_len": 32000, "layers": 16, "passes_ms": [15.065125, 15.05075, 15.062375], "gpu_ms_median_of_medians": 15.062375, "gpu_ms_min": 15.03075, "assumed_kv_bytes": 2097152000.0, "implied_GBs": 139.23116374409747}
+{"kind": "timing", "kernel": "kv_r6", "R": 6, "S": 32, "kv_len": 32000, "layers": 16, "passes_ms": [15.305375, 15.30275, 15.302875], "gpu_ms_median_of_medians": 15.302875, "gpu_ms_min": 15.294125, "assumed_kv_bytes": 2097152000.0, "implied_GBs": 137.04300662457217}
