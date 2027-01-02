@@ -1,0 +1,29 @@
+
+running 1 test
+hd=256 pos=0 queries=512 FP16_exact=2097152 ABBA_ms=[[9.963171876734123, 9.90985416865442], [8.544651042029727, 8.418817706115078]]
+hd=256 pos=3584 queries=512 FP16_exact=2097152 ABBA_ms=[[138.33483854250517, 139.581651041226], [102.91462500026682, 104.32400520949159]]
+hd=256 pos=0 queries=4096 FP16_exact=16777216 ABBA_ms=[[594.2837812472135, 589.3872031228966], [432.402010417718, 433.143734378973]]
+hd=128 pos=271 queries=129 FP16_exact=264192 ABBA_ms=[[1.0789895823108964, 1.0410781251266599], [1.1037031217711046, 1.112338541133795]]
+test qwen_alpha_kernel_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.42s
+
+Stock 41130dbe
+
+running 1 test
+prefix: pos0=0 queries=3584 full_logits=248320 digest=eb488748841d6fb7bd11f52da2b7a0b64375128dfc7732dc79fbfdddf3cb2599 gpu_ms=24723.146 wall_ms=25123.471
+append: pos0=3584 queries=512 full_logits=248320 digest=e53c6b395aee27ea2828988e21761f064f6e7d4807f3d5acc9b0c02c3447b985 gpu_ms=4122.979 wall_ms=4128.521
+test qwen_alpha_engine_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 36.46s
+
+Guard 8a7f231d
+
+running 1 test
+prefix: pos0=0 queries=3584 full_logits=248320 digest=eb488748841d6fb7bd11f52da2b7a0b64375128dfc7732dc79fbfdddf3cb2599 gpu_ms=23774.145 wall_ms=23884.113
+append: pos0=3584 queries=512 full_logits=248320 digest=e53c6b395aee27ea2828988e21761f064f6e7d4807f3d5acc9b0c02c3447b985 gpu_ms=3844.422 wall_ms=3854.289
+test qwen_alpha_engine_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 29.03s
+
+prefix and append full-logit digests exact

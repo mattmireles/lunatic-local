@@ -1,0 +1,4 @@
+memstream 4 256 4096: Apple M2 Ultra tg=256 groups=4096 threads=1048576 GiB=4: median 732.5 GB/s  best 750.1 GB/s  min 728.9 GB/s 
+memstream 1 256 8192: Apple M2 Ultra tg=256 groups=8192 threads=2097152 GiB=1: median 756.0 GB/s  best 759.0 GB/s  min 748.7 GB/s 
+memstream 2 256 8192: Apple M2 Ultra tg=256 groups=8192 threads=2097152 GiB=2: median 757.5 GB/s  best 760.8 GB/s  min 721.2 GB/s 
+memstream 2 256 4096: Apple M2 Ultra tg=256 groups=4096 threads=1048576 GiB=2: median 748.7 GB/s  best 754.6 GB/s  min 741.2 GB/s 

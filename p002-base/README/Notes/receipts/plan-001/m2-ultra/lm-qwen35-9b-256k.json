@@ -1,0 +1,123 @@
+{
+ "model": "Qwen3.5-9B-Q4_K_M.gguf",
+ "ctx": 262144,
+ "cells": [
+  {
+   "prompt_tokens_target": 32768,
+   "cold": {
+    "ttft_s": 104.914,
+    "total_s": 105.187,
+    "decode_tok_s": 3.7,
+    "usage": {
+     "prompt_tokens": 37646,
+     "completion_tokens": 2,
+     "total_tokens": 37648,
+     "prompt_tokens_details": {
+      "cached_tokens": 0
+     },
+     "completion_tokens_details": {
+      "reasoning_tokens": 0
+     }
+    },
+    "prefix": null,
+    "found": true
+   },
+   "repeat": {
+    "ttft_s": 0.008,
+    "total_s": 0.28,
+    "decode_tok_s": 3.7,
+    "usage": {
+     "prompt_tokens": 37646,
+     "completion_tokens": 2,
+     "total_tokens": 37648,
+     "prompt_tokens_details": {
+      "cached_tokens": 37646
+     },
+     "completion_tokens_details": {
+      "reasoning_tokens": 0
+     }
+    },
+    "prefix": null,
+    "found": true
+   },
+   "repeat2": {
+    "ttft_s": 0.008,
+    "total_s": 0.28,
+    "decode_tok_s": 3.7,
+    "usage": {
+     "prompt_tokens": 37646,
+     "completion_tokens": 2,
+     "total_tokens": 37648,
+     "prompt_tokens_details": {
+      "cached_tokens": 37646
+     },
+     "completion_tokens_details": {
+      "reasoning_tokens": 0
+     }
+    },
+    "prefix": null,
+    "found": true
+   }
+  },
+  {
+   "prompt_tokens_target": 65536,
+   "cold": {
+    "ttft_s": 305.903,
+    "total_s": 306.416,
+    "decode_tok_s": 1.9,
+    "usage": {
+     "prompt_tokens": 75424,
+     "completion_tokens": 2,
+     "total_tokens": 75426,
+     "prompt_tokens_details": {
+      "cached_tokens": 0
+     },
+     "completion_tokens_details": {
+      "reasoning_tokens": 0
+     }
+    },
+    "prefix": null,
+    "found": true
+   },
+   "repeat": {
+    "ttft_s": 0.013,
+    "total_s": 0.526,
+    "decode_tok_s": 1.9,
+    "usage": {
+     "prompt_tokens": 75424,
+     "completion_tokens": 2,
+     "total_tokens": 75426,
+     "prompt_tokens_details": {
+      "cached_tokens": 75424
+     },
+     "completion_tokens_details": {
+      "reasoning_tokens": 0
+     }
+    },
+    "prefix": null,
+    "found": true
+   },
+   "repeat2": {
+    "ttft_s": 0.012,
+    "total_s": 0.525,
+    "decode_tok_s": 1.9,
+    "usage": {
+     "prompt_tokens": 75424,
+     "completion_tokens": 2,
+     "total_tokens": 75426,
+     "prompt_tokens_details": {
+      "cached_tokens": 75424
+     },
+     "completion_tokens_details": {
+      "reasoning_tokens": 0
+     }
+    },
+    "prefix": null,
+    "found": true
+   }
+  }
+ ],
+ "ready_s": 3.88,
+ "footprint_after_load_mb": 14336,
+ "footprint_peak_mb": 19456
+}

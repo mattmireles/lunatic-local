@@ -1,0 +1,14 @@
+
+running 1 test
+test decision_staging_probe ... n=257 variant=0 sample_ms=1.9211,1.3215 best_ms=1.3215 differing_words=0/526336
+n=257 variant=1 sample_ms=1.3547,1.3656 best_ms=1.3547 differing_words=0/526336
+n=512 variant=0 sample_ms=6.1515,6.1633 best_ms=6.1515 differing_words=0/1048576
+n=512 variant=1 sample_ms=6.1970,6.2438 best_ms=6.1970 differing_words=0/1048576
+n=2048 variant=0 sample_ms=97.4584,97.0345 best_ms=97.0345 differing_words=0/4194304
+n=2048 variant=1 sample_ms=99.0040,99.8250 best_ms=99.0040 differing_words=0/4194304
+n=4096 variant=0 sample_ms=399.0962,395.3457 best_ms=395.3457 differing_words=0/8388608
+n=4096 variant=1 sample_ms=403.1714,398.1336 best_ms=398.1336 differing_words=0/8388608
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.92s
+

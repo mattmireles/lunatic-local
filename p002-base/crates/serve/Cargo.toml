@@ -1,0 +1,36 @@
+[package]
+name = "serve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["vulkan"]
+vulkan = ["dep:vk", "model/vulkan"]
+metal = ["vulkan", "model/metal"]
+cuda = ["dep:cuda", "cuda/cuda"]
+
+[dependencies]
+anyhow.workspace = true
+libc.workspace = true
+cancel = { path = "../cancel" }
+cuda = { path = "../cuda", optional = true }
+gguf = { path = "../gguf" }
+model = { path = "../model", default-features = false }
+prefix-cache = { path = "../prefix-cache" }
+sidecar = { path = "../sidecar" }
+tokenizer = { path = "../tokenizer" }
+vk = { path = "../vk", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "sync", "time"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+serde_json.workspace = true
+bytes = "1"
+futures-core = "0.3"
+
+[dev-dependencies]
+tempfile.workspace = true
+bytemuck.workspace = true
+half.workspace = true
+image.workspace = true

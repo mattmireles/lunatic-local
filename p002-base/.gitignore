@@ -1,0 +1,29 @@
+# model weights (14 GB, re-downloadable)
+models/
+.lunatic-*.asrc
+
+# Local paper sources; only the Markdown transcriptions belong in Git.
+/README/Papers/pdfs/
+
+# build outputs
+build-vulkan/
+qwen-engine/target/
+
+# third-party checkouts
+llama.cpp/
+deps-vulkan-headers/
+deps-spirv-build/
+deps-spirv-headers/
+deps-spirv/
+/target/
+/.cubin-cache/
+/.worktrees/
+/.superpowers/
+/dist/
+.DS_Store
+.env
+.env.*
+!.env.example
+/tmp/
+/generated/
+node_modules/

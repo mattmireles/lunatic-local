@@ -1,0 +1,198 @@
+#version 450
+// Vectorized, register-cached Qwen4 Gated DeltaNet state update (S_v = 128).
+//
+// Each 32-lane subgroup owns one 128-element state row as 1 `vec4` per lane IN REGISTERS!
+// - Reads slot 0 ONCE from DRAM (coalesced 128-bit vec4 loads across all 32 lanes)
+// - Keeps the row in registers across all `m = 0..BATCH_M` tokens (ZERO re-reads for dot_q or m+1!)
+// - Writes updated row ONCE per token (slot 0 for M=1, snapshots 1..=M for M>1)
+//
+// Dispatch: (n_v_heads, 4, 1), local_size_x = 128 (4 warps/WG x 4 WGs/head x 8 rows/warp = 128 rows/head!).
+#extension GL_KHR_shader_subgroup_shuffle : require
+
+layout(local_size_x = 128) in;
+layout(constant_id = 0) const uint BATCH_M = 1u;
+const bool HAS_TREE_SLM = BATCH_M > 1u;
+shared uvec2 sh_st[HAS_TREE_SLM ? 1024 : 1];
+
+layout(binding = 0) readonly buffer Qkv   { float f[]; } qkv;
+layout(binding = 0) readonly buffer Qkv4  { vec4 v4[]; } qkv4;
+layout(binding = 1) readonly buffer Gb    { float gb[]; };
+layout(binding = 2) buffer St4            { vec4 v4[]; } st4;
+layout(binding = 2) buffer StH4           { uvec2 h4[]; } sth4;
+layout(binding = 3) writeonly buffer Ou   { float o[]; };
+layout(binding = 4) readonly buffer Fr    { uint u[]; } fr;
+
+layout(push_constant) uniform PC {
+    uint block;       // GDN block index 0..n_gdn
+    uint n_v_heads;   // 32
+    uint n_k_heads;   // 16
+    uint s_v;         // 128 (32 vec4s)
+    uint conv_dim;    // 8192 (q=2048, k=2048, v=4096)
+    uint snap_stride; // n_gdn * n_v_heads * 128 * 128 (in floats)
+} pc;
+
+float warp_sum(float v) {
+    v += subgroupShuffleXor(v, 16u);
+    v += subgroupShuffleXor(v, 8u);
+    v += subgroupShuffleXor(v, 4u);
+    v += subgroupShuffleXor(v, 2u);
+    v += subgroupShuffleXor(v, 1u);
+    return v;
+}
+
+void main() {
+    uint h = gl_WorkGroupID.x;
+    uint chunk = gl_WorkGroupID.y; // 0..3 (32 rows per WG)
+    uint lane = gl_LocalInvocationID.x & 31u;
+    uint warp = gl_LocalInvocationID.x >> 5u; // 0..3 (8 rows per warp)
+    uint s = pc.s_v; // 128
+    uint s4 = s >> 2u; // 32
+    uint khead = h % pc.n_k_heads;
+    uint key_dim = pc.n_k_heads * s;
+    uint val_dim = pc.n_v_heads * s;
+    uint head_base4 = (pc.block * pc.n_v_heads + h) * s * s4;
+    bool st_f16 = (pc.snap_stride & 0x80000000u) != 0u;
+    uint snap_stride4 = (pc.snap_stride & 0x7FFFFFFFu) >> 2u;
+    float scale = inversesqrt(float(s));
+
+    uint qb = (khead * s) >> 2u;
+    uint kb = (key_dim + khead * s) >> 2u;
+    uint cd4 = pc.conv_dim >> 2u;
+
+    uint rmode = fr.u[6];
+    bool ro_verify = (rmode & 0x20000000u) != 0u;
+    bool replay_commit = (rmode & 0x40000000u) != 0u;
+    bool state_only = (rmode & 0x10000000u) != 0u;
+    bool tree_ro = ro_verify && ((rmode & 0x08000000u) != 0u);
+    uint tree_parents = tree_ro ? fr.u[8] : 0u;
+    uint tid = gl_LocalInvocationID.x;
+    uint m_lim = ((rmode & 0xFFu) > 0u) ? min(BATCH_M, rmode & 0xFFu) : BATCH_M;
+
+    vec4 q_m[BATCH_M];
+    vec4 k_m[BATCH_M];
+    float d_m[BATCH_M];
+    float b_m[BATCH_M];
+    for (uint m = 0u; m < BATCH_M; ++m) {
+        if (m < m_lim) {
+            q_m[m] = state_only ? vec4(0.0) : qkv4.v4[m * cd4 + qb + lane];
+            k_m[m] = qkv4.v4[m * cd4 + kb + lane];
+            d_m[m] = exp(gb[(2u * m) * pc.n_v_heads + h]);
+            b_m[m] = gb[(2u * m + 1u) * pc.n_v_heads + h];
+        } else {
+            q_m[m] = vec4(0.0);
+            k_m[m] = vec4(0.0);
+            d_m[m] = 1.0;
+            b_m[m] = 0.0;
+        }
+    }
+
+    uint j_start = chunk * 32u + warp * 8u;
+    uint v_head_off = 2u * key_dim + h * s;
+    uint src_slot = fr.u[1];
+    uint n_slots = max(fr.u[2], 1u);
+
+    for (uint r = 0u; r < 8u; ++r) {
+        uint j = j_start + r;
+        uint r_off4 = head_base4 + j * s4 + lane;
+        // Multislot decode (frame[6] bit 0x04000000, Linux Vulkan only): each row `m` is an
+        // independent sequence whose state lives in slot `frame[24 + m]`, updated in place.
+        if ((rmode & 0x04000000u) != 0u) {
+            for (uint m = 0u; m < BATCH_M; ++m) {
+                if (m < m_lim) {
+                    uint idx_m = fr.u[24u + m] * snap_stride4 + r_off4;
+                    vec4 st_m;
+                    if (st_f16) {
+                        uvec2 p = sth4.h4[idx_m];
+                        st_m = vec4(unpackHalf2x16(p.x), unpackHalf2x16(p.y));
+                    } else {
+                        st_m = st4.v4[idx_m];
+                    }
+                    st_m *= d_m[m];
+                    float dk = warp_sum(dot(st_m, k_m[m]));
+                    float dl = (qkv.f[m * pc.conv_dim + v_head_off + j] - dk) * b_m[m];
+                    st_m += k_m[m] * dl;
+                    if (!state_only) {
+                        float dq = warp_sum(dot(st_m, q_m[m]));
+                        if (lane == 0u) { o[m * val_dim + h * s + j] = dq * scale; }
+                    }
+                    if (st_f16) {
+                        vec4 sc = clamp(st_m, vec4(-65504.0), vec4(65504.0));
+                        sth4.h4[idx_m] = uvec2(packHalf2x16(sc.xy), packHalf2x16(sc.zw));
+                    } else {
+                        st4.v4[idx_m] = st_m;
+                    }
+                }
+            }
+            continue;
+        }
+        uint src_idx = src_slot * snap_stride4 + r_off4;
+        vec4 st;
+        if (st_f16) {
+            uvec2 p = sth4.h4[src_idx];
+            st = vec4(unpackHalf2x16(p.x), unpackHalf2x16(p.y));
+        } else {
+            st = st4.v4[src_idx];
+        }
+
+        if (HAS_TREE_SLM && tree_ro) {
+            for (uint m = 0u; m < BATCH_M; ++m) {
+                if (m < m_lim) {
+                    vec4 cur;
+                    if (m == 0u) {
+                        cur = st;
+                    } else {
+                        uvec2 ph = sh_st[((tree_parents >> (m * 4u)) & 7u) * 128u + tid];
+                        cur = vec4(unpackHalf2x16(ph.x), unpackHalf2x16(ph.y));
+                    }
+                    cur *= d_m[m];
+                    float dk = warp_sum(dot(cur, k_m[m]));
+                    float dl = (qkv.f[m * pc.conv_dim + v_head_off + j] - dk) * b_m[m];
+                    cur += k_m[m] * dl;
+                    if (!state_only) {
+                        float dq = warp_sum(dot(cur, q_m[m]));
+                        if (lane == 0u) { o[m * val_dim + h * s + j] = dq * scale; }
+                    }
+                    vec4 sc = clamp(cur, vec4(-65504.0), vec4(65504.0));
+                    sh_st[m * 128u + tid] = uvec2(packHalf2x16(sc.xy), packHalf2x16(sc.zw));
+                }
+            }
+            continue;
+        }
+
+        for (uint m = 0u; m < BATCH_M; ++m) {
+            if (m < m_lim) {
+                st *= d_m[m];
+                float dk = warp_sum(dot(st, k_m[m]));
+                float dl = (qkv.f[m * pc.conv_dim + v_head_off + j] - dk) * b_m[m];
+                st += k_m[m] * dl;
+                if (!ro_verify && !replay_commit) {
+                    uint dst_slot = (BATCH_M == 1u) ? src_slot : ((src_slot + m + 1u) % n_slots);
+                    uint dst_idx = dst_slot * snap_stride4 + r_off4;
+                    if (st_f16) {
+                        vec4 sc = clamp(st, vec4(-65504.0), vec4(65504.0));
+                        sth4.h4[dst_idx] = uvec2(packHalf2x16(sc.xy), packHalf2x16(sc.zw));
+                    } else {
+                        st4.v4[dst_idx] = st;
+                    }
+                }
+                if (!state_only) {
+                    float dq = warp_sum(dot(st, q_m[m]));
+                    if (lane == 0u) { o[m * val_dim + h * s + j] = dq * scale; }
+                }
+                if (st_f16) {
+                    // Match M=1 per-token FP16 state rounding across multi-token verify & replay!
+                    vec4 sc = clamp(st, vec4(-65504.0), vec4(65504.0));
+                    st = vec4(unpackHalf2x16(packHalf2x16(sc.xy)), unpackHalf2x16(packHalf2x16(sc.zw)));
+                }
+            }
+        }
+        if (replay_commit) {
+            if (st_f16) {
+                vec4 sc = clamp(st, vec4(-65504.0), vec4(65504.0));
+                sth4.h4[src_idx] = uvec2(packHalf2x16(sc.xy), packHalf2x16(sc.zw));
+            } else {
+                st4.v4[src_idx] = st;
+            }
+        }
+    }
+}
