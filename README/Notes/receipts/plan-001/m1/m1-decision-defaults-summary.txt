@@ -1,5 +1,5 @@
 Decision-8B Q4_K_M, base Apple M1 16 GiB, Q=1 noul, state_target 32,000, ctx 36864, fresh server per arm:
 off-32k (LUNATIC_DEC_F16=0 LUNATIC_DECISION_PAIRED=0): 963.873 s, noul=0.998941
 default-32k (new default): 745.789 s, noul=0.998941 (-22.6%)
-Final head 92a0a1d9 (adds M1 >=8 GiB heap gate) default 8K: 95.079 s, noul=0.998431
+Final code 92a0a1d9 (branch head f8410853 adds AGENTS note only; adds M1 >=8 GiB heap gate) default 8K: 95.079 s, noul=0.998431
 Parent head 360b5245 opt-out 8K: DEC_F16=0 110.375 s; DECISION_PAIRED=0 104.740 s; both noul=0.998431
