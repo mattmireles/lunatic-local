@@ -152,12 +152,15 @@ construction: fused graph `split_ok=false r3_ok=false attn_stage=8`; split graph
 | A, run 2 | 66.690 [66.524, 66.946] | 66.840 |
 | C, forced split `32`, one query head per warp (sanity) | 64.215 [63.981, 64.539] | 64.363 |
 
-- **Time:** the forced split path with three heads per warp takes 17.9 ms less per step than the fused stage-8
-  attention on this chip, 1.37 times faster end to end (66.6 to 48.7 ms; 15.0 to 20.5 tokens a second at 32K).
+- **Time (GPU ms per step, medians of 62 steps):** the forced split path with three heads per warp takes 17.9 ms less
+  than the fused stage-8 attention on this chip, 1.37 times faster (66.65 against 48.71, the mean of the two runs'
+  medians; 15.0 to 20.5 tokens a second at 32K). Wall medians, which include host submission, are 66.8 ms against
+  48.9 ms.
 - **Parity:** A1 against A2 and B1 against B2 are bit-identical, so restore and decode are exact; C against B is also
   bit-identical (0 differing entries over 63 × 248,320 logits), so three heads per warp exactly reproduce the split
-  path with one head per warp. Fused against split differs as split reductions do (cosine 0.998141, largest logit
-  difference 1.632); the generated top-1 token matched the reference at all 63 steps in every run.
+  path with one head per warp. Fused against split logits differ (cosine 0.998141, largest logit difference 1.632); the
+  two kernels reduce in a different order, and the cause of the difference was not analyzed further. All five runs
+  produced the same 63 top-1 tokens (0 mismatches in every pair); the first 16 of them are the reference tokens.
 - **Scope:** one chip, one prompt, 32K positions, decode only; the fused kernel is not parity-preserving against split.
 
 ## M2 lead: isolated split-count sweep (`kv-split-count-sweep-m2.jsonl`)
@@ -175,3 +178,12 @@ raw seven-replicate GPU times per pass preserved. Toy validation at 256 position
 On this chip three heads per warp is fastest at `S=32` (3.80 ms), the setting the end-to-end run used; the curve is
 not monotonic (`S=16` is slower than `S=12` and `S=24`), and six heads per warp is slowest at every split count. The
 M6 mini measured its best at `S=6`, so the split count is chip-specific. No split count was changed in a full step.
+
+### Candidate patch for integration (`same-state-r3/m2-r3-candidate.patch`)
+
+A clean patch against fork main `d3a4629e` for the coordinator's integration decision: the M5 three-heads-per-warp
+split kernel and pipeline with the exact 24/4/256 shape guard, opt-in with `LUNATIC_ATTN_R3=1`, and the split path
+opened on Apple family 8 and later when that option is set (family 10 and later keep today's default). It applies to
+`d3a4629e` and `cargo check --release --locked --features metal -p model` passes. The measured configuration used the
+same kernel through the scratch gate (`P003_SPLIT=1`, `LUNATIC_ATTN_SPLIT=32`, `LUNATIC_ATTN_R3=1`); this patch's
+own gating line has not been run end to end, and nothing here changes a default.
