@@ -163,6 +163,62 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
   at Q=1. An earlier 32K-state call that did not finish in 5.5 minutes ran while a leftover
   server from this lane's own measurement held the GPU and is not a result.
 
+### Idle first-request latency (M6, 2027-01-01)
+
+Plan 001's idle-wake causality test on Apple M6 (Mac18,5, macOS 27.2.1). Stock binary
+`9fb0fef8...6147a2` built from `bdeee4c0` (upstream/main plus PRs 452/460/465, no environment
+set), Qwen3.5-0.8B-Q4_K_M, `serve --ctx 16384 --no-draft --no-mmproj`, harness on
+`plan/001-agree-01a2` under the GPU lock. First-token time as the client sees it, ms;
+n=10 per cell (median [min-max]).
+
+Arms: `none`; `gpu` (a tiny keepwarm Metal kernel every 20 ms); `gpu_mem` (keepwarm streaming
+512 MB per tick); `cpu` (one busy core in a separate process); `gpu_stop_<ms>` (keepwarm stopped
+that many ms before the request); `cpu_duty_<p>` (one core spinning p percent of every 10 ms).
+
+Harness `66e7a660`, idles 3 and 30 s, seven arms. No prefix hits: the prompts are 168-173 tokens
+and every request has `cached_tokens = 0` (the only anchor saved is at the full prompt length, the
+stride is 512 tokens, and each timed suffix differs from the warm one), so the timed request is a
+cold prefill of the prompt plus one token.
+
+| arm | idle 3 s | idle 30 s |
+| --- | ---: | ---: |
+| `none` | 82.44 [74.49-85.82] | 82.98 [77.08-85.79] |
+| `gpu` | 79.45 [67.42-84.68] | 83.00 [64.55-85.05] |
+| `gpu_mem` | 104.17 [76.21-126.16] | 114.15 [84.42-124.25] |
+| `cpu` | 53.95 [52.13-58.79] | 54.48 [52.62-55.83] |
+| `gpu_stop_20` | 81.88 [73.10-88.20] | 84.00 [74.28-86.21] |
+| `gpu_stop_100` | 82.22 [74.33-85.69] | 83.76 [79.49-85.78] |
+| `gpu_stop_500` | 82.39 [69.26-84.86] | 82.92 [75.97-85.38] |
+
+Harness `e0397de3`, idles 1 and 30 s, four arms. Cached prefix extension: 157-159 of 187-190
+prompt tokens cached on all 80 rows.
+
+| arm | idle 1 s | idle 30 s |
+| --- | ---: | ---: |
+| `none` | 38.84 [33.15-39.92] | 41.50 [35.00-45.36] |
+| `cpu` | 30.27 [29.96-31.33] | 31.44 [30.78-32.60] |
+| `cpu_duty_10` | 37.34 [31.87-39.92] | 41.46 [36.39-45.27] |
+| `cpu_duty_1` | 37.06 [34.11-39.79] | 43.01 [32.88-45.43] |
+
+- **GPU keep-warm removes nothing.** `gpu` is 4% better than `none` at 3 s and 0% at 30 s,
+  `gpu_mem` is 26-38% worse, and the `gpu_stop` arms are within noise of `none`. Not GPU power
+  state.
+- **One busy CPU core removes the whole penalty.** 28.4 ms at 3 s and 28.5 ms at 30 s in the miss
+  shape (82.4 -> 54.0, 83.0 -> 54.5), which is the same as a request arriving under 0.5 s after
+  the previous one (server-side warm median 58 ms). 8.6 ms at 1 s and 10.1 ms at 30 s in the
+  cached shape (38.84 -> 30.27, 41.50 -> 31.44). The server's own `first_ms` shows the same split
+  (cpu 53.0/52.5 against none 79.5/80.0 ms in the miss shape), so the time is inside the server.
+- **The miss shape does not grow from 3 s to 30 s** (82.44 against 82.98); the 1 s smoke was
+  already 80.7 against 54.3 with `cpu`. The slow state is entered within about a second and stays
+  flat.
+- **Duty ticks do not hold the fast state.** `cpu_duty_10` saves 1.5 ms of the 8.6 ms penalty at
+  1 s (18%) and 0.0 ms at 30 s; `cpu_duty_1` saves 1.8 ms (21%) at 1 s and is 1.5 ms slower than
+  `none` at 30 s. Both ranges overlap `none` at both idles.
+- Plan room context: the other chips tested (M2 Air, M4 Max, M5 Ultra) give the same answer --
+  GPU arms nothing, `gpu_mem` worse, one busy CPU core recovers the penalty. `LUNATIC_QOS=interactive`
+  does nothing on M2 Air, and a spin-wait build (`LUNATIC_SPIN_WAIT=1`) is the next switch on
+  that lane. No engine change came out of the M6 rows.
+
 ### Pull request state
 
 - PR 424 (`perf/m6-mini-upstream`, the M6 memory and GDN prefill work) is merged upstream
@@ -171,15 +227,24 @@ Whisper large-v3-turbo 356 ms (35x); Nemotron-3-Diarization 158 ms (80x). Voice 
   (`73e7f3bc`, 2027-01-01). The M6's five-pair rows in this note were measured at its `5bb5d358`
   head, before the merge commit.
 - PR 437 (Nemotron chat rendering) is merged upstream (`09d1a5ec`).
-- PR 464 (the diagonal-tile rescale of the prefill attention accumulators) is open at `69147f59`;
-  the M6 pair is in the fleet table below.
-- This branch was merged with upstream/main at `8cca84e5`, after PRs 460 and 465 landed. Those two
-  change the Decision-8B engine's scratch sizing and the small Qwen3.5 models' prefill, so the
-  decision rows above describe the code before PR 460, except the merged-tree 16K row. That row
-  was rerun on the merged tree (`bdeee4c0`, binary built from it): 54.32 s stock against 37.36 s
-  kernel, 1.45x, no answer change, largest probability difference 0.0007. Both arms are about 4%
-  faster than before the merge (56.5 -> 39.1 s on the `5bb5d358` head), so the speedup holds. The
-  8K, 32K and multi-question rows have not been rerun on the merged tree.
+- PR 464 (the diagonal-tile rescale of the prefill attention accumulators) is merged upstream
+  (`bc94e594`, 2027-01-01); the M6 pair is in the fleet table below.
+- This branch was merged with upstream/main at `8cca84e5` (after PRs 460 and 465 landed) and again
+  at `fd6d224f` (upstream `fb5fef4f`, 2027-01-01: PRs 464, 465, 466, 467, 468, 469, 470, 471, 472,
+  473, 474, 477). PR 460 and PR 465 change the Decision-8B engine's scratch sizing and the small
+  Qwen3.5 models' prefill, so the decision rows above describe the code before PR 460, except the
+  merged-tree 16K row. That row was rerun on the `8cca84e5` tree (source `bdeee4c0`, binary built
+  from it): 54.32 s stock against 37.36 s kernel, 1.45x, no answer change, largest probability
+  difference 0.0007. Both arms are about 4% faster than before PR 460 (56.5 -> 39.1 s on the
+  `5bb5d358` head), so the speedup holds. The 8K, 32K and multi-question rows have not been rerun
+  on a merged tree. The `fd6d224f` merge also brings PR 466 (opt-in lossless state K/V cache),
+  PR 467 (opt-in paired-head tile for the decision attention) and PR 472 (a fix to the accelerator
+  decision attention), all merged after the 16K row was measured, so no M6 decision row describes
+  the `fd6d224f` tree.
+- PR 476 (decision attention default-on for accelerator devices at 32,768 tokens or fewer, with
+  `LUNATIC_DEC_ATTN=0` opting out) is open at `93afdaab`; the M5 lane's default-vs-off gate is in
+  the plan room. The M6 rows in this note were measured with the kernel opt-in and the switch set on
+  the kernel arm only.
 
 ### Fleet pull requests measured on M6
 
