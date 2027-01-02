@@ -1,0 +1,9 @@
+blk.11.attn_k.weight     K= 5120 N=  1024 count= 32 copies=235      9.1 us/matrix  126.3 GB/s (min      9.0) rel_max=3.28e-07 rel_l2=3.07e-07
+blk.0.attn_gate.weight   K= 5120 N=  6144 count= 48 copies= 40     53.4 us/matrix  128.9 GB/s (min     53.2) rel_max=2.93e-07 rel_l2=2.83e-07
+blk.0.attn_qkv.weight    K= 5120 N= 10240 count= 48 copies= 24     89.0 us/matrix  128.9 GB/s (min     88.7) rel_max=3.35e-07 rel_l2=2.79e-07
+blk.11.attn_q.weight     K= 5120 N= 12288 count= 16 copies= 20    106.7 us/matrix  129.0 GB/s (min    106.4) rel_max=2.47e-07 rel_l2=2.53e-07
+blk.0.ffn_gate.weight    K= 5120 N= 17408 count=128 copies= 14    152.3 us/matrix  128.1 GB/s (min    151.9) rel_max=2.66e-07 rel_l2=2.95e-07
+output.weight            K= 5120 N=248320 count=  1 copies=  1   2132.3 us/matrix  130.4 GB/s (min   2126.8) rel_max=2.82e-07 rel_l2=1.34e-07
+blk.0.ssm_out.weight     K= 6144 N=  5120 count= 64 copies= 40     56.3 us/matrix  122.2 GB/s (min     56.2) rel_max=2.38e-07 rel_l2=2.13e-07
+blk.0.ffn_down.weight    K=17408 N=  5120 count= 64 copies= 14    207.1 us/matrix   94.1 GB/s (min    206.2) rel_max=8.65e-07 rel_l2=2.69e-07
+COUNT-WEIGHTED SUM (401 projections, mv_v3, byte-identical copies, common inputs): medians 47.311 ms; min dispatch 47.166 ms

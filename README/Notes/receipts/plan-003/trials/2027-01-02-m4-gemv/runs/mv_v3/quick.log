@@ -1,0 +1,2 @@
+blk.11.attn_k.weight     K= 5120 N=  1024 count= 32 copies=  1    675.3 us/matrix    1.7 GB/s (min    654.0) rel_max=3.28e-07 rel_l2=3.07e-07
+COUNT-WEIGHTED SUM (32 projections, mv_v3, byte-identical copies, common inputs): medians 21.610 ms; min dispatch 20.928 ms

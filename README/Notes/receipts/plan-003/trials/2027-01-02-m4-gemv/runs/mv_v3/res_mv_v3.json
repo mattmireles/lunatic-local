@@ -1,0 +1,184 @@
+{
+ "kernel": "mv_v3",
+ "reps": 21,
+ "sum_ms": 47.31113428571429,
+ "sum_min_ms": 47.165579331306986,
+ "rows": [
+  {
+   "label": "blk.11.attn_k.weight",
+   "kernel": "mv_v3",
+   "mode": 0,
+   "K": 5120,
+   "rows": 240640,
+   "copies": 235,
+   "payload_bytes": 269516800,
+   "us_min": 2124.5,
+   "us_med": 2133.8,
+   "us_max": 4307.4,
+   "GBps_med": 126.3,
+   "shape": {
+    "K": 5120,
+    "N": 1024,
+    "count": 32,
+    "name": "blk.11.attn_k.weight",
+    "offset": 1503367392
+   },
+   "rel_max": 3.283877894664692e-07,
+   "rel_l2": 3.069638035539551e-07
+  },
+  {
+   "label": "blk.0.attn_gate.weight",
+   "kernel": "mv_v3",
+   "mode": 0,
+   "K": 5120,
+   "rows": 245760,
+   "copies": 40,
+   "payload_bytes": 275251200,
+   "us_min": 2126.3,
+   "us_med": 2136.0,
+   "us_max": 4246.4,
+   "GBps_med": 128.9,
+   "shape": {
+    "K": 5120,
+    "N": 6144,
+    "count": 48,
+    "name": "blk.0.attn_gate.weight",
+    "offset": 567378272
+   },
+   "rel_max": 2.9300153779218704e-07,
+   "rel_l2": 2.825078570917434e-07
+  },
+  {
+   "label": "blk.0.attn_qkv.weight",
+   "kernel": "mv_v3",
+   "mode": 0,
+   "K": 5120,
+   "rows": 245760,
+   "copies": 24,
+   "payload_bytes": 275251200,
+   "us_min": 2128.1,
+   "us_med": 2135.0,
+   "us_max": 4260.6,
+   "GBps_med": 128.9,
+   "shape": {
+    "K": 5120,
+    "N": 10240,
+    "count": 48,
+    "name": "blk.0.attn_qkv.weight",
+    "offset": 574280032
+   },
+   "rel_max": 3.3474753907537696e-07,
+   "rel_l2": 2.791662606576279e-07
+  },
+  {
+   "label": "blk.11.attn_q.weight",
+   "kernel": "mv_v3",
+   "mode": 0,
+   "K": 5120,
+   "rows": 245760,
+   "copies": 20,
+   "payload_bytes": 275251200,
+   "us_min": 2127.5,
+   "us_med": 2133.5,
+   "us_max": 4231.5,
+   "GBps_med": 129.0,
+   "shape": {
+    "K": 5120,
+    "N": 12288,
+    "count": 16,
+    "name": "blk.11.attn_q.weight",
+    "offset": 1511417056
+   },
+   "rel_max": 2.474499077020221e-07,
+   "rel_l2": 2.5250518944317144e-07
+  },
+  {
+   "label": "blk.0.ffn_gate.weight",
+   "kernel": "mv_v3",
+   "mode": 0,
+   "K": 5120,
+   "rows": 243712,
+   "copies": 14,
+   "payload_bytes": 272957440,
+   "us_min": 2126.9,
+   "us_med": 2131.6,
+   "us_max": 4263.4,
+   "GBps_med": 128.1,
+   "shape": {
+    "K": 5120,
+    "N": 17408,
+    "count": 128,
+    "name": "blk.0.ffn_gate.weight",
+    "offset": 605245792
+   },
+   "rel_max": 2.6630727062468977e-07,
+   "rel_l2": 2.952554552899576e-07
+  },
+  {
+   "label": "output.weight",
+   "kernel": "mv_v3",
+   "mode": 0,
+   "K": 5120,
+   "rows": 248320,
+   "copies": 1,
+   "payload_bytes": 278118400,
+   "us_min": 2126.8,
+   "us_med": 2132.3,
+   "us_max": 4666.7,
+   "GBps_med": 130.4,
+   "shape": {
+    "K": 5120,
+    "N": 248320,
+    "count": 1,
+    "name": "output.weight",
+    "offset": 11120992
+   },
+   "rel_max": 2.816799643516727e-07,
+   "rel_l2": 1.338042789580153e-07
+  },
+  {
+   "label": "blk.0.ssm_out.weight",
+   "kernel": "mv_v3",
+   "mode": 0,
+   "K": 6144,
+   "rows": 204800,
+   "copies": 40,
+   "payload_bytes": 275251200,
+   "us_min": 2246.4,
+   "us_med": 2253.1,
+   "us_max": 4436.5,
+   "GBps_med": 122.2,
+   "shape": {
+    "K": 6144,
+    "N": 5120,
+    "count": 64,
+    "name": "blk.0.ssm_out.weight",
+    "offset": 646391008
+   },
+   "rel_max": 2.3750348300846063e-07,
+   "rel_l2": 2.1329462521234888e-07
+  },
+  {
+   "label": "blk.0.ffn_down.weight",
+   "kernel": "mv_v3",
+   "mode": 0,
+   "K": 17408,
+   "rows": 71680,
+   "copies": 14,
+   "payload_bytes": 272957440,
+   "us_min": 2887.4,
+   "us_med": 2899.4,
+   "us_max": 5748.2,
+   "GBps_med": 94.1,
+   "shape": {
+    "K": 17408,
+    "N": 5120,
+    "count": 64,
+    "name": "blk.0.ffn_down.weight",
+    "offset": 585748832
+   },
+   "rel_max": 8.6476944947536e-07,
+   "rel_l2": 2.69498712878792e-07
+  }
+ ]
+}
