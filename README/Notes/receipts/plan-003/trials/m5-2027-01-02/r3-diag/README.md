@@ -265,7 +265,51 @@ Replay at pos 128000 (median of 32 non-warmup rounds):
   budget = 23.8233 − 17.0979 = **6.725 ms**; alternate
   `23.8233 − (35.7882 − 19.0303)` = 7.065 ms.
 
-### 256K status
+### 256K ABBA results (CAP=262144)
 
-256K same-binary R1/R3 ABBA (`prompt256k.json`, CAP=262144) is queued/running
-after the 128K run; results will be added here and in `256k/`.
+Arms ran 03:45:52 r1a, 04:00:17 r3b, 04:14:32 r3c, 04:28:47 r1d PT under the
+host lock; inputs/binaries above; artifacts in `256k/attn-*/` (logits `.f32`
+stay in scratch; hashes in `256k/bin.sha`).
+
+| arm | R switch | prefill s | prefix decode ms/step (tok/s) | cached decode ms/step (tok/s) | cached TTFT ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| r1a | R1 | 830.571 | 111.3024 (8.9845) | 111.7787 (8.9462) | 762.87 |
+| r3b | R3 | 833.416 | 45.8321 (21.8188) | 45.8047 (21.8318) | 763.05 |
+| r3c | R3 | 833.624 | 45.7560 (21.8551) | 45.7574 (21.8544) | 765.18 |
+| r1d | R1 | 832.818 | 111.8399 (8.9414) | 111.9372 (8.9336) | 766.45 |
+
+Replay at pos 256000 (median of 32 non-warmup rounds):
+
+| arm | replay split | full ms | rest ms | only ms |
+| --- | ---: | ---: | ---: | ---: |
+| r1a | 32 | 111.2384 | 92.5982 | 18.8542 |
+| r3b | 32 | 45.7100 | 27.0689 | 18.8355 |
+| r3c | 32 | 45.5171 | 27.1050 | 18.8841 |
+| r1d | 32 | 111.3894 | 93.2113 | 18.6140 |
+
+- **256K decode win:** R1 111.30–111.84 ms/step (8.94–8.98 tok/s) → R3
+  45.76–45.83 ms/step (21.82–21.86 tok/s), −65.5 ms/step / **+143% tok/s**
+  (2.43×). Replay `rest` drops 92.6–93.2 → 27.07–27.11 ms (−65.5 ms);
+  projection-only `only` is unchanged (18.61–18.88 ms). Prefill
+  (830.6–833.6 s) and cached TTFT (762.9–766.5 ms) are unchanged within noise.
+- **Exact parity (no drift):** 128/128 generated IDs identical in all arms;
+  all four hardened checks `ok=True`, `id_diff_count=0`,
+  `first_differing_id=null`, top-1 matching and `generated[0]` consistent.
+  Both 248,320-float prefill-endpoint logit rows are bit-identical
+  (`max_abs=0`, `cosine=1.0`, finite); SHA-256 `prefix.logits.f32`
+  `72d8ddcf78878274128e4381a23c873010c932e859b09886d2eb5c91cbc95570`,
+  `cached.logits.f32`
+  `1cabaa0e1f62ff17ce91c674083e52511b0ed01c2bed789ac00393c92ed3a831`
+  in every arm.
+- **Tails at 256K:** prefix decode positions 256000–256062 (KV 256001–256063,
+  S=32, chunk 8001–8002, `KV−31*ceil(KV/32)` = 7970–8001); cached decode
+  positions 256128–256190 (KV 256129–256191, S=32, chunk 8005–8006, tail
+  7974–8005); replay pos 256000 S=32 chunk=8001 last=7970. No drift.
+- **Memory/pressure:** pressure 1 all arms; swapouts 30,247,681 constant
+  (delta 0); `phys_footprint` 36.73–36.93 GB; wired 48.02–49.10 GB (no
+  increase from R3).
+- **Repriced 256K budget:** paired means R1 111.5712 ms, R3 45.7941 ms
+  (2.436×), R3 rest 27.0870 ms, full 45.6136 ms, only 18.8598 ms. Prism
+  256K `ms` 45.4230 ms vs Q4/1.5 30.5294 ms (Q4/1.5 binds); both/Q4-only
+  budget = 30.5294 − 27.0870 = **3.443 ms**; alternate
+  `30.5294 − (45.6136 − 18.8598)` = 3.776 ms.

@@ -1,0 +1,63 @@
+{
+ "baseline": "/Users/matt/p003-m5/trials/r3-256000/attn-r1a",
+ "candidate": "/Users/matt/p003-m5/trials/r3-256000/attn-r3b",
+ "ok": true,
+ "errors": [],
+ "id_count": [
+  128,
+  128
+ ],
+ "id_diff_count": 0,
+ "first_differing_id": null,
+ "prefix_logits": {
+  "ok": true,
+  "bit_equal": true,
+  "count": 248320,
+  "max_abs": 0.0,
+  "cosine": 1.0,
+  "finite": true,
+  "top1": {
+   "baseline": {
+    "index": 21,
+    "value": 18.00489044189453
+   },
+   "candidate": {
+    "index": 21,
+    "value": 18.00489044189453
+   },
+   "match": true
+  }
+ },
+ "cached_logits": {
+  "ok": true,
+  "bit_equal": true,
+  "count": 248320,
+  "max_abs": 0.0,
+  "cosine": 1.0,
+  "finite": true,
+  "top1": {
+   "baseline": {
+    "index": 4147,
+    "value": 21.948455810546875
+   },
+   "candidate": {
+    "index": 4147,
+    "value": 21.948455810546875
+   },
+   "match": true
+  }
+ },
+ "top1_generated": {
+  "prefix": {
+   "baseline_generated0_matches_top1": true,
+   "candidate_generated0_matches_top1": true
+  },
+  "cached": {
+   "baseline_generated0_matches_top1": true,
+   "candidate_generated0_matches_top1": true
+  }
+ },
+ "prefix_tps": 21.81877751047836,
+ "cached_tps": 21.831801338885878,
+ "prefill_ms": 833416.0417940002
+}
