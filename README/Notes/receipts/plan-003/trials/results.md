@@ -28,7 +28,11 @@ Two [fresh stage 4 controls](https://github.com/mattmireles/lunatic-local/blob/5
 
 The [M2 isolated 32K attention kernel](https://github.com/mattmireles/lunatic-local/blob/5bcd9bc2395984d5b735eb9a90c4cd704a6cec0a/README/Notes/receipts/plan-003/trials/m2-2027-01-02/kv-repeat-m2.jsonl) took 7.46, 3.83 and 15.32 ms for one, three and six queries per group respectively. This favors three on M2 as on M5. It does not establish an end-to-end gain.
 
-**Stop projection-only work as a path to a full M2 port.** After the 30.70 ms remaining replay, the 1.5× Q4 target allows 13.91 ms. To beat Prism at 31.38 ms, only **0.68 ms** remains (0.58 ms alternate). Reading the folded weights once at 761.3 GB/s takes 7.36 ms before trit arithmetic or transforms. On M2, the next opportunity is reducing the remaining work.
+**Grouping transfers to M2, with a numerical caveat.** The [forced split test](https://github.com/mattmireles/lunatic-local/tree/d1f2c6508066753b2cc9da9cce5bf9b051807585/README/Notes/receipts/plan-003/trials/m2-2027-01-02/same-state-r3) restored one 32K state into each schedule. We averaged the two median wall times per setting in A-B-B-A order, excluding the first step in each arm. Fused stage 8 took 66.81 ms, versus 48.87 ms for R3 with 32 splits (1.37×, about 48.6% of measured one-pass bandwidth). GPU medians averaged 66.65 and 48.71 ms. Split R1 took 64.36 ms wall in one additional run. The test used 36,160 slots and a file sidecar. It excludes the readback used to compare logits.
+
+R1 and R3 matched bit for bit across all 63 teacher-forced rows. Split versus fused differed from the first row (minimum cosine 0.998141, maximum absolute difference 1.632). All schedules agreed on the top token for 63 steps. Only the first 16 reference comparisons appear in the log, and all 16 matched the frozen continuation. The 2,113 monitor samples showed normal pressure and no swap activity. Treat R3 as diagnostic. No matched replay separated the remaining work for this arm, so do not subtract the old stage 8 replay from the new R3 time.
+
+**Stop projection-only work as a path to a full M2 port.** With stage 8 and its matching 30.70 ms remaining replay, the 1.5× Q4 target allows 13.91 ms. To beat Prism at 31.38 ms, only **0.68 ms** remains (0.58 ms alternate). Reading the folded weights once at 761.3 GB/s takes 7.36 ms before trit arithmetic or transforms. On M2, the next opportunity is reducing the remaining work.
 
 ## M5 Ultra grouped attention
 
@@ -64,6 +68,16 @@ Compare [M5 Ultra](https://github.com/mattmireles/lunatic-local/tree/6a4161f85cc
 
 On M5 the 128-row wall sums for reference projections and the vectorized transform are 93.40 + 3.28 = 96.68 ms, close to the earlier 96.45 ms Prism projection measurement. The boundaries differ and neither is full prefill. On the separate M6 replication, the six-query group took 19.92 ms with prefetch and 19.96 without. The complete rerun supersedes the console-only first attempt. M6 full-step testing stopped on memory pressure with both anonymous and file-backed weights at 49,152 slots. Exclude both trials. Do not retry that workload without enough physical headroom.
 
+### Vary query grouping and split count together
+
+The [M6 broad sweep](https://github.com/mattmireles/lunatic-local/tree/b3a3a620e8b16257ea05793cbeacace40e204c5d/README/Notes/receipts/plan-003/trials/m6-2027-01-02/kv-repeat) overturned the six-query preference at 32 splits. Across 16 layers at 32K, R3 took 28.43 ms at 32 splits but only 13.64 ms at six. A finer sweep repeated 13.49 ms. R6 took 18.22 ms at six splits. A single read of 2.097 GB at 157.49 GB/s takes 13.32 ms. The isolated timing excludes final reduction and other model work. On M6 the 256-token validation and 32K timing grids shared 28 settings. The best R3 setting was among them.
+
+The [M2 sweep](https://github.com/mattmireles/lunatic-local/blob/d1f2c6508066753b2cc9da9cce5bf9b051807585/README/Notes/receipts/plan-003/trials/m2-2027-01-02/kv-split-count-sweep-m2.jsonl) favored R3 at 32 splits (3.80 ms) across 24 settings.
+
+The [M5 sweep](https://github.com/mattmireles/lunatic-local/tree/eb5553b1cb70fdf26f5a702d153763bdd48f50a2/README/Notes/receipts/plan-003/trials/m5-2027-01-02/kv-repeat) favored R3 at 16 splits (2.54 ms) versus 4.80 ms at 32. The coordinator recomputed each median from seven timed repetitions after two warm-ups and verified the 96 saved arrays against their digests. For all 24 settings at 256 tokens, the maximum relative error per head against an independent FP64 calculation was 3.89 × 10⁻⁶ or less. This validates small inputs only. At 32K the 32-split timing also varied from the earlier 3.75 ms. Compare within each sweep.
+
+Use **32, 16 and 6 splits on M2, M5 and M6** as candidates for future tests of three-query groups. Keep the measured M5 full-model results at 32 splits. No live graph in this sweep tested the M5 or M6 optimum.
+
 ## M4 Max grouped attention
 
 The [M4 split test](https://github.com/mattmireles/lunatic-local/tree/bc14d09b575f59307e1bbd8f2d73e841fceae706/README/Notes/receipts/plan-003/trials/2027-01-02-m4-r3) at 32K with 49,152 slots and a file sidecar measured 11.20 tokens/s for split R1 and 16.09 for R3. **The incremental gain over the usual staged path was about 4%.** The same-binary reverse pair was 16.10 R3 against 15.44 staged. An earlier staged run used a different binary and supports only a cross-check. All IDs agreed. Both split variants produced identical saved rows. The cached row differed from staged (cosine 0.999994), so keep the result diagnostic.
@@ -98,7 +112,24 @@ The first resident Q4 run had 100 host swapouts. The repeat had zero new swapout
 
 The smaller-cache trial matched all 128 IDs but changed endpoint logits. Cached throughput increased, while cached time to first token rose from 746 to 831 ms. K-only and V-only Q8 caused large prefill slowdowns and were stopped early. **Reject releasing prefill scratch between turns** on this workload. It saved 0.168 GiB transiently, left peak and settled use unchanged and cost about 200 ms each to release and rebuild.
 
-**Retest the allocation of unused verifier and MTP graphs on an Ultra.** Skipping them for plain Q4 saved 0.771 GiB of process footprint in the initial diagnostic. The reverse-order pair on one binary confirmed 4.600 → 3.826 GiB process and 20.192 → 19.457 GiB wired growth. All 128 IDs and both saved rows matched. Pressure stayed normal, with zero new swapouts but 4 and 12 host swap-ins. Reducing prefill chunks from 512 to 256 saved only 0.090 GiB, slightly slowed prefill and changed both endpoint rows. Retain 512. Keep the speculative scratch saving provisional. Test at 256K with one schedule and identical capacity. Preserve all paths that actually require those graphs.
+**Skip unused verifier and prediction graphs in plain-decode experiments.** Skipping them for plain Q4 saved 0.771 GiB of process footprint in the initial diagnostic. The reverse-order pair on one binary confirmed 4.600 → 3.826 GiB process and 20.192 → 19.457 GiB wired growth. All 128 IDs and both saved rows matched. Pressure stayed normal, with zero new swapouts but 4 and 12 host swap-ins. Reducing prefill chunks from 512 to 256 saved only 0.090 GiB, slightly slowed prefill and changed both endpoint rows. Retain 512. The [M5 comparison](#m5-ultra-memory-at-256000-live-tokens) tests this change at a larger capacity. Preserve all paths that actually require these graphs.
+
+## M5 Ultra memory at 256,000 live tokens
+
+The [forward and reverse pairs](https://github.com/mattmireles/lunatic-local/tree/312ba8f3596c4e0fda7d67dd5f2862d8c07b0a80/README/Notes/receipts/plan-003/trials/m5-2027-01-02/nospec-256k) compare the same Q4 binary with and without eager allocation of the two verifier graphs and the multi-token prediction (MTP) graph. All four runs use the same file-backed sidecar, 262,144 slots, FP16 KV, three query heads per group, 32 splits and NAX prefill. They use no history banks and decode one token per step. No weights were removed.
+
+| Order | Unused graphs | Settled process GiB | Settled host wired growth GiB | Host swap-ins (pages) | First / cached tokens/s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| First | Allocated | 18.819 | 34.233 | 135 | 21.89 / 21.76 |
+| Second | Skipped | 17.006 | 33.157 | 431 | 21.94 / 21.87 |
+| Third | Skipped | 17.005 | 32.690 | 206 | 21.99 / 21.96 |
+| Fourth | Allocated | 18.819 | 35.258 | 760 | 21.85 / 21.79 |
+
+**Skipping the graphs reduced settled process footprint by 1.81 GiB in both orders.** Host wired growth fell by 1.08 and 2.57 GiB respectively. All four runs had normal pressure and zero new swapouts, but all saw host swap-ins. The wired and process counters overlap. The mapped model accounts for much of the difference. Report **32.69–33.16 GiB of wired growth** in the reduced configuration against the 31.48 GiB compact reservation estimate. The host data cannot establish an exact physical saving. Settled values use the median of ten samples, excluding the final two. Each wired delta subtracts that arm's pre-launch sample.
+
+The coordinator compared all 128 generated IDs and both saved 248,320-float rows per run against the earlier 256K R3 control. Every comparison matched bit for bit. Prefill took 832–834 seconds. Keep this as a candidate for plain decode. Speculation, switching modes and serving were outside this test.
+
+**Why the saving grows with capacity.** The [two verifiers](../../../../../crates/model/src/gpu.rs#L1166) each allocate a [score vector per lane](../../../../../crates/model/src/gpu.rs#L2045). [MTP](../../../../../crates/model/src/gpu.rs#L2878) adds one more vector and one layer of FP16 K and V. For this checkpoint that costs `(3 + 8 + 1) × 24 × 4 + 2 × 4 × 256 × 2 = 5,248` bytes per reserved position. Increasing capacity from 49,152 to 262,144 slots therefore adds 1.041 GiB of avoidable buffers, independent of live length. The difference between the M4 and M5 process savings agrees within 0.01 GiB. Fixed costs include three [recurrent snapshots](../../../../../crates/model/src/gpu.rs#L2069) totaling 432 MiB.
 
 ## M1 CPU reference
 
