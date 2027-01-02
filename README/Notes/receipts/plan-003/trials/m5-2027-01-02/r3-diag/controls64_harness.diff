@@ -9,3 +9,12 @@
  fn probe(e: &mut Engine, gpu: &Gpu, g: &Gguf, token: u32, out: &Path) -> Result<()> {
      for n in SIZES {
          e.dec.reset_state(gpu)?;
+@@ -289,7 +289,7 @@
+     };
+     ensure!(
+         !ids.is_empty()
+-            && (!extend || ids.len() == 32000)
++            && (!extend || matches!(ids.len(), 32000 | 64000))
+             && !suffix.is_empty()
+             && full.len() + 128 < ctx as usize
+     );

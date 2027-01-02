@@ -4,9 +4,10 @@
 # suffix.json. Caller holds /tmp/qween-gpu.lock and heavy.sh --quiet.
 # Fresh output required; stops on generated-ID or logit drift.
 set -eu
-export LUNATIC_SIDECAR=memory LUNATIC_BANK_BUDGET_MB=0 P003_EXTEND=1 CAP=262144 LUNATIC_ATTN_NAX=1
-PY=/Users/matt/p003-m5/v/bin/python
-CHECK="$(cd "$(dirname "$0")" && pwd)/check_r3.py"
+export LUNATIC_SIDECAR=memory LUNATIC_BANK_BUDGET_MB=0 P003_EXTEND=1 LUNATIC_ATTN_NAX=1
+export CAP="${CAP:-262144}"
+PY="${PY:-python3}"
+CHECK="${CHECK:-$(cd "$(dirname "$0")" && pwd)/check_r3.py}"
 out="$PWD/trials/r3-runtime"
 if [ -e "$out" ]; then echo "refusing to overwrite existing $out" >&2; exit 1; fi
 mkdir -p "$out"

@@ -1,0 +1,109 @@
+{"check_r3b": {
+ "baseline": "/Users/matt/p003-m5/trials/r3-64/attn-r1a",
+ "candidate": "/Users/matt/p003-m5/trials/r3-64/attn-r3b",
+ "ok": true,
+ "id_count": [
+  128,
+  128
+ ],
+ "id_diff_count": 0,
+ "first_differing_id": null,
+ "prefix_logits": {
+  "bit_equal": true,
+  "count": 248320,
+  "max_abs": 0.0,
+  "cosine": 1.0,
+  "finite": true
+ },
+ "cached_logits": {
+  "bit_equal": true,
+  "count": 248320,
+  "max_abs": 0.0,
+  "cosine": 1.0,
+  "finite": true
+ },
+ "prefix_tps": 32.14322203402564,
+ "cached_tps": 32.323782373777135,
+ "prefill_ms": 93531.74974999999
+}, "check_r3c": {
+ "baseline": "/Users/matt/p003-m5/trials/r3-64/attn-r1a",
+ "candidate": "/Users/matt/p003-m5/trials/r3-64/attn-r3c",
+ "ok": true,
+ "id_count": [
+  128,
+  128
+ ],
+ "id_diff_count": 0,
+ "first_differing_id": null,
+ "prefix_logits": {
+  "bit_equal": true,
+  "count": 248320,
+  "max_abs": 0.0,
+  "cosine": 1.0,
+  "finite": true
+ },
+ "cached_logits": {
+  "bit_equal": true,
+  "count": 248320,
+  "max_abs": 0.0,
+  "cosine": 1.0,
+  "finite": true
+ },
+ "prefix_tps": 32.293459718835294,
+ "cached_tps": 32.24917384987836,
+ "prefill_ms": 93587.86220899998
+}, "check_r1d": {
+ "baseline": "/Users/matt/p003-m5/trials/r3-64/attn-r1a",
+ "candidate": "/Users/matt/p003-m5/trials/r3-64/attn-r1d",
+ "ok": true,
+ "id_count": [
+  128,
+  128
+ ],
+ "id_diff_count": 0,
+ "first_differing_id": null,
+ "prefix_logits": {
+  "bit_equal": true,
+  "count": 248320,
+  "max_abs": 0.0,
+  "cosine": 1.0,
+  "finite": true
+ },
+ "cached_logits": {
+  "bit_equal": true,
+  "count": 248320,
+  "max_abs": 0.0,
+  "cosine": 1.0,
+  "finite": true
+ },
+ "prefix_tps": 21.250731179051705,
+ "cached_tps": 21.210016278687494,
+ "prefill_ms": 93506.24250099999
+}, "check_r3b_r3c": {
+ "baseline": "/Users/matt/p003-m5/trials/r3-64/attn-r3b",
+ "candidate": "/Users/matt/p003-m5/trials/r3-64/attn-r3c",
+ "ok": true,
+ "id_count": [
+  128,
+  128
+ ],
+ "id_diff_count": 0,
+ "first_differing_id": null,
+ "prefix_logits": {
+  "bit_equal": true,
+  "count": 248320,
+  "max_abs": 0.0,
+  "cosine": 1.0,
+  "finite": true
+ },
+ "cached_logits": {
+  "bit_equal": true,
+  "count": 248320,
+  "max_abs": 0.0,
+  "cosine": 1.0,
+  "finite": true
+ },
+ "prefix_tps": 32.293459718835294,
+ "cached_tps": 32.24917384987836,
+ "prefill_ms": 93587.86220899998
+}}

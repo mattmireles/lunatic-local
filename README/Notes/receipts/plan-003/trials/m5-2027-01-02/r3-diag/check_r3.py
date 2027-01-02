@@ -50,18 +50,31 @@ def main():
     cand = pathlib.Path(sys.argv[2])
     br = json.loads((base / "run.jsonl").read_text().strip().splitlines()[0])
     cr = json.loads((cand / "run.jsonl").read_text().strip().splitlines()[0])
-    n = str(cr["n"])
-    ids_base = br["prefix"]["generated"] + br["cached"]["generated"]
-    ids_cand = cr["prefix"]["generated"] + cr["cached"]["generated"]
+    extend = "prefix" in br and "prefix" in cr
+    if extend:
+        n = str(cr["n"])
+        keys = ["prefix", "cached"]
+        stems = ["prefix", "cached"]
+        base_dir = base / n
+        cand_dir = cand / n
+    else:
+        i = cr.get("run", 0)
+        keys = ["cold", "cached"]
+        stems = [f"cold_{i}", f"cached_{i}"]
+        base_dir = base
+        cand_dir = cand
+    labels = ["prefix" if extend else "cold", "cached"]
+    ids_base = [t for k in keys for t in br[k]["generated"]]
+    ids_cand = [t for k in keys for t in cr[k]["generated"]]
     diffs = [i for i, (x, y) in enumerate(zip(ids_base, ids_cand)) if x != y]
     first = None
     if diffs:
         i = diffs[0]
-        first = {"index": i, "branch": "prefix" if i < 64 else "cached",
+        first = {"index": i, "branch": labels[0 if i < 64 else 1],
                  "offset": i if i < 64 else i - 64,
                  "baseline": ids_base[i], "candidate": ids_cand[i]}
-    lp = compare_logits(base / n / "prefix.logits.f32", cand / n / "prefix.logits.f32")
-    lc = compare_logits(base / n / "cached.logits.f32", cand / n / "cached.logits.f32")
+    lp = compare_logits(base_dir / f"{stems[0]}.logits.f32", cand_dir / f"{stems[0]}.logits.f32")
+    lc = compare_logits(base_dir / f"{stems[1]}.logits.f32", cand_dir / f"{stems[1]}.logits.f32")
     ok = (
         not diffs
         and lp.get("finite", False) and lc.get("finite", False)
@@ -72,8 +85,8 @@ def main():
         "baseline": str(base), "candidate": str(cand), "ok": ok,
         "id_count": [len(ids_base), len(ids_cand)], "id_diff_count": len(diffs),
         "first_differing_id": first, "prefix_logits": lp, "cached_logits": lc,
-        "prefix_tps": cr["prefix"]["decode_tps"], "cached_tps": cr["cached"]["decode_tps"],
-        "prefill_ms": cr["cumulative_prefill_ms"],
+        "prefix_tps": cr[keys[0]]["decode_tps"], "cached_tps": cr[keys[1]]["decode_tps"],
+        "prefill_ms": cr.get("cumulative_prefill_ms", cr[keys[0]].get("ttft_ms")),
     }
     print(json.dumps(out, indent=1))
     sys.exit(0 if ok else 1)

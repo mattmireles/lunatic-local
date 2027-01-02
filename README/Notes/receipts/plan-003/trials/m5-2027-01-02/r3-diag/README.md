@@ -60,6 +60,9 @@ done
 
 `run_r3_abba.sh` wraps this (fresh output refusal, `bin.sha`, timestamps,
 per-arm comparison; stops on drift and keeps the first differing ID).
+`CAP`, `PY` (default `python3`; stdlib only) and `CHECK` are environment
+overridable, e.g. `CAP=49152 PY=/local/bin/python3 ./run_r3_abba.sh` for a
+32 GiB host (`check_r3.py` must be copied alongside unless `CHECK` is set).
 `check_r3.py` compares 64 prefix + 64 cached generated IDs, all logits finite,
 bit equality, max_abs and cosine. Arms ran 02:28:17 r1a, 02:29:18 r3b,
 02:30:17 r3c, 02:31:15 r1d PT; artifacts in `32k/attn-*/` (logits `.f32`
@@ -109,11 +112,62 @@ Replay at pos 32000 (median of 32 non-warmup rounds; `full` = whole step,
   `after_load.json` are in each arm. R3 adds no buffer allocation (same
   partial buffer/reduce).
 
-## 64K diagnostic (running / follow-up)
+## 64K diagnostic ABBA
 
-The same R3 patch applies to a 64K harness binary built with an additional
-diagnostic-only `controls64.rs` (`SIZES=[64000]`, diff in
-`controls64_harness.diff`); command/results will be recorded here with the
-same `run_r3_64.sh`/`check_r3.py` logic and same input (`prompt64k.json` =
-first 64,000 IDs of `~/p003-m5/prompt.json`, prefix verified equal to
-`short.json`). **64K results not yet in this commit.**
+Harness: `controls64.rs` = `controls.rs` with `SIZES=[64000]` and the extend
+guard accepting 32000 or 64000 (`controls64_harness.diff`; diagnostic harness
+only, not part of `r3_diag.patch`). Build from the same `qbench-r3` tree:
+
+```sh
+cp qbench-r3/crates/model/src/bin/controls.rs qbench-r3/crates/model/src/bin/controls64.rs
+(cd qbench-r3 && patch -p1 < "$TRIAL/controls64_harness.diff")
+(cd qbench-r3 && CARGO_TARGET_DIR="$PWD/../target-r3" \
+  cargo build --release --locked --features metal -p model --bin controls64)
+cp target-r3/release/controls64 ~/p003-m5/controls_r3_64   # SHA 557a4697…b842ce
+```
+
+Input `prompt64k.json` = first 64,000 IDs of `~/p003-m5/prompt.json`
+(prefix verified equal to `short.json`), SHA-256
+`0c19013698c2c4d7f89421b03ff7bf4cbb738c90141e618e4686b63f68d09955`;
+`suffix.json` `f4e1e2a1…e231`; Q4 GGUF `e00082f7…3e520`. Env:
+`P003_EXTEND=1 CAP=65536 LUNATIC_SIDECAR=memory LUNATIC_BANK_BUDGET_MB=0
+LUNATIC_ATTN_NAX=1`; arms ran 02:37:15 r1a, 02:39:07 r3b, 02:40:55 r3c,
+02:42:44 r1d under host lock + `heavy.sh --quiet`. `run_r3_64.sh` wraps the
+same ABBA/check loop; outputs in `64k/attn-*/` (logits `.f32` stay in scratch,
+hashes in `64k/bin.sha`).
+
+| arm | R switch | prefill s | prefix decode ms/step (tok/s) | cached decode ms/step (tok/s) | cached TTFT ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| r1a | R1 | 93.649 | 47.0941 (21.2341) | 47.2219 (21.1766) | 289.21 |
+| r3b | R3 | 93.532 | 31.1108 (32.1432) | 30.9370 (32.3238) | 293.12 |
+| r3c | R3 | 93.588 | 30.9660 (32.2935) | 31.0085 (32.2492) | 291.11 |
+| r1d | R1 | 93.506 | 47.0572 (21.2507) | 47.1475 (21.2100) | 288.45 |
+
+Replay at pos 64000 (median of 32 non-warmup rounds):
+
+| arm | replay split | full ms | rest ms | only ms | full_submit ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| r1a | 32 | 46.7096 | 27.9988 | 18.9505 | 46.5367 |
+| r3b | 32 | 30.8021 | 12.0636 | 18.8530 | 30.6275 |
+| r3c | 32 | 30.8917 | 12.1500 | 19.1075 | 30.7323 |
+| r1d | 32 | 47.0184 | 28.1303 | 18.7563 | 46.8353 |
+
+- **64K decode win:** R1 47.06–47.09 ms/step (21.23–21.25 tok/s) → R3
+  30.97–31.11 ms/step (32.14–32.29 tok/s), −16.0 ms/step / **+51–52% tok/s**
+  on both prefix and cached branches. Replay `rest` drops 28.00–28.13 →
+  12.06–12.15 ms (−16.0 ms); projection-only `only` is unchanged (18.76–19.11 ms).
+  Prefill (93.5–93.65 s) and cached TTFT (288–293 ms) are unchanged within noise.
+- **Exact parity (no drift):** 128/128 generated IDs identical in all arms;
+  all four checks `ok=True`, `id_diff_count=0`, `first_differing_id=null`.
+  Both 248,320-float logit rows bit-identical (`max_abs=0`, `cosine=1.0`,
+  finite); SHA-256 `prefix.logits.f32` `209d8af2…6567`, `cached.logits.f32`
+  `baec1d6d…a4a4` in every arm.
+- **Tails at 64K:** prefix decode positions 64000–64062 (KV 64001–64063, S=32,
+  chunk 2001–2002, last-split tail 970–1001); cached decode positions
+  64128–64190 (KV 64129–64191, S=32, chunk 2005–2006, tail 974–1005); replay
+  pos 64000 uses S=32, chunk=2001, last=970. No drift.
+- **Memory/pressure:** pressure 1 all arms; swapouts 30,247,681 constant
+  (delta 0); `phys_footprint` 22.91–22.99 GB; wired 34.4–35.0 GB (no increase
+  from R3; same buffers).
+- Only the clean saved-state `P003_EXTEND=1` sweep is recorded; an earlier
+  non-extend harness attempt was aborted in scratch before completing an arm.

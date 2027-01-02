@@ -107,7 +107,7 @@
 @@ -808,6 +808,31 @@
      )
  }
- 
+
 +/// Opt-in diagnostic R=3 query-grouped split-KV scan (macOS, hd=256).
 +/// Writes the same per-head partial layout as `attn_split_pipe`, so the
 +/// existing SPEC_0==1 reduce pipeline applies unchanged.
