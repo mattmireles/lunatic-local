@@ -84,3 +84,14 @@ Binary built from `upstream/main` `3f517fa3` (after PR 472 and PR 474). Frozen 2
 | 32,768 | 0 of 27 | 0.00052 | 121.7 | 62.5 | 1.95x |
 
 Zero flips, so no near-tie listing is needed. Gate for default promotion on accelerator-matrix devices at states up to 32,768 tokens (plan lane #1511, Track A) is met on M5 Ultra. Per-request times are whole `/v1/systemone` calls, not attention alone.
+
+### PR 476 default-on gate (M5 Ultra, 2027-01-01)
+
+Head `93afdaab` (default-on accelerator decision attention up to 32,768 tokens). Binary built from that head. Frozen-style single `/v1/systemone` request, Q=1 (`is_duplicate`, `owner`, `urgency`), one ~8K and one ~32K-token state, env unset (default) vs `LUNATIC_DEC_ATTN=0`. Receipts in `pr476/`.
+
+| Length | Default total s | Off total s | Speedup | Discrete answer diffs | Max float delta |
+|---:|---:|---:|---:|---:|---:|
+| 8,192 | 7.83 | 10.54 | 1.35x | 0 | 0.0011 |
+| 32,768 | 55.39 | 186.58 | 3.37x | 0 | 0.0009 |
+
+Default takes the accelerator path. Answers match with zero choice or predicate flips. The 32K off time (186.6 s) is one run, not a best-of; the earlier gate measured 121.7 s on the same length, so treat the off number as noisy. Answers are the required evidence here; the times are directional.
