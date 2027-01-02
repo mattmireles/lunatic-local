@@ -46,6 +46,7 @@ def run(kernel, t, xfile, out):
         "gpu_us_max": max(x["gpu_us"] for x in reps),
         "wall_us_median": statistics.median(x["wall_us"] for x in reps),
         "copies": lines[0]["copies"],
+        "raw": lines,
     }
 
 

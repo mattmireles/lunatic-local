@@ -5,7 +5,8 @@
 set -eu
 export LUNATIC_SIDECAR=memory LUNATIC_BANK_BUDGET_MB=0 P003_EXTEND=1 CAP=262144
 out="$PWD/trials/attn-d3"
-rm -rf "$out"; mkdir -p "$out"
+if [ -e "$out" ]; then echo "refusing to overwrite existing $out" >&2; exit 1; fi
+mkdir -p "$out"
 shasum -a 256 controls_d3 data/q.gguf short.json suffix.json > "$out/bin.sha"
 for t in a0 b1 c1 d0; do
   dir="$out/attn-$t"; mkdir -p "$dir"

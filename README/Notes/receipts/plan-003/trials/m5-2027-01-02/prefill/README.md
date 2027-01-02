@@ -43,16 +43,17 @@ as in the historical `shapes` table; the kernel sees the same post-rotation
 contiguous input and timing is perm-independent.
 
 - `pf_ref` reproduces the historical NAX custom sum (~86.9–88.1 ms GPU for 400
-  trunk projections; this clean run 89.24 ms GPU / 93.40 ms wall) vs Prism's
-  96.45 ms wall for the same 128-row projection set. Adding the best measured
-  256-transform cost (`../transform` `fw_f32_vec8`, 2.86 ms) gives ~92.1 ms GPU
-  / ~96.3 ms wall, essentially tied with Prism's prefill projection wall on M5.
+  trunk projections; this clean run 89.2384 ms GPU / 93.3979 ms wall). Adding
+  the best measured 256-transform cost (`../transform` `fw_f32_vec8`:
+  GPU 2.8562 ms, wall 3.281424 ms) gives GPU 92.0946 ms and **wall 96.6793 ms**
+  vs historical Prism 96.45 ms wall (different chip-local inputs) — **no
+  prefill win**. The GPU and wall sums are separate metrics.
 - Both 64-row variants are **rejected**: correctness passes, but `pf_n64` is
   28% slower and `pf_n64_seq` 37% slower in the 400-projection GPU sum. The
   extra accumulators/shared tile (occupancy) and extra barriers outweigh the
   halved activation traffic.
-- Per-shape wall times and all 7 raw reps are in `results.jsonl`;
-  `summary.json` has the weighted sums.
+- Per-shape medians, ranges/full raw reps (regenerated after the receipt correction) and
+  wall times are in `results.jsonl`; `summary.json` has the weighted sums.
 
 ## Reproduce
 

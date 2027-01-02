@@ -89,6 +89,11 @@ M=128 prefill `prefill256` weighted sum uses counts `{5120:128, 6144-perm:48,
 | `fw_f16_shared8` F16 | 9.58 | 11.54 | 10.72 | 22.81 | **3.412 ms** |
 | `fw_f16_vec8` F16 | 9.32 | 9.60 | 9.72 | 18.88 | **3.017 ms** |
 
+Weighted wall sums for the same 256 M=128 transforms: `fw_ref256` 4.323424 ms,
+`fw_f32_shared8` 3.957552 ms, `fw_f32_vec8` **3.281424 ms**, `fw_f16_shared8`
+3.805952 ms, `fw_f16_vec8` 3.377392 ms. The 89.2384 + 2.8562 ms GPU sum and
+93.3979 + 3.2814 = 96.6793 ms wall sum in `../prefill` are separate metrics.
+
 Ranges (min/max over 7 reps) and wall times are in `results.jsonl`. The 17408
 F32 row shows visible clock/cache variability across batches (`fw_ref256`
 12.09–33.52 µs, `fw_f32_vec8` 11.81–25.41 µs across the timed reps; another

@@ -30,18 +30,18 @@ done
 
 | arm | LUNATIC_ATTN_NAX | prefill s | decode tok/s | cached 65-tok TTFT ms | generated IDs == a0 |
 | --- | ---: | ---: | ---: | ---: | --- |
-| attn-a0 | 0 | 47.951 | 27.760 | 354.73 | baseline |
-| attn-b1 | 1 | 37.613 | 27.874 | 211.13 | yes (prefix & cached) |
-| attn-c1 | 1 | 38.169 | 27.683 | 212.68 | yes (prefix & cached) |
-| attn-d0 | 0 | 48.148 | 27.758 | 357.79 | yes (prefix & cached) |
+| attn-a0 | 0 | 47.951 | 27.759752 | 354.733458 | baseline |
+| attn-b1 | 1 | 37.613 | 27.873788 | 211.061334 | yes (prefix & cached) |
+| attn-c1 | 1 | 38.169 | 27.679629 | 212.658959 | yes (prefix & cached) |
+| attn-d0 | 0 | 48.148 | 27.763689 | 357.765125 | yes (prefix & cached) |
 
 - **ABBA prefill:** off median 48.050 s vs on median 37.891 s → **21.14% less
   prefill time**; non-overlapping (`max(on) = 38.169 < min(off) = 47.951`).
   First pair −10.339 s, second pair −9.979 s.
-- **Cached continuation:** 65-token suffix TTFT fell from 354.7/357.8 ms to
-  211.1/212.7 ms (~40% less); cached `cached_tokens = 32063`.
-- **Decode:** unchanged (27.76 vs 27.87/27.68 tok/s; differences within clock
-  noise).
+- **Cached continuation:** 65-token suffix TTFT fell from 354.733458/357.765125 ms to
+  211.061334/212.658959 ms (40.53% less); cached `cached_tokens = 32063`.
+- **Decode:** unchanged (27.759752 vs 27.873788/27.679629 tok/s; d0 27.763689;
+  differences within clock noise).
 - **Outputs:** all 64 generated IDs match a0 on both prefix and cached branches;
   top-1 logits match. Logits are not bit-identical as expected from a changed
   FP32 reduction tree: prefix `cos=0.9999939036`, `max_abs=0.031945`; cached

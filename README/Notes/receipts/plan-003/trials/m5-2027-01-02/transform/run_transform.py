@@ -39,6 +39,7 @@ def run_kernel(kernel, width, rows, perm, f16, xfile, sfile, yfile, copies=128):
         "gpu_us_max": max(x["gpu_us"] for x in reps),
         "wall_us_median": statistics.median(x["wall_us"] for x in reps),
         "copies": copies,
+        "raw": lines,
     }
 
 
