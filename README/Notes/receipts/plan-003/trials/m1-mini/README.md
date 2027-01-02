@@ -41,20 +41,35 @@ python3 -B README/Notes/receipts/plan-003/trials/verify_fixture.py /tmp/p003-com
 
 Result: **`Shared inputs verified for eight decode and seven prefill shapes.`** The checker recomputes all 15 post-rotation digests from the raw activations and the GGUF sign vectors (including the ssm_out grouped-GDN `[128,16,3] → [128,3,16]` permutation and the block-1024 signed Hadamard with division by 32) and matches them against the frozen M2 projection records and `rotated.tsv`.
 
+## Independent Prism CPU replay of the frozen reference (this Mac)
+
+Snapshot staged by the coordinator at `/tmp/p003-gold-53uUWuMH` (SHA256SUMS: `reference.json` `3e5eb25a5634373d8b020ad968f90658b5e785cccedbf7cfc306e97e017eed92`, `consecutive-list.f32.gz` `dfe65099…`, `serialization-vectors.f32.gz` `95a34647…` — all `OK`). Replay tool: `replay/replay.cpp` (scratch, not committed) built against the pinned runtime; case binaries extracted from `reference.json`.
+
+**Case 0 — consecutive-list** (134 prompt tokens, `cached_prefix_tokens = 0`, 64 greedy steps):
+
+- prefill cosine = **0.999995** (gate ≥ 0.9999)
+- top-1: model 220 = reference 220 — **match**
+- margin: model 7.456 vs reference 7.457; max abs diff 0.0613
+- **greedy steps matched: 64/64, first_diff = -1**
+
+**Case 1 — serialization-vectors** (1,161 prompt tokens, `cached_prefix_tokens = 1095`, 64 greedy steps): see below (run in flight at time of writing).
+
 ## Top-2 margins (Bonsai, CPU, this Mac)
 
-`llama-perplexity -m <bonsai.gguf> -f <20,000-byte Rust source corpus> -c 512 --save-all-logits /tmp/corpus.logits -ngl 0`
+`llama-perplexity -m <bonsai.gguf> -f <20,000-byte head of crates/quant/src/dequant.rs> -c 512 --save-all-logits /tmp/corpus.logits -ngl 0`
 
-Format check (header included): magic `_logits_` (8 B) + `n_ctx` i32 + `n_vocab` i32 + `n_chunk` i32 + `n_chunk × n_ctx` i32 token IDs, then per chunk per sequence `n_token = n_ctx − n_ctx/2 − 1 = 255` records of `nv = 2·⌈n_vocab/2⌉ + 4 = 248,324` uint16 (scale f32, min_log_prob f32, then n_vocab uint16). Scored positions = 255 per chunk; the run was still in flight, so counts below are a floor, not the final table.
+Corpus SHA-256: `6007fccc142048e91d785aea76c9d74c06028785cf2208190626e5a049f977b3`. Final estimate PPL = 2.1049 ± 0.06661. Format check (header included): magic `_logits_` (8 B) + `n_ctx` i32 + `n_vocab` i32 + `n_chunk` i32 + `n_chunk × n_ctx` i32 token IDs, then per chunk per sequence `n_token = n_ctx − n_ctx/2 − 1 = 255` records of `nv = 2·⌈n_vocab/2⌉ + 4 = 248,324` uint16 (scale f32, min_log_prob f32, then n_vocab uint16). Scored positions = **3,825** (15 chunks × 255), verified against the file size.
 
-First 8 complete chunks (2,039 positions):
+- min top-2 margin: **0.0046** (4 of 3,825 positions below 0.01)
+- median margin: **5.15**
+- p05: 0.322, p01: 0.078
+- fraction < 0.01: 0.0010; fraction < 0.1: 0.0120
 
-- min top-2 margin: **0.0046** (4 of 2,039 positions below 0.01)
-- median margin: **4.96**
-- p05: 0.278, p01: 0.061
-- fraction < 0.01: 0.0020; fraction < 0.1: 0.0152
+Scope: this 20 KB Rust corpus only. It does not generalize to all coding, and it is not the frozen-reference margin — the frozen prompts and their margins come from the M6 row-3 freeze (case 0 observed_min_margin 2.83005, case 1 4.36077).
 
-Scope: this 20 KB Rust corpus only. It does not generalize to all coding, and it is not the frozen-reference margin — the frozen prompts and their margins come from the M6 row-3 freeze.
+## M1 Metal read bandwidth (this Mac)
+
+`bandwidth.mm` from the plan-003 receipts (1 GiB shared buffer, checksum-verified, six thread counts × 9 reps, best median): **58.23 GB/s** (range 56.4–58.2 GB/s across thread counts; rated 68.25 GB/s, ~85%). Raw JSON at `/tmp/bandwidth-m1.json` on this Mac.
 
 ## lunatic-local current-binary behavior on the pinned checkpoint
 
