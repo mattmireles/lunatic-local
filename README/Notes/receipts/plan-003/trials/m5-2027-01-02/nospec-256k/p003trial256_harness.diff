@@ -1,0 +1,28 @@
+--- a/crates/model/src/bin/p003trial.rs
++++ b/crates/model/src/bin/p003trial.rs
+@@ -143,7 +143,7 @@
+     )?;
+     Ok(())
+ }
+-const SIZES: [usize; 1] = [32000];
++const SIZES: [usize; 1] = [256000];
+ fn probe(e: &mut Engine, gpu: &Gpu, g: &Gguf, token: u32, out: &Path) -> Result<()> {
+     for n in SIZES {
+         e.dec.reset_state(gpu)?;
+@@ -325,7 +325,7 @@
+         });
+     ensure!(
+         !ids.is_empty()
+-            && (!extend || ids.len() == 32000)
++            && (!extend || matches!(ids.len(), 32000 | 64000 | 128000 | 256000))
+             && !suffix.is_empty()
+             && full.len() + 128 < ctx as usize
+     );
+@@ -365,6 +365,7 @@
+                     | "LUNATIC_BANK_BUDGET_MB"
+                     | "LUNATIC_ATTN_SPLIT"
+                     | "LUNATIC_ATTN_STAGE"
++                    | "LUNATIC_ATTN_R3"
+                     | "LUNATIC_SINGLE_BANK"
+                     | "LUNATIC_NO_BURST"
+                     | "LUNATIC_METAL4"
