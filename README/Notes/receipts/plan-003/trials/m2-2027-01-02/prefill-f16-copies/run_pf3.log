@@ -1,0 +1,9 @@
+round 1 quant test prefill_time ... prefill 4096 tokens rep 0: wall 41.52 s, GPU 41.24 s
+round 1 quant prefill 16384 tokens rep 0: wall 88.58 s, GPU 88.52 s
+round 1 f16 test prefill_time ... prefill 4096 tokens rep 0: wall 12.90 s, GPU 12.60 s
+round 1 f16 prefill 16384 tokens rep 0: wall 60.23 s, GPU 60.16 s
+round 2 quant test prefill_time ... prefill 4096 tokens rep 0: wall 20.01 s, GPU 19.71 s
+round 2 quant prefill 16384 tokens rep 0: wall 88.59 s, GPU 88.52 s
+round 2 f16 test prefill_time ... prefill 4096 tokens rep 0: wall 12.94 s, GPU 12.61 s
+round 2 f16 prefill 16384 tokens rep 0: wall 60.20 s, GPU 60.13 s
+DONE

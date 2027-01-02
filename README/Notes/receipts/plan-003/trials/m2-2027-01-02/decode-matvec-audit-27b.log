@@ -1,0 +1,47 @@
+=== audit two ===
+running 1 test
+test matvec_audit ... 497 matvecs per step; sum of best dispatch times 258.837 ms for 14.72 GiB (61 GB/s)
+kind                      n        ms        GB   GB/s avg
+ffn_down.weight          64    54.902      3.94         97
+ffn_up.weight            64    49.544      3.21        118
+ffn_gate.weight          64    41.627      3.21        149
+attn_qkv.weight          48    26.929      1.74        168
+ssm_out.weight           48    23.113      0.85        102
+attn_gate.weight         48    18.846      0.85        143
+attn_q.weight            16     9.981      0.57        140
+attn_output.weight       16     9.389      0.28         56
+ssm_beta.weight          48     6.656      0.01          3
+ssm_alpha.weight         48     6.283      0.01          3
+attn_v.weight            16     5.628      0.06         31
+=== fast step at 32000 two ===
+test q35_step_profile ... fast step pos=32000: wall=764.192 ms gpu=444.910 ms
+fast step pos=32000: wall=518.067 ms gpu=517.872 ms
+fast step pos=32000: wall=465.446 ms gpu=465.197 ms
+fast step pos=32000: wall=434.120 ms gpu=433.949 ms
+fast step pos=32000: wall=503.585 ms gpu=503.412 ms
+=== dump logits 16384 two ===
+test dump_logits ... wrote 63 logit rows of 248320 values
+=== audit one ===
+running 1 test
+test matvec_audit ... 497 matvecs per step; sum of best dispatch times 43.307 ms for 14.72 GiB (365 GB/s)
+kind                      n        ms        GB   GB/s avg
+ffn_down.weight          64     9.066      3.94        437
+ffn_up.weight            64     8.791      3.21        365
+ffn_gate.weight          64     8.780      3.21        365
+attn_qkv.weight          48     4.055      1.74        433
+attn_gate.weight         48     2.881      0.85        295
+ssm_out.weight           48     2.840      0.85        299
+attn_q.weight            16     1.623      0.57        349
+output.weight             1     1.537      1.04        679
+ssm_beta.weight          48     1.012      0.01          7
+ssm_alpha.weight         48     1.010      0.01          7
+attn_output.weight       16     0.948      0.28        299
+=== fast step at 32000 one ===
+test q35_step_profile ... fast step pos=32000: wall=397.058 ms gpu=92.243 ms
+fast step pos=32000: wall=68.136 ms gpu=67.922 ms
+fast step pos=32000: wall=68.118 ms gpu=67.955 ms
+fast step pos=32000: wall=67.910 ms gpu=67.741 ms
+fast step pos=32000: wall=68.164 ms gpu=68.001 ms
+=== dump logits 16384 one ===
+test dump_logits ... wrote 63 logit rows of 248320 values
+DONE

@@ -1,0 +1,7 @@
+{
+  "pairs_byte_identical": {"4096": 3, "16384": 2, "19712": 1, "28672": 3},
+  "pairs_differing": {"28672": [{"cosine": 0.999423, "top1_same": true}, {"cosine": 0.880768, "top1": [271, 19]}], "24576": [{"cosine": 0.997391}], "32000": [{"cosine": 0.999092, "top1_same": true}]},
+  "control_4b_byte_identical": {"8192": 2, "28672": 3},
+  "model_sha256": "e00082f779fa385cee8c68a3ec8833a75778cc87272240b942f74e0b8243e520",
+  "ids_sha256": "4df048014fe870a3177e0e624dbe626ac1c05fb0caa85fefecc3c1de2af05aad"
+}

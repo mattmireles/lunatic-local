@@ -1,0 +1,88 @@
+diff --git a/crates/model/src/gpu_prefill.rs b/crates/model/src/gpu_prefill.rs
+index d5cea792..9f345f80 100644
+--- a/crates/model/src/gpu_prefill.rs
++++ b/crates/model/src/gpu_prefill.rs
+@@ -43,18 +43,37 @@ struct MmOp {
+ /// grows with the chunk: with copies on shorter chunks the prefill is 7 to 14 percent slower at
+ /// 40 to 96 tokens on the M1 and 6 to 8 percent slower at 32 tokens on the M5 Ultra. Measured on
+ /// Qwen3.5-0.8B and 4B (hidden size at most 2560); the 9B model loses on the M5 Ultra because its
+-/// 16-bit weights are re-read by every token tile. `LUNATIC_PF_F16=0` disables and `=1` forces
+-/// the copies on any Metal device, for a model in that scope (Hy-MT3 and models with a hidden
+-/// size above 2560 never read copies).
++/// 16-bit weights are re-read by every token tile. The 27B (hidden size 5120) gains on the Apple
++/// M2 Ultra, where the dequantizing inside its quantized multiplies costs more than the re-reads:
++/// a 4,096-token prefill takes 12.6 s against 19.7 s and a 16,384-token prefill 60.1 s against
++/// 88.6 s, with identical logits; it is the default for that width on that chip only.
++/// `LUNATIC_PF_F16=0` disables and `=1` forces the copies on any Metal device, for a model in
++/// that scope (Hy-MT3 and models with a hidden size above 5120 never read copies).
+ fn f16_weight_copies(gpu: &Gpu, cfg: &crate::Config) -> bool {
+-    // Measured on dense Qwen3.5 models only (hidden size at most 2560).
+-    if !cfg!(target_os = "macos") || cfg.hunyuan || cfg.n_embd > 2560 {
++    if !cfg!(target_os = "macos") || cfg.hunyuan || cfg.n_embd > 5120 {
+         return false;
+     }
+-    match std::env::var("LUNATIC_PF_F16").as_deref() {
+-        Ok("0") => false,
+-        Ok("1") => true,
+-        _ => matches!(gpu.device_name().as_str(), "Apple M2 Ultra" | "Apple M4 Max" | "Apple M5 Ultra"),
++    f16_weight_copies_for(
++        &gpu.device_name(),
++        cfg.n_embd as usize,
++        std::env::var("LUNATIC_PF_F16").ok().as_deref(),
++    )
++}
++
++/// The device rule behind [`f16_weight_copies`]: hidden sizes up to 2560 on the chips where the
++/// copies were measured, the 27B's width on the Apple M2 Ultra, and `LUNATIC_PF_F16` decides
++/// when it is set.
++fn f16_weight_copies_for(device_name: &str, n_embd: usize, forced: Option<&str>) -> bool {
++    match forced {
++        Some("0") => false,
++        Some("1") => true,
++        _ => {
++            if n_embd <= 2560 {
++                matches!(device_name, "Apple M2 Ultra" | "Apple M4 Max" | "Apple M5 Ultra")
++            } else {
++                n_embd <= 5120 && device_name == "Apple M2 Ultra"
++            }
++        }
+     }
+ }
+ 
+@@ -2105,3 +2124,36 @@ impl GpuPrefill {
+         Ok(secs)
+     }
+ }
++
++#[cfg(test)]
++mod f16_copies_tests {
++    use super::f16_weight_copies_for;
++
++    #[test]
++    fn narrow_models_keep_the_measured_chips() {
++        assert!(f16_weight_copies_for("Apple M2 Ultra", 2560, None));
++        assert!(f16_weight_copies_for("Apple M4 Max", 2560, None));
++        assert!(f16_weight_copies_for("Apple M5 Ultra", 512, None));
++        assert!(!f16_weight_copies_for("Apple M1", 2560, None));
++        assert!(!f16_weight_copies_for("Apple M2 Air", 2560, None));
++    }
++
++    #[test]
++    fn the_27b_width_reads_copies_on_the_m2_ultra_only() {
++        assert!(f16_weight_copies_for("Apple M2 Ultra", 5120, None));
++        assert!(!f16_weight_copies_for("Apple M5 Ultra", 4096, None));
++        assert!(!f16_weight_copies_for("Apple M4 Max", 5120, None));
++        assert!(!f16_weight_copies_for("Apple M2 Ultra", 6144, None));
++    }
++
++    #[test]
++    fn the_variable_decides_when_set() {
++        assert!(f16_weight_copies_for("Apple M5 Ultra", 5120, Some("1")));
++        assert!(!f16_weight_copies_for("Apple M2 Ultra", 5120, Some("0")));
++        assert!(!f16_weight_copies_for("Apple M2 Ultra", 2560, Some("0")));
++        // Anything else, including an empty value, is the default rule.
++        assert!(f16_weight_copies_for("Apple M2 Ultra", 5120, Some("yes")));
++        assert!(f16_weight_copies_for("Apple M2 Ultra", 5120, Some("")));
++        assert!(!f16_weight_copies_for("Apple M5 Ultra", 5120, Some("")));
++    }
++}

@@ -1,0 +1,6 @@
+f16 28672 run1 test prefill_time ... prefill 28672 tokens rep 0: wall 112.68 s, GPU 112.27 s
+f16 28672 run2 test prefill_time ... prefill 28672 tokens rep 0: wall 123.30 s, GPU 122.89 s
+f16 28672 run3 test prefill_time ... prefill 28672 tokens rep 0: wall 123.29 s, GPU 122.89 s
+f16 24576 run1 test prefill_time ... prefill 24576 tokens rep 0: wall 94.47 s, GPU 94.08 s
+f16 24576 run2 test prefill_time ... prefill 24576 tokens rep 0: wall 100.70 s, GPU 100.31 s
+DONE

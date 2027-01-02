@@ -1,0 +1,13 @@
+=== quant 4096 ===
+test prefill_time ... prefill 4096 tokens rep 0: wall 19.96 s, GPU 19.70 s
+prefill 4096 tokens rep 1: wall 19.67 s, GPU 19.65 s
+=== f16 4096 ===
+test prefill_time ... prefill 4096 tokens rep 0: wall 12.91 s, GPU 12.60 s
+prefill 4096 tokens rep 1: wall 12.56 s, GPU 12.55 s
+=== quant 16384 ===
+test prefill_time ... prefill 16384 tokens rep 0: wall 88.94 s, GPU 88.60 s
+prefill 16384 tokens rep 1: wall 88.65 s, GPU 88.59 s
+=== f16 16384 ===
+test prefill_time ... prefill 16384 tokens rep 0: wall 60.53 s, GPU 60.18 s
+prefill 16384 tokens rep 1: wall 60.19 s, GPU 60.13 s
+DONE

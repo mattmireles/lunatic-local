@@ -1,0 +1,7 @@
+=== quant 28672,32000 ===
+test prefill_titest prefill_time ... prefill 28672 tokens rep 0: wall 279.05 s, GPU 278.65 s
+prefill 28672 tokens rep 1: wall 357.63 s, GPU 357.52 s
+prefill 32000 tokens rep 0: wall 380.26 s, GPU 380.14 s
+prefill 32000 tokens rep 1: wall 406.03 s, GPU 405.89 s
+0: wall 266.39 s, GPU 266.24 s
+DONE

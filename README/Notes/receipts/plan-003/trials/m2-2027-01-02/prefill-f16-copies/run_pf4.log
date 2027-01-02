@@ -1,0 +1,6 @@
+28672 quant test prefill_time ... prefill 28672 tokens rep 0: wall 172.93 s, GPU 172.53 s
+28672 f16 test prefill_time ... prefill 28672 tokens rep 0: wall 110.40 s, GPU 110.01 s
+28672 quant test prefill_time ... prefill 28672 tokens rep 0: wall 172.93 s, GPU 172.56 s
+19712 quant test prefill_time ... prefill 19712 tokens rep 0: wall 110.40 s, GPU 110.04 s
+19712 f16 test prefill_time ... prefill 19712 tokens rep 0: wall 76.26 s, GPU 75.88 s
+DONE
