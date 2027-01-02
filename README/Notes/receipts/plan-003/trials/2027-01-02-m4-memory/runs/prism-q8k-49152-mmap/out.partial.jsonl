@@ -1,0 +1,5 @@
+{"event":"loaded","ctx":49152,"batch":2048,"ubatch":512,"mmap":true,"mlock":false,"kv":"k8","load_warm_ms":4250.9980}
+{"event":"chunk","pos":2048,"n":2048,"ms":19253.628792}
+{"event":"chunk","pos":4096,"n":2048,"ms":31834.804958}
+{"event":"chunk","pos":6144,"n":2048,"ms":46689.531916}
+{"event":"chunk","pos":8192,"n":2048,"ms":66243.884042}

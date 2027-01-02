@@ -1,0 +1,1535 @@
+{
+  "arms": [
+    {
+      "name": "prism-f16-49152-mmap",
+      "kind": "prism",
+      "status": "complete",
+      "ctx": 49152,
+      "mmap": true,
+      "mlock": false,
+      "kv": "f16",
+      "sidecar_in_memory": null,
+      "sidecar_bytes": null,
+      "working_set_bytes": null,
+      "load_ms": 6207.6222,
+      "open_ms": null,
+      "env": null,
+      "dispatch": null,
+      "prefill_ms": 230203.152042,
+      "prefill_tps": 139.0077,
+      "chunks_sum_ms": null,
+      "decode_ms_per_step": 34.805351190476195,
+      "decode_tps": 28.731214,
+      "decode_step_median_ms": 34.746083,
+      "cached_ttft_ms": null,
+      "cached_ms_per_step": 35.07631879365079,
+      "cached_tps": 28.509263,
+      "cached_step_median_ms": 34.970083,
+      "top1": 18.7669601,
+      "top2": 13.6592093,
+      "margin": 5.10775089,
+      "cached_head": {
+        "event": "cached_head",
+        "ctx": 32000,
+        "first_id": 4147,
+        "top1": 17.9869614,
+        "top2": 16.0926437,
+        "margin": 1.89431763,
+        "feed_ms": 745.478666
+      },
+      "lifecycle": null,
+      "memory_gib": {
+        "idle_wired": 3.8853,
+        "phys_peak": 3.59,
+        "phys_settled": 3.5349,
+        "rss_peak": 8.9594,
+        "wired_peak_growth": 10.3446,
+        "wired_settled_growth": 9.1258,
+        "compressed_growth_peak": 0.0,
+        "swapouts_delta": 0.0,
+        "swapins_delta": 186.0,
+        "max_pressure": 1,
+        "samples": 2232
+      },
+      "prefix_ids_sha256": "74f94d82d932bbd7b520f2f6c7d954eb12ee4b01bdf817ab27f3a2210db3253d",
+      "cached_ids_sha256": "2027d8b22f2b19cb2921e0b764e60ae0e60a2be3f7966e3c04be04ee41e05ea3",
+      "prefix_ids_first8": [
+        262,
+        4071,
+        198,
+        262,
+        38754,
+        1330,
+        10300,
+        11140
+      ],
+      "cached_ids_first8": [
+        4147,
+        11140,
+        13,
+        198,
+        248046,
+        198,
+        248045,
+        248046
+      ],
+      "logits_sha256": {
+        "prefix": "079b6da0f160cbf58881e8134e44cf855a34e42bb67346b57827c6c7b79ac00f",
+        "cached": "962b71248040bdeb85cfe3a008198efc9cbeacb12d01ea01ce54a51294ea1ac9"
+      }
+    },
+    {
+      "name": "prism-f16-49152-resident",
+      "kind": "prism",
+      "status": "complete",
+      "ctx": 49152,
+      "mmap": false,
+      "mlock": false,
+      "kv": "f16",
+      "sidecar_in_memory": null,
+      "sidecar_bytes": null,
+      "working_set_bytes": null,
+      "load_ms": 4539.979,
+      "open_ms": null,
+      "env": null,
+      "dispatch": null,
+      "prefill_ms": 229905.576292,
+      "prefill_tps": 139.1876,
+      "chunks_sum_ms": null,
+      "decode_ms_per_step": 34.82109985714286,
+      "decode_tps": 28.71822,
+      "decode_step_median_ms": 34.769083,
+      "cached_ttft_ms": null,
+      "cached_ms_per_step": 35.03042063492063,
+      "cached_tps": 28.546617,
+      "cached_step_median_ms": 34.986042,
+      "top1": 18.7669601,
+      "top2": 13.6592093,
+      "margin": 5.10775089,
+      "cached_head": {
+        "event": "cached_head",
+        "ctx": 32000,
+        "first_id": 4147,
+        "top1": 17.9869614,
+        "top2": 16.0926437,
+        "margin": 1.89431763,
+        "feed_ms": 745.509542
+      },
+      "lifecycle": null,
+      "memory_gib": {
+        "idle_wired": 3.8552,
+        "phys_peak": 9.1637,
+        "phys_settled": 9.107,
+        "rss_peak": 9.0486,
+        "wired_peak_growth": 9.6418,
+        "wired_settled_growth": 9.1495,
+        "compressed_growth_peak": 0.0,
+        "swapouts_delta": 0.0,
+        "swapins_delta": 20.0,
+        "max_pressure": 1,
+        "samples": 2216
+      },
+      "prefix_ids_sha256": "74f94d82d932bbd7b520f2f6c7d954eb12ee4b01bdf817ab27f3a2210db3253d",
+      "cached_ids_sha256": "2027d8b22f2b19cb2921e0b764e60ae0e60a2be3f7966e3c04be04ee41e05ea3",
+      "prefix_ids_first8": [
+        262,
+        4071,
+        198,
+        262,
+        38754,
+        1330,
+        10300,
+        11140
+      ],
+      "cached_ids_first8": [
+        4147,
+        11140,
+        13,
+        198,
+        248046,
+        198,
+        248045,
+        248046
+      ],
+      "logits_sha256": {
+        "prefix": "079b6da0f160cbf58881e8134e44cf855a34e42bb67346b57827c6c7b79ac00f",
+        "cached": "962b71248040bdeb85cfe3a008198efc9cbeacb12d01ea01ce54a51294ea1ac9"
+      },
+      "parity_vs_baseline": {
+        "baseline": "prism-f16-49152-mmap",
+        "prefix_first_diff": null,
+        "cached_first_diff": null,
+        "prefix_logits": {
+          "n": 248320,
+          "cosine": 1,
+          "max_abs": 0,
+          "top1_ref": 262,
+          "top1_cand": 262,
+          "top1_match": true,
+          "kl": 0,
+          "nll_ref_top": 0.0145385557,
+          "margin_ref": 5.10775089,
+          "margin_cand": 5.10775089
+        },
+        "cached_logits": {
+          "n": 248320,
+          "cosine": 1,
+          "max_abs": 0,
+          "top1_ref": 4147,
+          "top1_cand": 4147,
+          "top1_match": true,
+          "kl": 0,
+          "nll_ref_top": 0.174074157,
+          "margin_ref": 1.89431763,
+          "margin_cand": 1.89431763
+        }
+      }
+    },
+    {
+      "name": "prism-f16-131072-mmap",
+      "kind": "prism",
+      "status": "complete",
+      "ctx": 131072,
+      "mmap": true,
+      "mlock": false,
+      "kv": "f16",
+      "sidecar_in_memory": null,
+      "sidecar_bytes": null,
+      "working_set_bytes": null,
+      "load_ms": 4078.6973,
+      "open_ms": null,
+      "env": null,
+      "dispatch": null,
+      "prefill_ms": 229290.091251,
+      "prefill_tps": 139.5612,
+      "chunks_sum_ms": null,
+      "decode_ms_per_step": 34.958900126984126,
+      "decode_tps": 28.605019,
+      "decode_step_median_ms": 34.872416,
+      "cached_ttft_ms": null,
+      "cached_ms_per_step": 34.99560977777777,
+      "cached_tps": 28.575013,
+      "cached_step_median_ms": 34.965917,
+      "top1": 18.7669601,
+      "top2": 13.6592093,
+      "margin": 5.10775089,
+      "cached_head": {
+        "event": "cached_head",
+        "ctx": 32000,
+        "first_id": 4147,
+        "top1": 17.9869614,
+        "top2": 16.0926437,
+        "margin": 1.89431763,
+        "feed_ms": 751.3255
+      },
+      "lifecycle": null,
+      "memory_gib": {
+        "idle_wired": 3.859,
+        "phys_peak": 8.6111,
+        "phys_settled": 8.5447,
+        "rss_peak": 14.0524,
+        "wired_peak_growth": 14.7606,
+        "wired_settled_growth": 14.3779,
+        "compressed_growth_peak": 0.0,
+        "swapouts_delta": 0.0,
+        "swapins_delta": 145.0,
+        "max_pressure": 1,
+        "samples": 2208
+      },
+      "prefix_ids_sha256": "74f94d82d932bbd7b520f2f6c7d954eb12ee4b01bdf817ab27f3a2210db3253d",
+      "cached_ids_sha256": "2027d8b22f2b19cb2921e0b764e60ae0e60a2be3f7966e3c04be04ee41e05ea3",
+      "prefix_ids_first8": [
+        262,
+        4071,
+        198,
+        262,
+        38754,
+        1330,
+        10300,
+        11140
+      ],
+      "cached_ids_first8": [
+        4147,
+        11140,
+        13,
+        198,
+        248046,
+        198,
+        248045,
+        248046
+      ],
+      "logits_sha256": {
+        "prefix": "079b6da0f160cbf58881e8134e44cf855a34e42bb67346b57827c6c7b79ac00f",
+        "cached": "962b71248040bdeb85cfe3a008198efc9cbeacb12d01ea01ce54a51294ea1ac9"
+      },
+      "parity_vs_baseline": {
+        "baseline": "prism-f16-49152-mmap",
+        "prefix_first_diff": null,
+        "cached_first_diff": null,
+        "prefix_logits": {
+          "n": 248320,
+          "cosine": 1,
+          "max_abs": 0,
+          "top1_ref": 262,
+          "top1_cand": 262,
+          "top1_match": true,
+          "kl": 0,
+          "nll_ref_top": 0.0145385557,
+          "margin_ref": 5.10775089,
+          "margin_cand": 5.10775089
+        },
+        "cached_logits": {
+          "n": 248320,
+          "cosine": 1,
+          "max_abs": 0,
+          "top1_ref": 4147,
+          "top1_cand": 4147,
+          "top1_match": true,
+          "kl": 0,
+          "nll_ref_top": 0.174074157,
+          "margin_ref": 1.89431763,
+          "margin_cand": 1.89431763
+        }
+      }
+    },
+    {
+      "name": "prism-q8both-49152-mmap",
+      "kind": "prism",
+      "status": "complete",
+      "ctx": 49152,
+      "mmap": true,
+      "mlock": false,
+      "kv": "both8",
+      "sidecar_in_memory": null,
+      "sidecar_bytes": null,
+      "working_set_bytes": null,
+      "load_ms": 4022.9837,
+      "open_ms": null,
+      "env": null,
+      "dispatch": null,
+      "prefill_ms": 227814.690582,
+      "prefill_tps": 140.465,
+      "chunks_sum_ms": null,
+      "decode_ms_per_step": 36.32131282539683,
+      "decode_tps": 27.532044,
+      "decode_step_median_ms": 33.52625,
+      "cached_ttft_ms": null,
+      "cached_ms_per_step": 33.49187103174603,
+      "cached_tps": 29.857991,
+      "cached_step_median_ms": 33.524833,
+      "top1": 18.7708511,
+      "top2": 13.6401367,
+      "margin": 5.13071442,
+      "cached_head": {
+        "event": "cached_head",
+        "ctx": 32000,
+        "first_id": 4147,
+        "top1": 18.0016441,
+        "top2": 16.0939636,
+        "margin": 1.90768051,
+        "feed_ms": 830.982584
+      },
+      "lifecycle": null,
+      "memory_gib": {
+        "idle_wired": 3.8622,
+        "phys_peak": 2.2019,
+        "phys_settled": 2.1287,
+        "rss_peak": 7.6324,
+        "wired_peak_growth": 8.1176,
+        "wired_settled_growth": 7.7367,
+        "compressed_growth_peak": 0.0,
+        "swapouts_delta": 0.0,
+        "swapins_delta": 0.0,
+        "max_pressure": 1,
+        "samples": 2188
+      },
+      "prefix_ids_sha256": "74f94d82d932bbd7b520f2f6c7d954eb12ee4b01bdf817ab27f3a2210db3253d",
+      "cached_ids_sha256": "2027d8b22f2b19cb2921e0b764e60ae0e60a2be3f7966e3c04be04ee41e05ea3",
+      "prefix_ids_first8": [
+        262,
+        4071,
+        198,
+        262,
+        38754,
+        1330,
+        10300,
+        11140
+      ],
+      "cached_ids_first8": [
+        4147,
+        11140,
+        13,
+        198,
+        248046,
+        198,
+        248045,
+        248046
+      ],
+      "logits_sha256": {
+        "prefix": "1f909029817c82a9f84bcae09005068ba7a3b9452c2db264974dbe3375d60b4a",
+        "cached": "4368565c26f83ea6bfac3a9f5d4bb0e773c1f9fb080b9ca7ed8eb5ca1f958ad2"
+      },
+      "parity_vs_baseline": {
+        "baseline": "prism-f16-49152-mmap",
+        "prefix_first_diff": null,
+        "cached_first_diff": null,
+        "prefix_logits": {
+          "n": 248320,
+          "cosine": 0.999999072845,
+          "max_abs": 0.0321736336,
+          "top1_ref": 262,
+          "top1_cand": 262,
+          "top1_match": true,
+          "kl": 1.69423564e-06,
+          "nll_ref_top": 0.0143808608,
+          "margin_ref": 5.10775089,
+          "margin_cand": 5.13071442
+        },
+        "cached_logits": {
+          "n": 248320,
+          "cosine": 0.999991249911,
+          "max_abs": 0.129929066,
+          "top1_ref": 4147,
+          "top1_cand": 4147,
+          "top1_match": true,
+          "kl": 2.21810577e-05,
+          "nll_ref_top": 0.171829168,
+          "margin_ref": 1.89431763,
+          "margin_cand": 1.90768051
+        }
+      }
+    },
+    {
+      "name": "lunatic-q4-memory-49152",
+      "kind": "lunatic",
+      "status": "complete",
+      "ctx": 49152,
+      "mmap": null,
+      "mlock": null,
+      "kv": null,
+      "sidecar_in_memory": true,
+      "sidecar_bytes": 16805543936,
+      "working_set_bytes": 20228096000,
+      "load_ms": 4457.798541,
+      "open_ms": 4669.110625,
+      "env": {
+        "CAP": "49152",
+        "LUNATIC_ATTN_SPLIT": "0",
+        "LUNATIC_ATTN_STAGE": "4",
+        "LUNATIC_BANK_BUDGET_MB": "0",
+        "LUNATIC_SIDECAR": "memory",
+        "P003_EXTEND": "1"
+      },
+      "dispatch": {
+        "attn_stage": 4,
+        "recorded_m1": true,
+        "split_graph_recorded": false,
+        "split_for_pos": 32,
+        "split_selected_at_pos": false,
+        "cpu_lane": false
+      },
+      "prefill_ms": 208439.593915,
+      "prefill_tps": null,
+      "chunks_sum_ms": 208439.593915,
+      "decode_ms_per_step": 64.65220503174602,
+      "decode_tps": 15.467376549786234,
+      "decode_step_median_ms": 64.682292,
+      "cached_ttft_ms": 1031.02425,
+      "cached_ms_per_step": 64.73106019047619,
+      "cached_tps": 15.448534243953707,
+      "cached_step_median_ms": 64.73958400000001,
+      "top1": null,
+      "top2": null,
+      "margin": null,
+      "cached_head": null,
+      "lifecycle": [
+        {
+          "event": "after_prefill",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 21500790928,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 25597722624,
+            "page_size": 16384
+          }
+        },
+        {
+          "event": "after_prefix_decode",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 21547927696,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 25643040768,
+            "page_size": 16384
+          }
+        },
+        {
+          "event": "after_cached",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 21744388240,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 25839878144,
+            "page_size": 16384
+          }
+        }
+      ],
+      "memory_gib": {
+        "idle_wired": 12.14,
+        "phys_peak": 20.2512,
+        "phys_settled": 20.2511,
+        "rss_peak": 14.2922,
+        "wired_peak_growth": 12.0854,
+        "wired_settled_growth": 11.9253,
+        "compressed_growth_peak": 11.2162,
+        "swapouts_delta": 100.0,
+        "swapins_delta": 4.0,
+        "max_pressure": 1,
+        "samples": 2207
+      },
+      "prefix_ids_sha256": "8c895c993df6c95bc468692cc5886913fb60c6bdcf1735467b0f36ff0877fd44",
+      "cached_ids_sha256": "67d0bee920b0b145e3cc5c7e909d10cbf64c8c03f9b6bd65eba3713d10278c68",
+      "prefix_ids_first8": [
+        262,
+        25170,
+        283,
+        2958,
+        198,
+        262,
+        585,
+        283
+      ],
+      "cached_ids_first8": [
+        4147,
+        11140,
+        13,
+        198,
+        198,
+        2,
+        2604,
+        4821
+      ],
+      "logits_sha256": {
+        "prefix": "edd2fe95a8181b361f396a82b2350f26f6655b6757e2b89405fa2caed952ce82",
+        "cached": "b726cd08105ab90e25d563ccdb7ee622b839c3153c9c6d0e82b6c7b38d44b56a"
+      }
+    },
+    {
+      "name": "lunatic-q4-file-49152",
+      "kind": "lunatic",
+      "status": "complete",
+      "ctx": 49152,
+      "mmap": null,
+      "mlock": null,
+      "kv": null,
+      "sidecar_in_memory": false,
+      "sidecar_bytes": 16805543936,
+      "working_set_bytes": 20228096000,
+      "load_ms": 6936.16675,
+      "open_ms": 1212.753625,
+      "env": {
+        "CAP": "49152",
+        "LUNATIC_ATTN_SPLIT": "0",
+        "LUNATIC_ATTN_STAGE": "4",
+        "LUNATIC_BANK_BUDGET_MB": "0",
+        "LUNATIC_SIDECAR": "file",
+        "P003_EXTEND": "1"
+      },
+      "dispatch": {
+        "attn_stage": 4,
+        "recorded_m1": true,
+        "split_graph_recorded": false,
+        "split_for_pos": 32,
+        "split_selected_at_pos": false,
+        "cpu_lane": false
+      },
+      "prefill_ms": 208261.367459,
+      "prefill_tps": null,
+      "chunks_sum_ms": 208261.367459,
+      "decode_ms_per_step": 64.61359722222221,
+      "decode_tps": 15.47661859098715,
+      "decode_step_median_ms": 64.663208,
+      "cached_ttft_ms": 1035.412875,
+      "cached_ms_per_step": 64.73511177777779,
+      "cached_tps": 15.447567363949144,
+      "cached_step_median_ms": 64.738833,
+      "top1": null,
+      "top2": null,
+      "margin": null,
+      "cached_head": null,
+      "lifecycle": [
+        {
+          "event": "after_prefill",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 4692543632,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 25594249216,
+            "page_size": 16384
+          }
+        },
+        {
+          "event": "after_prefix_decode",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 4739664016,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 25639354368,
+            "page_size": 16384
+          }
+        },
+        {
+          "event": "after_cached",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 4936075408,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 25836421120,
+            "page_size": 16384
+          }
+        }
+      ],
+      "memory_gib": {
+        "idle_wired": 3.8424,
+        "phys_peak": 4.5972,
+        "phys_settled": 4.5971,
+        "rss_peak": 18.7879,
+        "wired_peak_growth": 20.3999,
+        "wired_settled_growth": 20.2308,
+        "compressed_growth_peak": 0.0,
+        "swapouts_delta": 0.0,
+        "swapins_delta": 4.0,
+        "max_pressure": 1,
+        "samples": 2193
+      },
+      "prefix_ids_sha256": "8c895c993df6c95bc468692cc5886913fb60c6bdcf1735467b0f36ff0877fd44",
+      "cached_ids_sha256": "67d0bee920b0b145e3cc5c7e909d10cbf64c8c03f9b6bd65eba3713d10278c68",
+      "prefix_ids_first8": [
+        262,
+        25170,
+        283,
+        2958,
+        198,
+        262,
+        585,
+        283
+      ],
+      "cached_ids_first8": [
+        4147,
+        11140,
+        13,
+        198,
+        198,
+        2,
+        2604,
+        4821
+      ],
+      "logits_sha256": {
+        "prefix": "edd2fe95a8181b361f396a82b2350f26f6655b6757e2b89405fa2caed952ce82",
+        "cached": "b726cd08105ab90e25d563ccdb7ee622b839c3153c9c6d0e82b6c7b38d44b56a"
+      },
+      "parity_vs_baseline": {
+        "baseline": "lunatic-q4-memory-49152",
+        "prefix_first_diff": null,
+        "cached_first_diff": null,
+        "prefix_logits": {
+          "n": 248320,
+          "cosine": 1,
+          "max_abs": 0,
+          "top1_ref": 262,
+          "top1_cand": 262,
+          "top1_match": true,
+          "kl": 0,
+          "nll_ref_top": 0.074661291,
+          "margin_ref": 3.75498772,
+          "margin_cand": 3.75498772
+        },
+        "cached_logits": {
+          "n": 248320,
+          "cosine": 1,
+          "max_abs": 0,
+          "top1_ref": 4147,
+          "top1_cand": 4147,
+          "top1_match": true,
+          "kl": 0,
+          "nll_ref_top": 0.00125737258,
+          "margin_ref": 7.50558376,
+          "margin_cand": 7.50558376
+        }
+      }
+    },
+    {
+      "name": "lunatic-q4-memory-131072",
+      "kind": "lunatic",
+      "status": "complete",
+      "ctx": 131072,
+      "mmap": null,
+      "mlock": null,
+      "kv": null,
+      "sidecar_in_memory": true,
+      "sidecar_bytes": 16805543936,
+      "working_set_bytes": 25932349440,
+      "load_ms": 3578.132209,
+      "open_ms": 3614.444583,
+      "env": {
+        "CAP": "131072",
+        "LUNATIC_ATTN_SPLIT": "0",
+        "LUNATIC_ATTN_STAGE": "4",
+        "LUNATIC_BANK_BUDGET_MB": "0",
+        "LUNATIC_SIDECAR": "memory",
+        "P003_EXTEND": "1"
+      },
+      "dispatch": {
+        "attn_stage": 4,
+        "recorded_m1": true,
+        "split_graph_recorded": false,
+        "split_for_pos": 32,
+        "split_selected_at_pos": false,
+        "cpu_lane": false
+      },
+      "prefill_ms": 208690.638624,
+      "prefill_tps": null,
+      "chunks_sum_ms": 208690.638624,
+      "decode_ms_per_step": 64.69897750793652,
+      "decode_tps": 15.456194804273865,
+      "decode_step_median_ms": 64.717625,
+      "cached_ttft_ms": 1032.9255420000002,
+      "cached_ms_per_step": 64.93108266666667,
+      "cached_tps": 15.400944492696174,
+      "cached_step_median_ms": 64.839208,
+      "top1": null,
+      "top2": null,
+      "margin": null,
+      "cached_head": null,
+      "lifecycle": [
+        {
+          "event": "after_prefill",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 27310561216,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 31407816704,
+            "page_size": 16384
+          }
+        },
+        {
+          "event": "after_prefix_decode",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 27357583296,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 31453396992,
+            "page_size": 16384
+          }
+        },
+        {
+          "event": "after_cached",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 27554043840,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 31646400512,
+            "page_size": 16384
+          }
+        }
+      ],
+      "memory_gib": {
+        "idle_wired": 3.8515,
+        "phys_peak": 25.6813,
+        "phys_settled": 25.6617,
+        "rss_peak": 10.5085,
+        "wired_peak_growth": 25.8061,
+        "wired_settled_growth": 25.6215,
+        "compressed_growth_peak": 11.0447,
+        "swapouts_delta": 0.0,
+        "swapins_delta": 511.0,
+        "max_pressure": 2,
+        "samples": 2193
+      },
+      "prefix_ids_sha256": "8c895c993df6c95bc468692cc5886913fb60c6bdcf1735467b0f36ff0877fd44",
+      "cached_ids_sha256": "67d0bee920b0b145e3cc5c7e909d10cbf64c8c03f9b6bd65eba3713d10278c68",
+      "prefix_ids_first8": [
+        262,
+        25170,
+        283,
+        2958,
+        198,
+        262,
+        585,
+        283
+      ],
+      "cached_ids_first8": [
+        4147,
+        11140,
+        13,
+        198,
+        198,
+        2,
+        2604,
+        4821
+      ],
+      "logits_sha256": {
+        "prefix": "edd2fe95a8181b361f396a82b2350f26f6655b6757e2b89405fa2caed952ce82",
+        "cached": "b726cd08105ab90e25d563ccdb7ee622b839c3153c9c6d0e82b6c7b38d44b56a"
+      },
+      "parity_vs_baseline": {
+        "baseline": "lunatic-q4-memory-49152",
+        "prefix_first_diff": null,
+        "cached_first_diff": null,
+        "prefix_logits": {
+          "n": 248320,
+          "cosine": 1,
+          "max_abs": 0,
+          "top1_ref": 262,
+          "top1_cand": 262,
+          "top1_match": true,
+          "kl": 0,
+          "nll_ref_top": 0.074661291,
+          "margin_ref": 3.75498772,
+          "margin_cand": 3.75498772
+        },
+        "cached_logits": {
+          "n": 248320,
+          "cosine": 1,
+          "max_abs": 0,
+          "top1_ref": 4147,
+          "top1_cand": 4147,
+          "top1_match": true,
+          "kl": 0,
+          "nll_ref_top": 0.00125737258,
+          "margin_ref": 7.50558376,
+          "margin_cand": 7.50558376
+        }
+      }
+    },
+    {
+      "name": "lunatic-q4-file-49152-release",
+      "kind": "lunatic",
+      "status": "complete",
+      "ctx": 49152,
+      "mmap": null,
+      "mlock": null,
+      "kv": null,
+      "sidecar_in_memory": false,
+      "sidecar_bytes": 16805543936,
+      "working_set_bytes": 20228096000,
+      "load_ms": 6933.576417,
+      "open_ms": 1227.383291,
+      "env": {
+        "CAP": "49152",
+        "LUNATIC_ATTN_SPLIT": "0",
+        "LUNATIC_ATTN_STAGE": "4",
+        "LUNATIC_BANK_BUDGET_MB": "0",
+        "LUNATIC_SIDECAR": "file",
+        "P003_EXTEND": "1",
+        "P003_RELEASE_PF": "1"
+      },
+      "dispatch": {
+        "attn_stage": 4,
+        "recorded_m1": true,
+        "split_graph_recorded": false,
+        "split_for_pos": 32,
+        "split_selected_at_pos": false,
+        "cpu_lane": false
+      },
+      "prefill_ms": 208372.56754000005,
+      "prefill_tps": null,
+      "chunks_sum_ms": 208372.56754000005,
+      "decode_ms_per_step": 64.72008861904762,
+      "decode_tps": 15.451153132471026,
+      "decode_step_median_ms": 64.706,
+      "cached_ttft_ms": 1039.9862500000002,
+      "cached_ms_per_step": 64.64272288888888,
+      "cached_tps": 15.469645387909317,
+      "cached_step_median_ms": 64.676625,
+      "top1": null,
+      "top2": null,
+      "margin": null,
+      "cached_head": null,
+      "lifecycle": [
+        {
+          "event": "after_prefill",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 4692330568,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 25590956032,
+            "page_size": 16384
+          }
+        },
+        {
+          "event": "released_pf",
+          "ms": 202.65941700000002,
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 4707911800,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 25540919296,
+            "page_size": 16384
+          }
+        },
+        {
+          "event": "after_prefix_decode",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 4558669896,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 25455165440,
+            "page_size": 16384
+          }
+        },
+        {
+          "event": "rebuilt_pf",
+          "ms": 196.006417,
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 4602431584,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 25455181824,
+            "page_size": 16384
+          }
+        },
+        {
+          "event": "after_cached",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 4935698528,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 25837010944,
+            "page_size": 16384
+          }
+        }
+      ],
+      "memory_gib": {
+        "idle_wired": 3.8377,
+        "phys_peak": 4.5968,
+        "phys_settled": 4.5967,
+        "rss_peak": 18.7573,
+        "wired_peak_growth": 20.3732,
+        "wired_settled_growth": 20.2232,
+        "compressed_growth_peak": 0.0,
+        "swapouts_delta": 0.0,
+        "swapins_delta": 0.0,
+        "max_pressure": 1,
+        "samples": 2196
+      },
+      "prefix_ids_sha256": "8c895c993df6c95bc468692cc5886913fb60c6bdcf1735467b0f36ff0877fd44",
+      "cached_ids_sha256": "67d0bee920b0b145e3cc5c7e909d10cbf64c8c03f9b6bd65eba3713d10278c68",
+      "prefix_ids_first8": [
+        262,
+        25170,
+        283,
+        2958,
+        198,
+        262,
+        585,
+        283
+      ],
+      "cached_ids_first8": [
+        4147,
+        11140,
+        13,
+        198,
+        198,
+        2,
+        2604,
+        4821
+      ],
+      "logits_sha256": {
+        "prefix": "edd2fe95a8181b361f396a82b2350f26f6655b6757e2b89405fa2caed952ce82",
+        "cached": "b726cd08105ab90e25d563ccdb7ee622b839c3153c9c6d0e82b6c7b38d44b56a"
+      },
+      "parity_vs_baseline": {
+        "baseline": "lunatic-q4-memory-49152",
+        "prefix_first_diff": null,
+        "cached_first_diff": null,
+        "prefix_logits": {
+          "n": 248320,
+          "cosine": 1,
+          "max_abs": 0,
+          "top1_ref": 262,
+          "top1_cand": 262,
+          "top1_match": true,
+          "kl": 0,
+          "nll_ref_top": 0.074661291,
+          "margin_ref": 3.75498772,
+          "margin_cand": 3.75498772
+        },
+        "cached_logits": {
+          "n": 248320,
+          "cosine": 1,
+          "max_abs": 0,
+          "top1_ref": 4147,
+          "top1_cand": 4147,
+          "top1_match": true,
+          "kl": 0,
+          "nll_ref_top": 0.00125737258,
+          "margin_ref": 7.50558376,
+          "margin_cand": 7.50558376
+        }
+      }
+    },
+    {
+      "name": "lunatic-q4-file-49152-nospec",
+      "kind": "lunatic",
+      "status": "complete",
+      "ctx": 49152,
+      "mmap": null,
+      "mlock": null,
+      "kv": null,
+      "sidecar_in_memory": false,
+      "sidecar_bytes": 16805543936,
+      "working_set_bytes": 20228096000,
+      "load_ms": 501.107125,
+      "open_ms": 985.545,
+      "env": {
+        "CAP": "49152",
+        "LUNATIC_ATTN_SPLIT": "0",
+        "LUNATIC_ATTN_STAGE": "4",
+        "LUNATIC_BANK_BUDGET_MB": "0",
+        "LUNATIC_SIDECAR": "file",
+        "P003_EXTEND": "1",
+        "P003_NO_SPEC_SCRATCH": "1"
+      },
+      "dispatch": {
+        "attn_stage": 4,
+        "recorded_m1": true,
+        "split_graph_recorded": false,
+        "split_for_pos": 32,
+        "split_selected_at_pos": false,
+        "cpu_lane": false
+      },
+      "prefill_ms": 208506.218792,
+      "prefill_tps": null,
+      "chunks_sum_ms": 208506.218792,
+      "decode_ms_per_step": 64.52496825396825,
+      "decode_tps": 15.497876667897478,
+      "decode_step_median_ms": 64.558667,
+      "cached_ttft_ms": 1031.325541,
+      "cached_ms_per_step": 64.60851123809523,
+      "cached_tps": 15.477836910911023,
+      "cached_step_median_ms": 64.64437500000001,
+      "top1": null,
+      "top2": null,
+      "margin": null,
+      "cached_head": null,
+      "lifecycle": [
+        {
+          "event": "after_prefill",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 3863873512,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 24766234624,
+            "page_size": 16384
+          }
+        },
+        {
+          "event": "after_prefix_decode",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 3911141352,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 24811241472,
+            "page_size": 16384
+          }
+        },
+        {
+          "event": "after_cached",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 4107585536,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 24966561792,
+            "page_size": 16384
+          }
+        }
+      ],
+      "memory_gib": {
+        "idle_wired": 4.0089,
+        "phys_peak": 3.8256,
+        "phys_settled": 3.8255,
+        "rss_peak": 18.9346,
+        "wired_peak_growth": 19.6172,
+        "wired_settled_growth": 19.2537,
+        "compressed_growth_peak": 0.0,
+        "swapouts_delta": 0.0,
+        "swapins_delta": 8.0,
+        "max_pressure": 1,
+        "samples": 2141
+      },
+      "prefix_ids_sha256": "8c895c993df6c95bc468692cc5886913fb60c6bdcf1735467b0f36ff0877fd44",
+      "cached_ids_sha256": "67d0bee920b0b145e3cc5c7e909d10cbf64c8c03f9b6bd65eba3713d10278c68",
+      "prefix_ids_first8": [
+        262,
+        25170,
+        283,
+        2958,
+        198,
+        262,
+        585,
+        283
+      ],
+      "cached_ids_first8": [
+        4147,
+        11140,
+        13,
+        198,
+        198,
+        2,
+        2604,
+        4821
+      ],
+      "logits_sha256": {
+        "prefix": "edd2fe95a8181b361f396a82b2350f26f6655b6757e2b89405fa2caed952ce82",
+        "cached": "b726cd08105ab90e25d563ccdb7ee622b839c3153c9c6d0e82b6c7b38d44b56a"
+      },
+      "parity_vs_baseline": {
+        "baseline": "lunatic-q4-memory-49152",
+        "prefix_first_diff": null,
+        "cached_first_diff": null,
+        "prefix_logits": {
+          "n": 248320,
+          "cosine": 1,
+          "max_abs": 0,
+          "top1_ref": 262,
+          "top1_cand": 262,
+          "top1_match": true,
+          "kl": 0,
+          "nll_ref_top": 0.074661291,
+          "margin_ref": 3.75498772,
+          "margin_cand": 3.75498772
+        },
+        "cached_logits": {
+          "n": 248320,
+          "cosine": 1,
+          "max_abs": 0,
+          "top1_ref": 4147,
+          "top1_cand": 4147,
+          "top1_match": true,
+          "kl": 0,
+          "nll_ref_top": 0.00125737258,
+          "margin_ref": 7.50558376,
+          "margin_cand": 7.50558376
+        }
+      }
+    },
+    {
+      "name": "lunatic-q4-file-49152-r2",
+      "kind": "lunatic",
+      "status": "complete",
+      "ctx": 49152,
+      "mmap": null,
+      "mlock": null,
+      "kv": null,
+      "sidecar_in_memory": false,
+      "sidecar_bytes": 16805543936,
+      "working_set_bytes": 20228096000,
+      "load_ms": 510.485667,
+      "open_ms": 1212.916292,
+      "env": {
+        "CAP": "49152",
+        "LUNATIC_ATTN_SPLIT": "0",
+        "LUNATIC_ATTN_STAGE": "4",
+        "LUNATIC_BANK_BUDGET_MB": "0",
+        "LUNATIC_SIDECAR": "file",
+        "P003_EXTEND": "1"
+      },
+      "dispatch": {
+        "attn_stage": 4,
+        "recorded_m1": true,
+        "split_graph_recorded": false,
+        "split_for_pos": 32,
+        "split_selected_at_pos": false,
+        "cpu_lane": false
+      },
+      "prefill_ms": 208927.01346,
+      "prefill_tps": null,
+      "chunks_sum_ms": 208927.01346,
+      "decode_ms_per_step": 64.67294377777777,
+      "decode_tps": 15.462416608653113,
+      "decode_step_median_ms": 64.546667,
+      "cached_ttft_ms": 1033.199834,
+      "cached_ms_per_step": 64.79284258730158,
+      "cached_tps": 15.433803489214176,
+      "cached_step_median_ms": 64.589083,
+      "top1": null,
+      "top2": null,
+      "margin": null,
+      "cached_head": null,
+      "lifecycle": [
+        {
+          "event": "after_prefill",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 4692248720,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 25716555776,
+            "page_size": 16384
+          }
+        },
+        {
+          "event": "after_prefix_decode",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 4739385488,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 25761660928,
+            "page_size": 16384
+          }
+        },
+        {
+          "event": "after_cached",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 4935862440,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 26025148416,
+            "page_size": 16384
+          }
+        }
+      ],
+      "memory_gib": {
+        "idle_wired": 3.7991,
+        "phys_peak": 4.597,
+        "phys_settled": 4.5969,
+        "rss_peak": 19.0113,
+        "wired_peak_growth": 20.4977,
+        "wired_settled_growth": 20.435,
+        "compressed_growth_peak": 0.0,
+        "swapouts_delta": 0.0,
+        "swapins_delta": 223.0,
+        "max_pressure": 1,
+        "samples": 2153
+      },
+      "prefix_ids_sha256": "8c895c993df6c95bc468692cc5886913fb60c6bdcf1735467b0f36ff0877fd44",
+      "cached_ids_sha256": "67d0bee920b0b145e3cc5c7e909d10cbf64c8c03f9b6bd65eba3713d10278c68",
+      "prefix_ids_first8": [
+        262,
+        25170,
+        283,
+        2958,
+        198,
+        262,
+        585,
+        283
+      ],
+      "cached_ids_first8": [
+        4147,
+        11140,
+        13,
+        198,
+        198,
+        2,
+        2604,
+        4821
+      ],
+      "logits_sha256": {
+        "prefix": "edd2fe95a8181b361f396a82b2350f26f6655b6757e2b89405fa2caed952ce82",
+        "cached": "b726cd08105ab90e25d563ccdb7ee622b839c3153c9c6d0e82b6c7b38d44b56a"
+      },
+      "parity_vs_baseline": {
+        "baseline": "lunatic-q4-memory-49152",
+        "prefix_first_diff": null,
+        "cached_first_diff": null,
+        "prefix_logits": {
+          "n": 248320,
+          "cosine": 1,
+          "max_abs": 0,
+          "top1_ref": 262,
+          "top1_cand": 262,
+          "top1_match": true,
+          "kl": 0,
+          "nll_ref_top": 0.074661291,
+          "margin_ref": 3.75498772,
+          "margin_cand": 3.75498772
+        },
+        "cached_logits": {
+          "n": 248320,
+          "cosine": 1,
+          "max_abs": 0,
+          "top1_ref": 4147,
+          "top1_cand": 4147,
+          "top1_match": true,
+          "kl": 0,
+          "nll_ref_top": 0.00125737258,
+          "margin_ref": 7.50558376,
+          "margin_cand": 7.50558376
+        }
+      }
+    },
+    {
+      "name": "lunatic-q4-memory-49152-r2",
+      "kind": "lunatic",
+      "status": "complete",
+      "ctx": 49152,
+      "mmap": null,
+      "mlock": null,
+      "kv": null,
+      "sidecar_in_memory": true,
+      "sidecar_bytes": 16805543936,
+      "working_set_bytes": 20228096000,
+      "load_ms": 3635.2180829999998,
+      "open_ms": 1410.1341670000002,
+      "env": {
+        "CAP": "49152",
+        "LUNATIC_ATTN_SPLIT": "0",
+        "LUNATIC_ATTN_STAGE": "4",
+        "LUNATIC_BANK_BUDGET_MB": "0",
+        "LUNATIC_SIDECAR": "memory",
+        "P003_EXTEND": "1"
+      },
+      "dispatch": {
+        "attn_stage": 4,
+        "recorded_m1": true,
+        "split_graph_recorded": false,
+        "split_for_pos": 32,
+        "split_selected_at_pos": false,
+        "cpu_lane": false
+      },
+      "prefill_ms": 208296.889668,
+      "prefill_tps": null,
+      "chunks_sum_ms": 208296.889668,
+      "decode_ms_per_step": 64.87190146031746,
+      "decode_tps": 15.414994435020624,
+      "decode_step_median_ms": 64.81604200000001,
+      "cached_ttft_ms": 1030.4902920000002,
+      "cached_ms_per_step": 64.61852514285715,
+      "cached_tps": 15.475438317250712,
+      "cached_step_median_ms": 64.642834,
+      "top1": null,
+      "top2": null,
+      "margin": null,
+      "cached_head": null,
+      "lifecycle": [
+        {
+          "event": "after_prefill",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 21497776272,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 25733316608,
+            "page_size": 16384
+          }
+        },
+        {
+          "event": "after_prefix_decode",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 21544913040,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 25780387840,
+            "page_size": 16384
+          }
+        },
+        {
+          "event": "after_cached",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 21741422760,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 25977274368,
+            "page_size": 16384
+          }
+        }
+      ],
+      "memory_gib": {
+        "idle_wired": 4.0636,
+        "phys_peak": 20.2483,
+        "phys_settled": 20.2482,
+        "rss_peak": 19.0263,
+        "wired_peak_growth": 20.1299,
+        "wired_settled_growth": 20.1297,
+        "compressed_growth_peak": 0.1796,
+        "swapouts_delta": 0.0,
+        "swapins_delta": 8.0,
+        "max_pressure": 1,
+        "samples": 2168
+      },
+      "prefix_ids_sha256": "8c895c993df6c95bc468692cc5886913fb60c6bdcf1735467b0f36ff0877fd44",
+      "cached_ids_sha256": "67d0bee920b0b145e3cc5c7e909d10cbf64c8c03f9b6bd65eba3713d10278c68",
+      "prefix_ids_first8": [
+        262,
+        25170,
+        283,
+        2958,
+        198,
+        262,
+        585,
+        283
+      ],
+      "cached_ids_first8": [
+        4147,
+        11140,
+        13,
+        198,
+        198,
+        2,
+        2604,
+        4821
+      ],
+      "logits_sha256": {
+        "prefix": "edd2fe95a8181b361f396a82b2350f26f6655b6757e2b89405fa2caed952ce82",
+        "cached": "b726cd08105ab90e25d563ccdb7ee622b839c3153c9c6d0e82b6c7b38d44b56a"
+      },
+      "parity_vs_baseline": {
+        "baseline": "lunatic-q4-memory-49152",
+        "prefix_first_diff": null,
+        "cached_first_diff": null,
+        "prefix_logits": {
+          "n": 248320,
+          "cosine": 1,
+          "max_abs": 0,
+          "top1_ref": 262,
+          "top1_cand": 262,
+          "top1_match": true,
+          "kl": 0,
+          "nll_ref_top": 0.074661291,
+          "margin_ref": 3.75498772,
+          "margin_cand": 3.75498772
+        },
+        "cached_logits": {
+          "n": 248320,
+          "cosine": 1,
+          "max_abs": 0,
+          "top1_ref": 4147,
+          "top1_cand": 4147,
+          "top1_match": true,
+          "kl": 0,
+          "nll_ref_top": 0.00125737258,
+          "margin_ref": 7.50558376,
+          "margin_cand": 7.50558376
+        }
+      }
+    }
+  ],
+  "partial_arms": [
+    {
+      "name": "prism-q8k-49152-mmap",
+      "kind": "prism",
+      "status": "aborted",
+      "aborted_reason": "mixed K/V Q8/F16 graph splits 34; chunk time grows linearly (not viable)",
+      "chunks_ms": [
+        19253.6,
+        31834.8,
+        46689.5,
+        66243.9
+      ],
+      "chunk_pos": [
+        2048,
+        4096,
+        6144,
+        8192
+      ],
+      "graph_splits_observed": [
+        34
+      ],
+      "buffers": [
+        "load_tensors:   CPU_Mapped model buffer size =   265.23 MiB",
+        "load_tensors:  MTL0_Mapped model buffer size =   265.25 MiB",
+        "load_tensors:  MTL0_Mapped model buffer size =  5175.07 MiB",
+        "llama_kv_cache:       MTL0 KV buffer size =  2352.00 MiB",
+        "sched_reserve:       MTL0 compute buffer size =   525.00 MiB",
+        "sched_reserve:        CPU compute buffer size =   239.28 MiB"
+      ],
+      "memory_partial_gib": 8.3538,
+      "mem_samples_partial": 1824
+    },
+    {
+      "name": "prism-q8v-49152-mmap",
+      "kind": "prism",
+      "status": "aborted",
+      "aborted_reason": "mixed K/V Q8/F16 graph splits 34; chunk time grows linearly (not viable)",
+      "chunks_ms": [
+        24704.3,
+        49219.9
+      ],
+      "chunk_pos": [
+        2048,
+        4096
+      ],
+      "graph_splits_observed": [
+        34
+      ],
+      "buffers": [
+        "load_tensors:   CPU_Mapped model buffer size =   265.23 MiB",
+        "load_tensors:  MTL0_Mapped model buffer size =   265.25 MiB",
+        "load_tensors:  MTL0_Mapped model buffer size =  5175.07 MiB",
+        "llama_kv_cache:       MTL0 KV buffer size =  2352.00 MiB",
+        "sched_reserve:       MTL0 compute buffer size =   525.00 MiB",
+        "sched_reserve:        CPU compute buffer size =   239.04 MiB"
+      ],
+      "memory_partial_gib": 8.3204,
+      "mem_samples_partial": 879
+    }
+  ]
+}

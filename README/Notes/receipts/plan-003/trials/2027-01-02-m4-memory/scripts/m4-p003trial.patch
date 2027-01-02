@@ -1,0 +1,101 @@
+--- qbench_base/crates/model/src/gpu.rs	2027-01-02 01:53:20.948689483 -0800
++++ qbench_d3/crates/model/src/gpu.rs	2027-01-02 02:34:02.930910555 -0800
+@@ -97,6 +97,7 @@
+     pub(crate) i_ssm: usize,
+     pub(crate) i_conv_state: usize,
+     pub(crate) gdn_f16: bool,
++    p003_attn_stage: u32,
+     reset_idx: Vec<(usize, usize)>, // (keep index, BYTES) of per-sequence state
+     matvec_pipes: Vec<usize>,
+     /// pipe index of `matvecs[i]`
+@@ -1163,13 +1164,24 @@
+         };
+ 
+         let lane_plan = waves.into_iter().map(std::sync::Arc::new).collect();
+-        let v = build_verify(g, cfg, sc, gpu, &keep, &matvecs, &kv_idx, i_ssm, i_conv_state, ctx, 3, false)?;
+-        let v8 = if fuse_add_norm && !cfg.hunyuan {
++        let skip_spec = std::env::var("P003_NO_SPEC_SCRATCH").as_deref() == Ok("1");
++        let v = if skip_spec {
++            empty_verify()
++        } else {
++            build_verify(g, cfg, sc, gpu, &keep, &matvecs, &kv_idx, i_ssm, i_conv_state, ctx, 3, false)?
++        };
++        let v8 = if !skip_spec && fuse_add_norm && !cfg.hunyuan {
+             Some(build_verify(g, cfg, sc, gpu, &keep, &matvecs, &kv_idx, i_ssm, i_conv_state, ctx, 8, true)?)
+         } else {
+             None
+         };
+-        let mtp = build_mtp(g, cfg, sc, gpu, &matvecs, ctx)?;
++        let mtp = if skip_spec {
++            let mut cfg0 = cfg.clone();
++            cfg0.nextn_layers = 0;
++            build_mtp(g, &cfg0, sc, gpu, &matvecs, ctx)?
++        } else {
++            build_mtp(g, cfg, sc, gpu, &matvecs, ctx)?
++        };
+ 
+         let mut pipe_op_override = std::collections::HashMap::new();
+         pipe_op_override.insert(delta, OP_DELTA);
+@@ -1208,6 +1220,7 @@
+             i_ssm,
+             i_conv_state,
+             gdn_f16,
++            p003_attn_stage: if cfg!(target_os = "macos") { attend_stage(gpu) } else { 0 },
+             matvecs,
+             scale,
+             vocab,
+@@ -1960,6 +1973,34 @@
+     Ok(())
+ }
+ 
++fn empty_verify() -> Verify {
++    Verify {
++        steps: Vec::new(),
++        pipes: Vec::new(),
++        keep: Vec::new(),
++        lanes: 0,
++        role: HashMap::new(),
++        debug_max_steps: None,
++        block_ends: Vec::new(),
++        marks: HashMap::new(),
++        q8_idx: HashMap::new(),
++        i_h: Vec::new(),
++        i_argmax: Vec::new(),
++        ssm: 0,
++        conv_state: 0,
++        snap_ssm: Vec::new(),
++        snap_conv: Vec::new(),
++        ssm_len: 0,
++        conv_len: 0,
++        ssm_blk_bytes: 0,
++        conv_blk_bytes: 0,
++        matvec_pipes: std::collections::HashSet::new(),
++        debug_only_matvecs: false,
++        steps_nosnap: Vec::new(),
++        delta_batch_pipe: None,
++    }
++}
++
+ pub struct Verify {
+     steps: Vec<Step>,
+     pipes: Vec<Pipe>,
+--- qbench_base/crates/model/src/p003_replay.rs	2027-01-02 01:53:20.948776816 -0800
++++ qbench_d3/crates/model/src/p003_replay.rs	2027-01-02 01:51:04.792267439 -0800
+@@ -110,6 +110,17 @@
+     }
+ }
+ impl GpuDecode {
++    pub fn p003_dispatch_info(&self, pos: u32) -> serde_json::Value {
++        use serde_json::json;
++        json!({
++            "attn_stage": self.p003_attn_stage,
++            "recorded_m1": self.cmd_m1.is_some(),
++            "split_graph_recorded": self.cmd_m1_fused.is_some(),
++            "split_for_pos": self.split_for(pos),
++            "split_selected_at_pos": self.cmd_m1_fused.is_some() && self.split_for(pos) > 1,
++            "cpu_lane": self.has_cpu_lane(),
++        })
++    }
+     pub fn p003_save(&self, gpu: &Gpu) -> Result<(Buf, Buf)> {
+         let (s, c) = (&self.keep[self.i_ssm], &self.keep[self.i_conv_state]);
+         let ss = gpu.alloc(s.size)?;

@@ -1,0 +1,21 @@
+{
+  "open_ms": 3614.444583,
+  "memory": {
+    "host_rc": 0,
+    "proc_rc": 0,
+    "pressure_rc": 0,
+    "phys_bytes": 27124963216,
+    "swapouts": 689480,
+    "pressure": 1,
+    "wired_bytes": 31209390080,
+    "page_size": 16384
+  },
+  "dispatch": {
+    "attn_stage": 4,
+    "recorded_m1": true,
+    "split_graph_recorded": false,
+    "split_for_pos": 32,
+    "split_selected_at_pos": false,
+    "cpu_lane": false
+  }
+}

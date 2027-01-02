@@ -1,0 +1,69 @@
+[
+  {
+    "event": "after_prefill",
+    "memory": {
+      "host_rc": 0,
+      "proc_rc": 0,
+      "pressure_rc": 0,
+      "phys_bytes": 4692330568,
+      "swapouts": 689480,
+      "pressure": 1,
+      "wired_bytes": 25590956032,
+      "page_size": 16384
+    }
+  },
+  {
+    "event": "released_pf",
+    "ms": 202.65941700000002,
+    "memory": {
+      "host_rc": 0,
+      "proc_rc": 0,
+      "pressure_rc": 0,
+      "phys_bytes": 4707911800,
+      "swapouts": 689480,
+      "pressure": 1,
+      "wired_bytes": 25540919296,
+      "page_size": 16384
+    }
+  },
+  {
+    "event": "after_prefix_decode",
+    "memory": {
+      "host_rc": 0,
+      "proc_rc": 0,
+      "pressure_rc": 0,
+      "phys_bytes": 4558669896,
+      "swapouts": 689480,
+      "pressure": 1,
+      "wired_bytes": 25455165440,
+      "page_size": 16384
+    }
+  },
+  {
+    "event": "rebuilt_pf",
+    "ms": 196.006417,
+    "memory": {
+      "host_rc": 0,
+      "proc_rc": 0,
+      "pressure_rc": 0,
+      "phys_bytes": 4602431584,
+      "swapouts": 689480,
+      "pressure": 1,
+      "wired_bytes": 25455181824,
+      "page_size": 16384
+    }
+  },
+  {
+    "event": "after_cached",
+    "memory": {
+      "host_rc": 0,
+      "proc_rc": 0,
+      "pressure_rc": 0,
+      "phys_bytes": 4935698528,
+      "swapouts": 689480,
+      "pressure": 1,
+      "wired_bytes": 25837010944,
+      "page_size": 16384
+    }
+  }
+]
