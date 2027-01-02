@@ -1,0 +1,18 @@
+--- /tmp/gpu_clean.rs	2027-01-02 03:12:30
++++ /Users/mattmireles/GitHub/lunatic-local/tmp/p003-m4/m4-r3/qbench-r3/crates/model/src/gpu.rs	2027-01-02 03:06:09
+@@ -467,6 +467,15 @@
+ 
+         // Read once per graph: the staged loop of the fused decode attention (Metal, 256-wide heads).
+         let attn_stage = if cfg!(target_os = "macos") { attend_stage(gpu) } else { 0 };
++        eprintln!(
++            "P003_DISPATCH split_ok={} r3_ok={} attn_stage={} r3_env={:?} split_env={:?} stage_env={:?}",
++            split_ok,
++            r3_ok,
++            attn_stage,
++            std::env::var("LUNATIC_ATTN_R3").ok(),
++            std::env::var("P003_SPLIT").ok(),
++            std::env::var("LUNATIC_ATTN_STAGE").ok(),
++        );
+         for il in 0..cfg.n_layer() {
+             // rms norm pipe: A=h, W=attn_norm, O=xn
+             let w = dequant_full(g, &format!("blk.{il}.attn_norm.weight"))?;
