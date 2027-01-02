@@ -727,6 +727,8 @@ enum NdItem<'a> {
         y: u32,
         z: u32,
         barrier: bool,
+        /// Fork measurement class (attn/mm/quant/other); ignored by bind().
+        kind: &'static str,
     },
     Copy {
         src: NdBufRef,
@@ -745,7 +747,7 @@ impl<'a> NdItem<'a> {
         cache: Option<&'b DecisionStateKvCache>,
     ) -> Item<'b> {
         match self {
-            Self::Dispatch { pipe, push, x, y, z, barrier } => {
+            Self::Dispatch { pipe, push, x, y, z, barrier, .. } => {
                 let push = match push {
                     NdPush::Fixed(bytes) => *bytes,
                     NdPush::Quant(bytes) => bytes.as_slice(),
@@ -799,6 +801,7 @@ impl OpTemplate {
                         y: 1,
                         z: 1,
                         barrier: true,
+                        kind: "mm",
                     });
                 }
                 let (pipe, bar) = match use_f16 {
@@ -821,7 +824,7 @@ impl OpTemplate {
                     NdPush::Mm(PcQ4Mm { m: *m, n: n_tok, k: *k, split_k: 1, hc: 1 })
                 };
                 items.push(NdItem::Dispatch {
-                    pipe, push, x, y, z: 1, barrier: bar,
+                    pipe, push, x, y, z: 1, barrier: bar, kind: "mm",
                 });
             }
             Self::Quant { pi, k, bar, b256 } => {
@@ -831,7 +834,7 @@ impl OpTemplate {
                 } else {
                     (q4_op_push(VIT_OP_QUANT_Q8, *k, 0, 0, 0, 0, 0.0, 0.0), 1, n_tok)
                 };
-                items.push(NdItem::Dispatch { pipe: *pi, push: NdPush::Quant(push), x, y, z: 1, barrier: *bar || ordered });
+                items.push(NdItem::Dispatch { pipe: *pi, push: NdPush::Quant(push), x, y, z: 1, barrier: *bar || ordered, kind: "quant" });
             }
             Self::Op { pi, push, gx, gy_mode, bar } => {
                 let y = match gy_mode {
@@ -839,13 +842,13 @@ impl OpTemplate {
                     GyMode::Readouts => n_ro,
                 };
                 items.push(NdItem::Dispatch {
-                    pipe: *pi, push: NdPush::Fixed(push), x: *gx, y, z: 1, barrier: *bar || ordered,
+                    pipe: *pi, push: NdPush::Fixed(push), x: *gx, y, z: 1, barrier: *bar || ordered, kind: "other",
                 });
             }
             Self::Attn { pi, bar, pair } => items.push(NdItem::Dispatch {
                 pipe: attn_override.unwrap_or(*pi), push: NdPush::Attention(attention), x: max_q_tiles.max(1),
                 y: if *pair && attn_override.is_none() { attention.n_head / 2 } else { attention.n_head },
-                z: attention.n_segs, barrier: *bar || ordered,
+                z: attention.n_segs, barrier: *bar || ordered, kind: "attn",
             }),
             Self::KvCopy { .. } => unreachable!("KvCopy is expanded by the flat item builder"),
         }
@@ -1388,6 +1391,18 @@ impl NdWorkspace {
         Ok(ws)
     }
 
+    /// Fork measurement: FLOPs of the dense projections for one forward of `n_tok` tokens.
+    fn mm_flops(&self, n_tok: u32) -> u64 {
+        self.steps
+            .iter()
+            .map(|st| match st {
+                OpTemplate::Mm { m, k, .. } => 2 * u64::from(*m) * u64::from(*k),
+                _ => 0,
+            })
+            .sum::<u64>()
+            * u64::from(n_tok)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn submit(
         &mut self,
@@ -1399,7 +1414,15 @@ impl NdWorkspace {
         n_ro: u32,
         max_keys: u32,
         cache: Option<&DecisionStateKvCache>,
+        work_attn_flops: u64,
     ) -> Result<()> {
+        if let Ok(path) = std::env::var("ND_WORK") {
+            use std::io::Write;
+            let line = format!("{{\"mm\":{},\"attn\":{},\"n_tok\":{},\"n_segs\":{}}}\n", self.mm_flops(n_tok), work_attn_flops, n_tok, n_segs);
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                let _ = f.write_all(line.as_bytes());
+            }
+        }
         let kv_tag = match (self.kv_mode, cache) {
             (NdKvMode::Capture, Some(cache)) => (cache.generation() << 2) | 1,
             (NdKvMode::Suffix, Some(cache)) => (cache.generation() << 2) | 2,
@@ -1424,10 +1447,16 @@ impl NdWorkspace {
                 } else {
                     self.flat_items(n_tok, max_q_tiles, n_ro, attention, attn_override, cache)?
                 };
-                let items: Vec<_> = ops
+                let drop = std::env::var("ND_ABLATE").ok();
+                let item_refs: Vec<_> = ops
                     .iter()
+                    .filter(|op| match (&drop, op) {
+                        (Some(d), NdItem::Dispatch { kind, .. }) => *kind != d,
+                        _ => true,
+                    })
                     .map(|op| op.bind(&self.bufs, &self.pipes, cache))
                     .collect();
+                let items = item_refs;
                 let batch = if tiled {
                     256
                 } else if cfg!(target_os = "macos") {
@@ -2103,7 +2132,21 @@ impl NemotronDecisionGpu {
             .max()
             .unwrap_or(0);
 
-        ws.submit(gpu, cfg, n_tok as u32, max_q_tiles, n_segs as u32, n_ro as u32, max_keys, cache)?;
+        let work_attn_flops = if std::env::var("ND_WORK").is_ok() {
+            let per_layer = segments
+                .iter()
+                .map(|sg| {
+                    let q = u64::from(sg.q_end.saturating_sub(sg.q_start));
+                    let k = u64::from(sg.k0_end.saturating_sub(sg.k0_start))
+                        + u64::from(sg.k1_end.saturating_sub(sg.k1_start));
+                    4 * u64::from(cfg.n_head) * u64::from(cfg.head_dim) * q * k
+                })
+                .sum::<u64>();
+            per_layer * u64::from(cfg.n_layer)
+        } else {
+            0
+        };
+        ws.submit(gpu, cfg, n_tok as u32, max_q_tiles, n_segs as u32, n_ro as u32, max_keys, cache, work_attn_flops)?;
 
         let mut ro_f32 = vec![0.0f32; n_ro * n_embd];
         gpu.read_buf(&ws.bufs[ws.i_ro_f32], bytemuck::cast_slice_mut(&mut ro_f32))?;
