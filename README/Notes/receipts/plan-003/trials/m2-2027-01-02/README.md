@@ -55,6 +55,6 @@ more positions per lane is slower here, which differs from the M5 result.
 
 Scratch harnesses `tmp/ptq`, `tmp/ptq2` and `tmp/ff` in the M2 worktree; sources are not in Git. The signed
 weight-stationary kernel (`v3.metal`, `v3host.mm`, `v3run.py`) is exact on all eight shapes and reproduced on
-M4, and slower than the baseline kernels on both chips (48.2 ms for the 401 projections here). On this chip a
+M4, and slower than the baseline kernels on both chips (M4 measured 47.3 ms for the 401 projections). On this chip a
 table read per weight byte costs about 15 FP32 ops when the table is hot and far more when per-slot tables are
 not resident, so lookups do not pay for ternary decode here.

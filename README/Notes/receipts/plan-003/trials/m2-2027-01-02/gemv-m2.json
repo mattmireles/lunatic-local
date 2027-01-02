@@ -1,10 +1,27 @@
 {
-  "host": "m2-studio, Apple M2 Ultra 60 GPU cores, 64 GiB, macOS 27.3.1",
-  "date": "2027-01-02",
-  "inputs": "/tmp/p003-common-JagllPqZ/decode (rotated M2 activations, eight shapes, 401 folded names); checkpoint SHA-256 929560ec9d37cf3cadd4b00cc87b51c570082a628dd830b4692dc0b2ed18dbbe",
-  "method": "isolated Metal kernels, GPU time per dispatch of at least 256 MiB (byte-identical copies), under /tmp/qween-gpu.lock and heavy.sh --quiet; float64 numpy oracle and the coordinator's signed checker",
-  "weight_stream_GBps": {"row_major_word_per_lane_trivial_work": "520-587", "tiled_warp_slice_trivial_work": "554-665", "tiled_2ops_per_byte": "593-660", "lane_per_row_scalar_loads": 72, "tiled_120KB_planes": "116-167"},
-  "table_lookup_kernels_GBps": {"per_slot_table_one_gather_per_byte": "86-139", "threadgroup_f16_tables": "149-189", "half_tables": "74-131", "all_shapes_sum_ms": {"mv_v3_401": 48.2, "mv_v3_96_subset": 14.78}},
-  "calibration": {"scalar_gathers_from_1KB_table": "1.5e12 per second", "float4_gathers": "0.7e12 per second", "fp32_fma_latency_bound_loop": "3.5e12 per second", "half2_fma": "6.7e12 per second"},
-  "conclusion": "On this chip one table read per weight byte costs about 15 FP32 ops when hot and far more when the per-slot tables are not resident; table lookups do not pay for ternary decode. The float-floor formulation (about 16 FP32 ops per byte) is the practical decode floor, and Prism's 19.27 ms for the 401 projections sits at this chip's FP32 rate."
+ "host": "m2-studio, Apple M2 Ultra 60 GPU cores, 64 GiB, macOS 27.3.1",
+ "date": "2027-01-02",
+ "inputs": "/tmp/p003-common-JagllPqZ/decode (rotated M2 activations, eight shapes, 401 folded names); checkpoint SHA-256 929560ec9d37cf3cadd4b00cc87b51c570082a628dd830b4692dc0b2ed18dbbe",
+ "method": "isolated Metal kernels, GPU time per dispatch of at least 256 MiB (byte-identical copies), under /tmp/qween-gpu.lock and heavy.sh --quiet; float64 numpy oracle and the coordinator's signed checker",
+ "weight_stream_GBps": {
+  "row_major_word_per_lane_trivial_work": "520-587",
+  "tiled_warp_slice_trivial_work": "554-665",
+  "tiled_2ops_per_byte": "593-660",
+  "lane_per_row_scalar_loads": 72,
+  "tiled_120KB_planes": "116-167"
+ },
+ "table_lookup_kernels_GBps": {
+  "per_slot_table_one_gather_per_byte": "86-139",
+  "threadgroup_f16_tables": "149-189",
+  "half_tables": "74-131",
+  "two_shape_subset_96_projections_ms": 14.78
+ },
+ "calibration": {
+  "scalar_gathers_from_1KB_table": "1.5e12 per second",
+  "float4_gathers": "0.7e12 per second",
+  "fp32_fma_latency_bound_loop": "3.5e12 per second",
+  "half2_fma": "6.7e12 per second"
+ },
+ "conclusion": "On this chip one table read per weight byte costs about 15 FP32 ops when hot and far more when the per-slot tables are not resident; table lookups do not pay for ternary decode. The float-floor formulation (about 16 FP32 ops per byte) is the practical decode floor, and Prism's 19.27 ms for the 401 projections sits at this chip's FP32 rate.",
+ "evidence": "Timing figures come from dispatches whose outputs were checked only after the signed correction (S[b]); the full eight-shape table-lookup timing was taken before that correction and is not reported as a signed result."
 }
