@@ -191,16 +191,19 @@ The `GpuPrefill` integration (the path `Qwen35MetalEngine` uses) picks the NAX
 pipe only for regular `ATTEND_PREFILL`, `head_dim=256`, non-Hunyuan, and
 `gpu.apple_family() >= 10`; segmented/decision prefills, relocated rows and
 speculative verification stay on the stock pipe. It is **default on the
-measured Apple M5 Ultra and two Qwen3.5 shapes**: 0.8B (`n_embd=1024`, 8 query
-/ 2 KV heads) and 4B (`n_embd=2560`, 16 query / 4 KV heads).
-`LUNATIC_ATTN_NAX=0` is the stock escape hatch; `LUNATIC_ATTN_NAX=1` opts other
-Apple10+ devices and other `head_dim=256` Qwen3.5 shapes in (pre-Apple10
-hardware cannot construct the NAX pipe). Keep the device/env gate until those
-chips and model shapes have their own rows. Qwen35Gpu's QSA prefill has a
-separate experimental `LUNATIC_QSA_NAX=1` pipe with the same 16-row query tile
-and a stock fallback for segmented calls; it remains opt-in and is not enabled
-for Q8 KV. An exploratory 35B MoE Q8-KV server A/B was timing-neutral
-(13.28 s stock vs 13.18 s NAX at 32K), so it is not used for production claims.
+measured Apple M5 Ultra and Qwen3.5-0.8B shape only** (`n_embd=1024`, 8 query /
+2 KV heads). `LUNATIC_ATTN_NAX=0` is the stock escape hatch;
+`LUNATIC_ATTN_NAX=1` opts other Apple10+ devices and other `head_dim=256`
+Qwen3.5 shapes in (pre-Apple10 hardware cannot construct the NAX pipe). The
+4B shape is opt-in only: it had exact free-running matches on the fork base,
+but after syncing upstream/main's Q5_K decode matvec change (#471), the frozen
+32K gate has 32/64 free-running mismatches (teacher-forced 0/64) despite
+identical prefill argmax. Do not default it again until it passes the same
+frozen gate on the current tree. Qwen35Gpu's QSA prefill has a separate
+experimental `LUNATIC_QSA_NAX=1` pipe with the same 16-row query tile and a
+stock fallback for segmented calls; it remains opt-in and is not enabled for
+Q8 KV. An exploratory 35B MoE Q8-KV server A/B was timing-neutral (13.28 s
+stock vs 13.18 s NAX at 32K), so it is not used for production claims.
 
 Real-KV server rows (`Q4_K_M`, `--ctx 131072`, no draft/mmproj):
 
@@ -222,10 +225,15 @@ through 32 tokens; the separate 512-token repeated-text caveat is below.
 Frozen real-text parity (`q35_prefill_nax_parity`, `AGENTS.md` tokenized to
 32K): prefill logits `cos=0.999997052`, `max_abs=0.042427`,
 `mean_abs=0.007163`, identical argmax; 0/64 teacher-forced next-token
-mismatches and 0/64 free-running greedy mismatches. The 0.8B shape also passes
-512 free-running tokens with 0/512 mismatches at 32K (`cos=0.999997295`,
-`max_abs=0.056871`) and at 64K (`cos=0.999995817`, `max_abs=0.064401`). The
-full 90,467-token `AGENTS.md` prompt is a separate free-running 512-token check:
+mismatches and 0/64 free-running greedy mismatches on the fork base. On the
+synced upstream tree the 0.8B shape still passes 0/64 free-running at 32K
+(`cos=0.999993004`, `max_abs=0.052256`, identical argmax). The same upstream
+tree's 4B result is `cos=0.999995891`, `max_abs=0.031878`, identical argmax,
+0/64 teacher-forced and **32/64 free-running mismatches**, so 4B is opt-in
+until re-qualified. The 0.8B shape also passes 512 free-running tokens with
+0/512 mismatches at 32K (`cos=0.999997295`, `max_abs=0.056871`) and at 64K
+(`cos=0.999995817`, `max_abs=0.064401`) on the fork base. The full
+90,467-token `AGENTS.md` prompt is a separate free-running 512-token check:
 the complete generated text is identical between stock and NAX.
 
 At 64K the frozen 4B prompt is `AGENTS.md` repeated to exactly 65,536 tokens.
