@@ -133,6 +133,18 @@ Stock main `3f517fa3`, Qwen3.5-0.8B-Q4_K_M, harness 66e7a660/e0397de3 miss mode,
 - 10 pairs all arms: none ~110/111 ms; gpu/gpu_mem/gpu_stop_20/100/500 all ~110 ms; full CPU busy core ~72-73 ms (-33%).
 - Duty-cycled CPU: none 106.2/109.2 ms, cpu_duty_10 112.1/109.2, cpu_duty_1 108.0/111.9, cpu 71.8/73.1 ms (3s/30s medians). Only a full busy core gets the gain; 10%/1% duty matches none. GPU keep-warm and partial core keep-warm do not help; no engine-side keep-warm adopted.
 
+## Issue: M4 Max decision-tier options (F16 copies + paired tile) — small gain, stay opt-in
+
+Stock upstream `3f517fa3`, Decision-8B Q4_K_M, default isolated layout Q1, `/v1/systemone`, fresh server per arm, binary SHA `e5445ddd`.
+
+- 8K state (7,986 tokens): default 17.76/17.80 s; `LUNATIC_DEC_F16=1` 17.41 s; `LUNATIC_DECISION_PAIRED=1` 17.60 s; both 17.27 s (-2.8%). Full JSON identical (`324a90b24f295f04`); peak footprint 1132-1178 MB default, 1260 f16, 1027 paired, 1193 both.
+- 32K state (31,998 tokens): default 153.50/153.49 s; both 151.42 s (-1.35%); full JSON identical (`67bf7f927ddebee6`); peak 1939.9 vs 2042.7 MB (+103 MB f16 scratch).
+- Read: M4 Max gains only ~1% paired and ~2% copies at 8K, shrinking to ~1.35% combined at 32K for +100 MB; keep both opt-in on M4 (the M1 gate is a different chip).
+
+## Rejected: integer-dot IQ MoE M=1 path
+
+Compact int8 shared activations plus exact int8/int8 dot products for Qwen4 IQ1_M/IQ2_S/IQ2_XS/IQ2_XXS matched greedy output (`aed72c4f4f1e`) but ran 79.07 vs 94.47 tok/s on M4 plain decode (-16%); reverted. Sparse IQ MoE row is not made faster by replacing the half/float path with int4 multiplies on Metal.
+
 ### If This Recurs
 
 Re-measure on the exact M4 Max with alternating same-build pairs under `heavy.sh --quiet`; check whether the active queue has promoted #462/#464 before re-testing long-context decode/prefill.
