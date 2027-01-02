@@ -74,6 +74,16 @@ Corpus SHA-256: `6007fccc142048e91d785aea76c9d74c06028785cf2208190626e5a049f977b
 
 Scope: this 20 KB Rust corpus only. It does not generalize to all coding, and it is not the frozen-reference margin — the frozen prompts and their margins come from the M6 row-3 freeze (case 0 observed_min_margin 2.83005, case 1 4.36077).
 
+## M1 Prism Metal backend (Bonsai 2.5 27B PTQ1_0, this Mac)
+
+Pinned Prism runtime rebuilt with `GGML_METAL=ON` (same tag/commit, Xcode 26.2 SDK sysroot). `llama-bench -m Ternary-Bonsai-2.5-27B-PTQ1_0.gguf -p 64 -n 16 -r 1 -ngl 99`:
+
+- `ggml_metal_device_init: GPU family: MTLGPUFamilyMetal4 (5002)`, `has tensor = false` (no NAX on Apple7), `recommendedMaxWorkingSetSize = 12713 MB`
+- pp64: **30.38 tok/s**; tg16: **6.08 tok/s**
+- Load 3.6 s (vs 15–18 s CPU); greedy output coherent (`return 0 / elif`)
+
+M1 roofline for short history (frozen-report active-byte convention): 5,704,596,576 Bonsai active weight bytes (incl. one embedding row) + 2 × 156,893,184 recurrent bytes + KV at 65,536 bytes/position. At the measured 58.23 decimal GB/s that is **~103.36 ms/token** with negligible KV (the 96 ms figure covers folded projections only). Prism Metal decode at 6.08 tok/s ≈ 58% of that. The M1's GPU is only marginally faster than its CPU for this model (CPU 5.00 tok/s). Note: the tg16 figure is a single-run smoke, not a populated-history comparison.
+
 ## M1 lunatic-local baseline (Qwen3.5-0.8B Q4_K_M, this Mac)
 
 Checkpoint `unsloth/Qwen3.5-0.8B-GGUF` `Qwen3.5-0.8B-Q4_K_M.gguf` (532,517,120 bytes, SHA-256 `bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517`, matches HF LFS oid). `lunatic-local info --ctx 8192`: 24 blocks (6 full-attention, 18 linear), hidden 1024, weights 0.49 GiB, total 1.08 GiB / GPU heap 11.84 GiB.

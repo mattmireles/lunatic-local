@@ -18,21 +18,26 @@
     "consecutive-list.f32.gz_sha256": "dfe65099f909291d87f5ed42526f28cb0ea520eb2c815c8f86c60a3bd17ad164",
     "serialization-vectors.f32.gz_sha256": "95a34647ff1df1d8cbb7df9c768eecc3f813a903db1987ccb0e558db5b74623d"
   },
-  "case_binaries_sha256": {
-    "case-0-consecutive-list.bin": "5e97ec052ef73e5b0470f8c900e707cf5dd849d9621a9fddddcf92a36564d5d2",
-    "case-1-serialization-vectors.bin": "b5d8554a5dd2a497cb932ff778510dbd7f11f38cf2a4a7f7d44f5ba2c5206b8d",
-    "case-1-nosplit.bin": "50d51c0854a40d73737c6caffe75f00ce1eb835e015b9a50e6b472b606ef2fe8"
+  "prep": {
+    "script": "replay-prep.py",
+    "command": "python3 replay-prep.py /tmp/p003-gold-53uUWuMH out",
+    "case_binaries_sha256": {
+      "case-0-consecutive-list.bin": "5e97ec052ef73e5b0470f8c900e707cf5dd849d9621a9fddddcf92a36564d5d2",
+      "case-1-serialization-vectors.bin": "b5d8554a5dd2a497cb932ff778510dbd7f11f38cf2a4a7f7d44f5ba2c5206b8d"
+    },
+    "ref_f32_sha256": {
+      "ref-0-consecutive-list.f32": "43d5117afcd3743ae40f148cdbbf5315c48c761b7127c748ee3204552ef2b407",
+      "ref-1-serialization-vectors.f32": "2f3b53e1ea534ed72f95aad0975f8c04833002ac330385662b3d6216fc644b4d"
+    }
   },
-  "ref_f32_sha256": {
-    "ref-0-consecutive-list.f32": "43d5117afcd3743ae40f148cdbbf5315c48c761b7127c748ee3204552ef2b407",
-    "ref-1-serialization-vectors.f32": "2f3b53e1ea534ed72f95aad0975f8c04833002ac330385662b3d6216fc644b4d"
-  },
+  "replay_command": "replay <model.gguf> <case.bin> <ref.f32> [chunked|single-prefix|no-cache-boundary]",
   "runs": [
     {
       "case": "consecutive-list",
       "n_prompt": 134,
       "cached_prefix_tokens": 0,
-      "batching": "single batch (n_batch 512; prompt fits)",
+      "mode": "chunked",
+      "batching": "single batch (prompt fits in n_batch=512)",
       "prefill_cosine": 0.999995,
       "top1_model": 220,
       "top1_ref": 220,
@@ -47,7 +52,8 @@
       "case": "serialization-vectors",
       "n_prompt": 1161,
       "cached_prefix_tokens": 1095,
-      "batching": "cached prefix in n_batch=512 ubatches (512+512+71), then 66-token suffix with output logits at the last position",
+      "mode": "chunked",
+      "batching": "cached prefix in n_batch=512 ubatches (512+512+71), then 66-token suffix with output logits at the last position (the reference capture method)",
       "prefill_cosine": 0.999993,
       "top1_model": 328,
       "top1_ref": 328,
@@ -62,7 +68,8 @@
       "case": "serialization-vectors",
       "n_prompt": 1161,
       "cached_prefix_tokens": 1095,
-      "batching": "NEGATIVE CONTROL: single 1095-token llama_process call for the prefix (not the reference's 512/512/71 ubatch split)",
+      "mode": "single-prefix",
+      "batching": "NEGATIVE CONTROL: one llama_process call for the whole 1095-token prefix, then the 66-token suffix",
       "prefill_cosine": 0.981511,
       "top1_model": 328,
       "top1_ref": 328,
@@ -72,7 +79,28 @@
       "max_abs_diff": 7.394154,
       "greedy_steps_matched": "64/64",
       "first_diff": -1
+    },
+    {
+      "case": "serialization-vectors",
+      "n_prompt": 1161,
+      "cached_prefix_tokens": 1095,
+      "mode": "no-cache-boundary",
+      "batching": "SENSITIVITY CHECK: all 1161 tokens in n_batch=512 ubatches (512+512+137), no cache boundary at 1095",
+      "prefill_cosine": 0.999993,
+      "top1_model": 328,
+      "top1_ref": 328,
+      "top1_match": true,
+      "margin_model": 6.259398,
+      "margin_ref": 6.263777,
+      "max_abs_diff": 0.083089,
+      "greedy_steps_matched": "64/64",
+      "first_diff": -1
     }
   ],
-  "replay_command": "replay <model.gguf> <case.bin> <ref.f32>  # replay.cpp in this directory; case binaries extracted from reference.json by replay-prep (see README.md)"
+  "notes": [
+    "The reference capture chunked the cached prefix into n_batch=512 ubatches (512+512+71). Reproducing that exactly (mode=chunked) gives cosine 0.999993.",
+    "A single 1095-token llama_process call (mode=single-prefix) diverges to cosine 0.981511 (max_abs_diff 7.39) but still matches top-1 and 64/64 greedy steps; the large margins (~6) make the greedy path robust to the numerical drift.",
+    "mode=no-cache-boundary (512+512+137, no cache boundary) matches mode=chunked bit-for-bit on the reported metrics (cosine 0.999993, max_abs_diff 0.083089), so the ubatch boundaries, not the cache boundary, determine the numerics.",
+    "case-1-nosplit.bin (cached_prefix_tokens=0, all 1161 tokens in one batch) was an earlier experiment that fails with 'n_outputs=0' and is not used; the negative control is mode=single-prefix on case-1-serialization-vectors.bin."
+  ]
 }

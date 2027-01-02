@@ -49,13 +49,14 @@ static Top2 top2(const float * logits, int32_t n) {
 }
 
 int main(int argc, char ** argv) {
-    if (argc != 4) {
-        fprintf(stderr, "usage: %s <model.gguf> <case.bin> <ref.f32>\n", argv[0]);
+    if (argc < 4 || argc > 5) {
+        fprintf(stderr, "usage: %s <model.gguf> <case.bin> <ref.f32> [chunked|single-prefix|no-cache-boundary]\n", argv[0]);
         return 2;
     }
     const char * model_path = argv[1];
     const char * case_path = argv[2];
     const char * ref_path = argv[3];
+    const char * mode = argc == 5 ? argv[4] : "chunked";
 
     // read case
     FILE * cf = fopen(case_path, "rb");
@@ -118,14 +119,28 @@ int main(int argc, char ** argv) {
 
     llama_batch_ext * batch = llama_batch_ext_init(ctx);
 
-    // prefill, preserving the cached prefix split when one is recorded
+    // prefill. Modes:
+    //   chunked           - cached prefix in n_batch=512 ubatches, then the suffix (the reference capture method)
+    //   single-prefix     - one llama_process call for the whole prefix, then the suffix (negative control)
+    //   no-cache-boundary - all n_prompt tokens in n_batch=512 ubatches, no cache boundary (sensitivity check)
     const int32_t split = (cached_prefix > 0 && cached_prefix < n_prompt) ? cached_prefix : n_prompt;
-    if (split < n_prompt) {
-        // chunk the prefix into n_batch-sized ubatches, as the reference capture did
-        for (int32_t off = 0; off < split; off += 512) {
-            const int32_t n = (split - off) < 512 ? (split - off) : 512;
-            batch_set_tokens(batch, ids.data() + off, n, off, -1);
-            if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch)) { fprintf(stderr, "prefix decode failed at %d\n", off); return 1; }
+    if (strcmp(mode, "no-cache-boundary") == 0) {
+        for (int32_t off = 0; off < n_prompt; off += 512) {
+            const int32_t n = (n_prompt - off) < 512 ? (n_prompt - off) : 512;
+            const bool last = (off + n == n_prompt);
+            batch_set_tokens(batch, ids.data() + off, n, off, last ? n - 1 : -1);
+            if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch)) { fprintf(stderr, "prefill decode failed at %d\n", off); return 1; }
+        }
+    } else if (split < n_prompt) {
+        if (strcmp(mode, "single-prefix") == 0) {
+            batch_set_tokens(batch, ids.data(), split, 0, -1);
+            if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch)) { fprintf(stderr, "prefix decode failed\n"); return 1; }
+        } else {
+            for (int32_t off = 0; off < split; off += 512) {
+                const int32_t n = (split - off) < 512 ? (split - off) : 512;
+                batch_set_tokens(batch, ids.data() + off, n, off, -1);
+                if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch)) { fprintf(stderr, "prefix decode failed at %d\n", off); return 1; }
+            }
         }
         batch_set_tokens(batch, ids.data() + split, n_prompt - split, split, n_prompt - split - 1);
         if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch)) { fprintf(stderr, "suffix decode failed\n"); return 1; }
@@ -152,7 +167,7 @@ int main(int argc, char ** argv) {
     const float margin = t_model.v0 - t_model.v1;
     const float ref_margin = t_ref.v0 - t_ref.v1;
 
-    printf("case=%s n_prompt=%d cached_prefix=%d\n", name, n_prompt, cached_prefix);
+    printf("case=%s n_prompt=%d cached_prefix=%d mode=%s\n", name, n_prompt, cached_prefix, mode);
     printf("prefill cosine=%.6f top1_model=%d top1_ref=%d top1_match=%d\n", cosine, t_model.id0, t_ref.id0, t_model.id0 == t_ref.id0);
     printf("margin_model=%.6f margin_ref=%.6f max_abs_diff=%.6f\n", margin, ref_margin, max_abs);
 
