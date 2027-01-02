@@ -264,3 +264,44 @@ PR 471 (head `1e8a685c`, `perf/m4-qwen35-kq-matvec`) speeds up the Q5_K decode m
 - **9.4 percent more tokens a second**, outputs unchanged. The Q4_K_M 9B decodes at 14.9 ms a token here, so Q5_K remains the slower choice on this chip by about 4 percent after the PR (14 percent before).
 - Receipts: `runs/pr471` (`ab.txt`, the two prefill runs).
 
+
+## Ternary (PTQ1_0) projections on this chip: table lookups do not pay, the float pipe is the floor (scratch)
+
+**First measured:** 2027-01-02, for [Plan 003](../Plans/003-prism-bonsai-25-metal-plan.md) on PrismML Ternary
+Bonsai 2.5 27B (`PTQ1_0`: 28 bytes per 128 weights; five base-3 trits per byte). Isolated Metal kernels in
+scratch, real checkpoint bytes, GPU time per dispatch of at least 256 MiB, the [receipts](receipts/plan-003/trials/m2-2027-01-02/README.md).
+
+### What a weight byte costs
+
+| Kernel form | Rate | Reading |
+| --- | ---: | --- |
+| Coalesced word per lane, trivial work per word | 520 to 665 GB/s | The stream itself is fine in row-major and tiled layouts. |
+| One lane per row, scalar loads | 72 GB/s | Each 4-byte load pulls a 32-byte sector that is not reused. |
+| One table read per weight byte (table shared by every lane) | 86 to 139 GB/s | About 40 ns per read, unhidden, even with half tables or threadgroup memory. |
+| Same loads, no table read | 331 to 425 GB/s | The gap is the table read, not the stream. |
+| Same loads, byte arrays indexed inside unrolled loops | 120 to 167 GB/s | Write the four byte extractions out by hand; the array form is three times slower. |
+
+### Calibration and reading
+
+- Scalar reads from a 1 KB table: 1.5 trillion a second. FP32 FMA in a latency-bound loop: 3.5 trillion a
+  second; `half2` FMA: 6.7 trillion. A hot table read therefore costs about 15 FP32 operations, and a table
+  that is not resident in the core's cache costs far more.
+- The float-only form of a ternary dot costs about 16 FP32 operations per weight byte: one conversion, five
+  multiply-and-floor pairs, five fused multiply-adds. At this chip's FP32 rate that is about 18 ms for the
+  401 projections of the 27B model, which is what the Prism kernel measures here (19.27 ms). No decode
+  kernel choice on this chip makes the 27B ternary projections much cheaper than that.
+- The first form of a float-only kernel that staged coefficients in threadgroup memory and synchronized
+  every 32 words ran at 96 GB/s on the M4 Max: a synchronization every 128 bytes per warp costs more than the
+  arithmetic it saves. Stage over hundreds of words, or keep coefficients in registers per byte-owning lane
+  as the Prism kernel does.
+
+### Codec notes that produced wrong answers until fixed
+
+- Digit `n` of byte `b` is `(((b * 3^n) mod 256) * 3) >> 8`; the trit is digit minus one. Element `m + 16n`
+  of a block carries digit `n` of byte `m`; for the two tail bytes, element `120 + h + 2m` carries digit `m`
+  and digit four is zero.
+- A slot table that sums `digit * x` must subtract the slot's activations once per byte; the per-block form
+  subtracts the block's activation sum, scaled by the block scale, once. A kernel and an oracle that both
+  omit it agree with each other and are wrong; check one row against an independent signed oracle.
+- With `g_k = floor(3^k b / 256)`: digit `n` equals `g_{n+1} - 3 g_n`, so the trit-weighted sum of a byte's
+  five activations is `sum_{k=1..4} g_k (y_{k-1} - 3 y_k) + g_5 y_4 - sum y`. The index order matters.
