@@ -43,7 +43,7 @@ Result: **`Shared inputs verified for eight decode and seven prefill shapes.`** 
 
 ## Independent Prism CPU replay of the frozen reference (this Mac)
 
-Snapshot staged by the coordinator at `/tmp/p003-gold-53uUWuMH` (SHA256SUMS: `reference.json` `3e5eb25a5634373d8b020ad968f90658b5e785cccedbf7cfc306e97e017eed92`, `consecutive-list.f32.gz` `dfe65099…`, `serialization-vectors.f32.gz` `95a34647…` — all `OK`). Replay tool: `replay/replay.cpp` (scratch, not committed) built against the pinned runtime; case binaries extracted from `reference.json`.
+Snapshot staged by the coordinator at `/tmp/p003-gold-53uUWuMH` (SHA256SUMS: `reference.json` `3e5eb25a5634373d8b020ad968f90658b5e785cccedbf7cfc306e97e017eed92`, `consecutive-list.f32.gz` `dfe65099…`, `serialization-vectors.f32.gz` `95a34647…` — all `OK`). Replay tool: `replay.cpp` in this directory (scratch provenance, not part of the engine) built against the pinned runtime; case binaries extracted from `reference.json`. Machine-readable results: `replay-results.json` in this directory (both batches plus the single-batch negative control; hashes of the model-derived binaries, which are not committed).
 
 **Case 0 — consecutive-list** (134 prompt tokens, `cached_prefix_tokens = 0`, 64 greedy steps):
 
@@ -85,6 +85,6 @@ Scope: this 20 KB Rust corpus only. It does not generalize to all coding, and it
 
 ## Not done / blocked
 
-- M6 host-fixture replay (codec/fold/parity + malformed-input negative controls): waiting on the M6 host prototype SHA on `perf/prism-bonsai-003-m6`.
+- M6 host-fixture replay (codec/fold/parity + malformed-input negative controls): waiting on the M6 host prototype SHA on `perf/prism-bonsai-003-m6` (held for four review findings as of 2027-01-02 02:07 PT).
 - 27B Q4 baseline: not on this Mac by design (16 GiB); the identical two-chip gate needs M6 + M4/M5.
-- Full margin table: perplexity pass still running (~8 of 15 chunks done).
+- lunatic-local `info` undercount regression check on the M6 prototype (851 packed tensors must total 5,982,713,856 bytes / 5.57 GiB, or an explicit unsupported error; `serve` must refuse before GPU allocation): to run when the M6 prototype lands.
