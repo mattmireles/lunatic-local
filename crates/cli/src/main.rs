@@ -291,7 +291,34 @@ fn dory2_info(
     Ok(out)
 }
 
+/// Experiment (Plan 001 idle-wake): `LUNATIC_QOS=interactive|initiated|default` sets the quality-of-service
+/// class of the main thread before any worker starts, so threads created later inherit it. A machine that has
+/// been idle for a few seconds paid 21-40 ms more on the first token than one that just answered, and a
+/// busy CPU core recovered about half of it while a busy GPU did not (README/Notes/interactive-latency.md).
+/// Off by default: without the variable nothing changes.
+#[cfg(target_os = "macos")]
+fn apply_qos_from_env() {
+    unsafe extern "C" {
+        safe fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    }
+    let class = match std::env::var("LUNATIC_QOS").as_deref() {
+        Ok("interactive") => 0x21, // QOS_CLASS_USER_INTERACTIVE
+        Ok("initiated") => 0x19,   // QOS_CLASS_USER_INITIATED
+        Ok("default") => 0x15,     // QOS_CLASS_DEFAULT
+        _ => return,
+    };
+    // A plain libpthread call on the current thread with valid QoS constants.
+    let rc = pthread_set_qos_class_self_np(class, 0);
+    if rc != 0 {
+        eprintln!("lunatic-local: LUNATIC_QOS not applied (pthread_set_qos_class_self_np returned {rc})");
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn apply_qos_from_env() {}
+
 fn main() -> Result<()> {
+    apply_qos_from_env();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(topic) = lunatic_local::detect_help_topic(&args) {
         print!("{}", lunatic_local::render_help(topic));
