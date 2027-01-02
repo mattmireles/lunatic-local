@@ -1,0 +1,6 @@
+Which papers establish how hybrid attention and recurrent models checkpoint, evict, roll back or restore reusable prefixes while protecting convolution, KV and speculative state?
+Which papers isolate the benefits and costs of shared-prefix fanout, segmented prefill or chunk scheduling, especially with active-stream stalls, TTFT, tail latency or concurrent expert reuse measured?
+Which papers measure the cost of multi-row verification versus one-row decode on Apple GPUs or comparable bandwidth-limited systems, including weight or KV sharing, replay and state publication?
+Which papers derive or measure exact GPU sampling and multi-candidate rejection for speculative decoding, including top-k truncation, ties, residual distributions or RNG equivalence?
+Which papers separate low-bit weight decompression, codebook or scale arithmetic, dispatch and occupancy from sustained memory traffic in small-batch GPU inference?
+Which papers measure useful output per verification pass, byte or second for fixed-budget chain, tree, block or prompt-lookup proposals, including comparisons against strong baselines and negative results?

@@ -1,0 +1,3 @@
+How do practitioners measure sustainable bandwidth, kernel throughput, dispatch and synchronization on Apple Silicon Metal, CUDA and Vulkan, and distinguish modeled payload from actual DRAM traffic in decode, prefill and long context?
+How do multi-row and tree verifiers share weights, KV and routed experts across tokens, and what determines break-even including drafting, rejection, recurrent rollback, sampling and commit?
+How do engines reuse hybrid Gated DeltaNet or Mamba and attention state across requests and pack isolated suffixes or chunked prefills without corrupting caches or starving decode?

@@ -1,0 +1,15 @@
+position 16384: prefill 22.82 s wall (22.76 s GPU) for the plain graph, 22.81 s (22.76 s GPU) for the staged graph
+position 16384: plain recorded step at position 16384: 61.827 ms (GPU 61.709)
+position 16384: plain recorded step at position 100: 9.528 ms (GPU 9.430)
+position 16384: plain recorded step at position 16384: 61.824 ms (GPU 61.711)
+position 16384: plain recorded step at position 100: 9.477 ms (GPU 9.389)
+position 16384: step plain 61.772 ms (GPU 61.667), staged 15.653 ms (GPU 15.561); matvecs only plain 5.882 ms, staged 5.810 ms; not a weight read: plain 55.890 ms, staged 9.843 ms; ratio 3.95x
+position 16384: 16 greedy steps from token 7, logits identical after every step; tokens [220, 220, 16, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15]
+position 32768: prefill 64.36 s wall (64.26 s GPU) for the plain graph, 64.39 s (64.29 s GPU) for the staged graph
+position 32768: plain recorded step at position 32768: 114.248 ms (GPU 114.133)
+position 32768: plain recorded step at position 100: 9.516 ms (GPU 9.431)
+position 32768: plain recorded step at position 32768: 114.164 ms (GPU 114.050)
+position 32768: plain recorded step at position 100: 12.440 ms (GPU 12.348)
+position 32768: step plain 114.126 ms (GPU 113.985), staged 22.864 ms (GPU 22.093); matvecs only plain 5.911 ms, staged 5.851 ms; not a weight read: plain 108.216 ms, staged 17.013 ms; ratio 4.99x
+position 32768: 16 greedy steps from token 7, logits identical after every step; tokens [220, 220, 16, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured

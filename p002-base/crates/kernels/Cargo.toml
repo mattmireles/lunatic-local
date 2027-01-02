@@ -1,0 +1,22 @@
+[package]
+name = "kernels"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+quant = { path = "../quant" }
+sidecar = { path = "../sidecar" }
+vk = { path = "../vk" }
+gguf = { path = "../gguf" }
+bytemuck = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+half.workspace = true
+model = { path = "../model" }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+glslang = "0.9.1"
+spirv-cross2 = { version = "0.7.2", default-features = false, features = ["msl"] }

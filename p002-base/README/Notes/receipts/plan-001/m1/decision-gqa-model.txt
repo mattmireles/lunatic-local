@@ -1,0 +1,10 @@
+
+running 1 test
+test nemotron_decision_gpu::gqa_shared_probe::gqa_pair_real_q4km ... q1-isolated: tokens=1537 exact hidden=4096 logits=4 ABBA_ms=[19023.162332999997, 18556.094999999998, 18574.022958, 18969.580083]
+q8-isolated: tokens=771 exact hidden=32768 logits=32 ABBA_ms=[8884.061542, 8859.755916, 8883.270792, 8886.165917]
+q8-shared: tokens=260 exact hidden=32768 logits=32 ABBA_ms=[3345.574417, 3328.0989170000003, 3329.724583, 3356.46875]
+unsorted-duplicate: tokens=102 exact hidden=20480 logits=20 ABBA_ms=[1495.771583, 1487.0868340000002, 1490.14725, 1500.519875]
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 444 filtered out; finished in 165.38s
+

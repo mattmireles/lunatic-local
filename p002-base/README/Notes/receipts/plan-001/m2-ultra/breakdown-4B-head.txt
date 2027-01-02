@@ -1,0 +1,12 @@
+lunatic-local: laid out 2.54 GiB of weights in memory in 0.4s, no .qsc written (/Users/mm/GitHub/lunatic-local/tmp/models/Qwen3.5-4B-Q4_K_M.gguf)
+graph built in 256.021958ms (436 dispatches/token)
+full (wall): 9.31 ms/token = 107.43 tok/s | full (gpu): 9.22 ms/token = 108.49 tok/s
+llama.cpp plain decode: 5.88 tok/s
+matvecs only: 5.9 ms/token (436 dispatches)
+small ops: 3.4 ms/token
+breakdown round 1/5
+breakdown round 2/5
+breakdown round 3/5
+breakdown round 4/5
+breakdown round 5/5
+recorded     9.443 ms/token (gpu 9.352)

@@ -1,0 +1,26 @@
+Stock 41130dbe
+
+running 1 test
+tokenizer loaded_ms=210.385 phys_before=57573784 phys_after=163480056 rss_before=72892416 rss_after=188792832
+tokenizer replay_digest=b1aa284116dc0e9c3bd1413d68f3dd3982beeafd02d1625e0c31ab6efff57832 raw_vocab_digest=f61a6492e314cdb2dac9a913b95eb2c0f8152c3123d5ddc77846861ad43d156c vocab=248320
+model prefill_digest=77cecd05a869b81b69c8ce3236f1351ac749bd82ef3e6243e7eae951855aa32a step_digest=e7fe1f217ef47f1ceb9abf10a717d5c44be293758f24eeab008c6a20ee327dea prefill_values=248320 step_values=248320
+test qwen424_replay_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.99s
+
+Candidate fdb39f31
+
+running 1 test
+tokenizer loaded_ms=258.920 phys_before=57590168 phys_after=92389832 rss_before=72941568 rss_after=122585088
+tokenizer replay_digest=b1aa284116dc0e9c3bd1413d68f3dd3982beeafd02d1625e0c31ab6efff57832 raw_vocab_digest=f61a6492e314cdb2dac9a913b95eb2c0f8152c3123d5ddc77846861ad43d156c vocab=248320
+model prefill_digest=77cecd05a869b81b69c8ce3236f1351ac749bd82ef3e6243e7eae951855aa32a step_digest=e7fe1f217ef47f1ceb9abf10a717d5c44be293758f24eeab008c6a20ee327dea prefill_values=248320 step_values=248320
+test qwen424_replay_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.24s
+
+{"arm": "stock", "trial": 1, "ready_ms": 1869.135582994204, "ready": {"rss_bytes": 3099361280, "phys_bytes": 622088200}, "post": {"rss_bytes": 3102179328, "phys_bytes": 749539480}, "ready_vm_delta_pages": {"Pages wired down": 209025, "Swapins": 0, "Swapouts": 0}, "post_vm_delta_pages": {"Pages wired down": 218578, "Swapins": 0, "Swapouts": 0}, "trials": [{"answer_sha256": "62cbde777eaf8a3ef228864b443ecfd8773f623b03b758ae744312c44a06b4c0", "finish": "stop", "prompt_tokens": 36, "completion_tokens": 11, "cached_tokens": 0}, {"answer_sha256": "7cb0ebba81938429aeeff4cc3a0a26c8f359a077f9ce9b25f0409f4d1e2a7389", "finish": "length", "prompt_tokens": 64, "completion_tokens": 12, "cached_tokens": 32}]}
+{"arm": "new", "trial": 2, "ready_ms": 1867.731583013665, "ready": {"rss_bytes": 2996994048, "phys_bytes": 515575744}, "post": {"rss_bytes": 2998763520, "phys_bytes": 642846680}, "ready_vm_delta_pages": {"Pages wired down": 207275, "Swapins": 4, "Swapouts": 0}, "post_vm_delta_pages": {"Pages wired down": 218847, "Swapins": 4, "Swapouts": 0}, "trials": [{"answer_sha256": "62cbde777eaf8a3ef228864b443ecfd8773f623b03b758ae744312c44a06b4c0", "finish": "stop", "prompt_tokens": 36, "completion_tokens": 11, "cached_tokens": 0}, {"answer_sha256": "7cb0ebba81938429aeeff4cc3a0a26c8f359a077f9ce9b25f0409f4d1e2a7389", "finish": "length", "prompt_tokens": 64, "completion_tokens": 12, "cached_tokens": 32}]}
+{"arm": "new", "trial": 3, "ready_ms": 1447.1717089763843, "ready": {"rss_bytes": 2996879360, "phys_bytes": 515526592}, "post": {"rss_bytes": 2998648832, "phys_bytes": 642781144}, "ready_vm_delta_pages": {"Pages wired down": 207216, "Swapins": 0, "Swapouts": 0}, "post_vm_delta_pages": {"Pages wired down": 219014, "Swapins": 0, "Swapouts": 0}, "trials": [{"answer_sha256": "62cbde777eaf8a3ef228864b443ecfd8773f623b03b758ae744312c44a06b4c0", "finish": "stop", "prompt_tokens": 36, "completion_tokens": 11, "cached_tokens": 0}, {"answer_sha256": "7cb0ebba81938429aeeff4cc3a0a26c8f359a077f9ce9b25f0409f4d1e2a7389", "finish": "length", "prompt_tokens": 64, "completion_tokens": 12, "cached_tokens": 32}]}
+{"arm": "stock", "trial": 4, "ready_ms": 1510.7207500259392, "ready": {"rss_bytes": 3097575424, "phys_bytes": 620728328}, "post": {"rss_bytes": 3100426240, "phys_bytes": 748179608}, "ready_vm_delta_pages": {"Pages wired down": 207063, "Swapins": 0, "Swapouts": 0}, "post_vm_delta_pages": {"Pages wired down": 218874, "Swapins": 0, "Swapouts": 0}, "trials": [{"answer_sha256": "62cbde777eaf8a3ef228864b443ecfd8773f623b03b758ae744312c44a06b4c0", "finish": "stop", "prompt_tokens": 36, "completion_tokens": 11, "cached_tokens": 0}, {"answer_sha256": "7cb0ebba81938429aeeff4cc3a0a26c8f359a077f9ce9b25f0409f4d1e2a7389", "finish": "length", "prompt_tokens": 64, "completion_tokens": 12, "cached_tokens": 32}]}
+ABBA: both chat outputs, finish reasons, token counts and prefix reuse exact
+tokenizer replay, raw vocab bytes, prefill and decode logits exact

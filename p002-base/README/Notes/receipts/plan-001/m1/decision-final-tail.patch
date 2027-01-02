@@ -1,0 +1,235 @@
+diff --git a/crates/model/src/nemotron_decision_gpu.rs b/crates/model/src/nemotron_decision_gpu.rs
+index 6b50bde8..06ebf84c 100644
+--- a/crates/model/src/nemotron_decision_gpu.rs
++++ b/crates/model/src/nemotron_decision_gpu.rs
+@@ -470,12 +470,16 @@ struct NdWorkspace {
+     cap_b: usize,
+     bufs: Vec<Buf>,
+     i_h: usize,
++    i_sub: usize,
++    i_q16: usize,
++    i_attn16: usize,
+     i_pos: usize,
+     i_segs: usize,
+     i_ro_pos: usize,
+     i_ro_f32: usize,
+     pipes: Vec<Pipe>,
+     steps: Vec<OpTemplate>,
++    final_tail: usize,
+     cached_key: Option<(u32, u32, u32, u32)>,
+     /// Chained (watchdog-sized) submissions rather than one giant command buffer: a single queue
+     /// submit longer than the Xe (~5 s) or amdgpu (~2 s) job watchdog resets the device.
+@@ -609,6 +613,7 @@ impl NdWorkspace {
+             p_q_ff_b = mk_b(&mut pipes, &bufs[i_ff16], &bufs[i_q8_ff], &bufs[i_sa_ff])?;
+         }
+ 
++        let mut final_tail = 0;
+         for (il, lyr) in layers.iter().enumerate() {
+             let pq = lyr.w_q.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[i_xn], &bufs[i_q32], if lyr.w_q.b256 { q_xn_b } else { q_xn_o })?;
+             let pk = lyr.w_k.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[i_xn], &bufs[i_k32], if lyr.w_k.b256 { q_xn_b } else { q_xn_o })?;
+@@ -673,6 +678,7 @@ impl NdWorkspace {
+                     bar: true,
+                 });
+             }
++            final_tail = steps.len();
+ 
+             {
+                 let r = lyr.w_o.pipe(gpu, keep, i_tab, i_dummy, &mut pipes, &bufs[i_attn16], &bufs[i_sub], if lyr.w_o.b256 { q_at_b } else { q_at_o })?;
+@@ -812,12 +818,16 @@ impl NdWorkspace {
+             cap_b,
+             bufs,
+             i_h,
++            i_sub,
++            i_q16,
++            i_attn16,
+             i_pos,
+             i_segs,
+             i_ro_pos,
+             i_ro_f32,
+             pipes,
+             steps,
++            final_tail,
+             cached_key: None,
+             cached_cmd: None,
+         };
+@@ -833,14 +843,16 @@ impl NdWorkspace {
+         max_q_tiles: u32,
+         n_segs: u32,
+         n_ro: u32,
++        compact_from: Option<&[u32]>,
+     ) -> Result<()> {
+         let key = (n_tok, max_q_tiles, n_segs, n_ro);
+-        if self.cached_key != Some(key) {
++        if compact_from.is_some() || self.cached_key != Some(key) {
+             let mut pushes = Vec::with_capacity(self.steps.len());
+             let mut meta = Vec::with_capacity(self.steps.len());
+             let attn_scale = 1.0 / (cfg.head_dim as f32).sqrt();
+ 
+-            for st in &self.steps {
++            for (i, st) in self.steps.iter().enumerate() {
++                let n_tok = if compact_from.is_some() && i >= self.final_tail { n_ro } else { n_tok };
+                 match st {
+                     OpTemplate::Mm { pi, bm, bn, m, k, bar, swap, i8, b256 } => {
+                         if *i8 {
+@@ -911,11 +923,28 @@ impl NdWorkspace {
+                 }
+             }
+ 
+-            let items: Vec<Item> = meta
+-                .iter()
+-                .zip(pushes.iter())
+-                .map(|(&(pi, gx, gy, gz, bar), p)| Item::Dispatch3(&self.pipes[pi], p, gx, gy, gz, bar))
+-                .collect();
++            let mut items = Vec::with_capacity(meta.len() + compact_from.map_or(0, |r| 2 * r.len() + 2));
++            for (i, (&(pi, gx, gy, gz, bar), p)) in meta.iter().zip(&pushes).enumerate() {
++                if let Some(rows) = compact_from.filter(|_| i == self.final_tail) {
++                    // The final attention has finished; i_sub and i_q16 are now dead.
++                    // Gather before overwriting either source, including for repeated/unsorted IDs.
++                    let h_bytes = u64::from(cfg.n_embd) * 4;
++                    let a_bytes = u64::from(cfg.q_dim()) * 2;
++                    for (dst, &src) in rows.iter().enumerate() {
++                        items.push(Item::Copy(
++                            &self.bufs[self.i_h], u64::from(src) * h_bytes,
++                            &self.bufs[self.i_sub], dst as u64 * h_bytes, h_bytes,
++                        ));
++                        items.push(Item::Copy(
++                            &self.bufs[self.i_attn16], u64::from(src) * a_bytes,
++                            &self.bufs[self.i_q16], dst as u64 * a_bytes, a_bytes,
++                        ));
++                    }
++                    items.push(Item::Copy(&self.bufs[self.i_sub], 0, &self.bufs[self.i_h], 0, u64::from(n_ro) * h_bytes));
++                    items.push(Item::Copy(&self.bufs[self.i_q16], 0, &self.bufs[self.i_attn16], 0, u64::from(n_ro) * a_bytes));
++                }
++                items.push(Item::Dispatch3(&self.pipes[pi], p, gx, gy, gz, bar));
++            }
+             // Split into watchdog-sized submissions on Linux so one compute submission stays
+             // under amdgpu's 2 s ring timeout and Intel Xe's 5 s job timeout.
+             let batch = if cfg!(target_os = "macos") {
+@@ -924,7 +953,7 @@ impl NdWorkspace {
+                 (32 * 1024 / n_tok.max(1) as usize).clamp(16, 32)
+             };
+             self.cached_cmd = Some(gpu.record_chain(&items, batch)?);
+-            self.cached_key = Some(key);
++            self.cached_key = compact_from.is_none().then_some(key);
+         }
+ 
+         let _ = gpu.submit_chain(self.cached_cmd.as_ref().unwrap())?;
+@@ -1151,6 +1180,18 @@ impl NemotronDecisionGpu {
+         position_ids: &[u32],
+         segments: &[DecisionSegment],
+         readout_positions: &[u32],
++    ) -> Result<Vec<f32>> {
++        self.eval_readout_hidden_inner(gpu, input_ids, position_ids, segments, readout_positions, false)
++    }
++
++    fn eval_readout_hidden_inner(
++        &mut self,
++        gpu: &Gpu,
++        input_ids: &[u32],
++        position_ids: &[u32],
++        segments: &[DecisionSegment],
++        readout_positions: &[u32],
++        compact: bool,
+     ) -> Result<Vec<f32>> {
+         let n_tok = input_ids.len();
+         let n_segs = segments.len();
+@@ -1159,6 +1200,10 @@ impl NemotronDecisionGpu {
+         anyhow::ensure!(position_ids.len() == n_tok, "position_ids length mismatch");
+         anyhow::ensure!(n_segs > 0, "segments must not be empty");
+         anyhow::ensure!(n_ro > 0, "readout_positions must not be empty");
++        let compact_from = compact.then_some(readout_positions);
++        if compact {
++            anyhow::ensure!(n_ro <= n_tok && readout_positions.iter().all(|&r| (r as usize) < n_tok), "scratch compaction rows out of bounds");
++        }
+ 
+         let old = (self.ws.cap_n, self.ws.cap_segs, self.ws.cap_b);
+         let new = self.checked_workspace_growth(gpu, old, (n_tok, n_segs, n_ro))?;
+@@ -1241,7 +1286,12 @@ impl NemotronDecisionGpu {
+ 
+         gpu.write_buf(&self.ws.bufs[self.ws.i_pos], bytemuck::cast_slice(position_ids))?;
+         gpu.write_buf(&self.ws.bufs[self.ws.i_segs], bytemuck::cast_slice(segments))?;
+-        gpu.write_buf(&self.ws.bufs[self.ws.i_ro_pos], bytemuck::cast_slice(readout_positions))?;
++        if compact {
++            let packed: Vec<u32> = (0..n_ro as u32).collect();
++            gpu.write_buf(&self.ws.bufs[self.ws.i_ro_pos], bytemuck::cast_slice(&packed))?;
++        } else {
++            gpu.write_buf(&self.ws.bufs[self.ws.i_ro_pos], bytemuck::cast_slice(readout_positions))?;
++        }
+ 
+         let br = attn_br();
+         let max_q_tiles = segments
+@@ -1252,7 +1302,7 @@ impl NemotronDecisionGpu {
+             .max(1);
+ 
+         self.ws
+-            .submit(gpu, &self.cfg, n_tok as u32, max_q_tiles, n_segs as u32, n_ro as u32)?;
++            .submit(gpu, &self.cfg, n_tok as u32, max_q_tiles, n_segs as u32, n_ro as u32, compact_from)?;
+ 
+         let mut ro_f32 = vec![0.0f32; n_ro * n_embd];
+         gpu.read_buf(&self.ws.bufs[self.ws.i_ro_f32], bytemuck::cast_slice_mut(&mut ro_f32))?;
+@@ -1319,6 +1369,65 @@ impl NemotronDecisionGpu {
+     }
+ }
+ 
++#[cfg(all(test, target_os = "macos"))]
++mod compact_final_tail_probe {
++    use super::*;
++    use crate::nemotron_decision::{pack_decision_batch, DecisionAttnLayoutKind};
++    use std::sync::atomic::Ordering;
++    use std::time::Instant;
++
++    #[test]
++    fn compact_final_tail_real_q4km() -> Result<()> {
++        let gpu = Gpu::new()?;
++        let model = std::path::PathBuf::from(std::env::var("NEMOTRON_DECISION_GGUF")?);
++        let g = Gguf::open(&model)?;
++        let cfg = NemotronDecisionConfig::from_gguf(&g)?;
++        let sc = Sidecar::open(&model.with_extension("qsc"))?;
++        let mut eng = NemotronDecisionGpu::new(&g, &cfg, &sc, &gpu)?;
++        let label_w = read_decision_output_rows(&g, &cfg, &[1065, 1066, 1067, 1068])?;
++        let d = cfg.n_embd as usize;
++        let logits = |h: &[f32]| -> Vec<f32> {
++            h.chunks_exact(d).flat_map(|x| label_w.chunks_exact(d).map(move |w| x.iter().zip(w).fold(0.0, |s, (&x, &w)| s + x * w))).collect()
++        };
++        let state: Vec<u32> = (0..73).map(|i| 1000 + (i * 331) % 1009).collect();
++        let suffixes: Vec<Vec<u32>> = [7, 9, 13, 32, 35, 39, 41, 11].into_iter().enumerate().map(|(q, n)| {
++            (1..n).map(|i| 2221 + ((i * 61 + q * 71) % 557) as u32).chain([100]).collect()
++        }).collect();
++        let suffix_refs: Vec<_> = suffixes.iter().map(Vec::as_slice).collect();
++        for (name, layout, suf) in [
++            ("q1-isolated", DecisionAttnLayoutKind::StateSeesOwnQuestion, &suffix_refs[..1]),
++            ("q8-isolated", DecisionAttnLayoutKind::StateSeesOwnQuestion, &suffix_refs[..]),
++            ("q8-shared", DecisionAttnLayoutKind::StateSeesNoQuestions, &suffix_refs[..]),
++            ("unsorted-duplicate", DecisionAttnLayoutKind::StateSeesAllQuestions, &suffix_refs[..3]),
++        ] {
++            let (ids, pos, seg, packed) = pack_decision_batch(layout, &state, suf);
++            let ro = if name == "unsorted-duplicate" { vec![packed[1], packed[0], packed[1], packed[2], 3] } else { packed };
++            // Warm allocation and command recording before each pair. Restore real readout order
++            // between compact and stock calls on the same engine.
++            let _ = eng.eval_readout_hidden(&gpu, &ids, &pos, &seg, &ro)?;
++            let bytes = gpu.allocated.load(Ordering::Relaxed);
++            let mut arms = Vec::new();
++            for compact in [false, true, true, false] {
++                let start = Instant::now();
++                let hidden = eng.eval_readout_hidden_inner(&gpu, &ids, &pos, &seg, &ro, compact)?;
++                arms.push((hidden, start.elapsed().as_secs_f64() * 1e3));
++            }
++            assert_eq!(gpu.allocated.load(Ordering::Relaxed), bytes, "{name}: new GPU allocation");
++            let want = &arms[0].0;
++            assert!(want.iter().all(|f| f.is_finite()) && want.iter().any(|&f| f != 0.0));
++            let want_logits = logits(want);
++            for (arm, (h, _)) in arms.iter().enumerate().skip(1) {
++                let diff = h.iter().zip(want).filter(|(a,b)| a.to_bits() != b.to_bits()).count();
++                let got_logits = logits(h);
++                let logit_diff = got_logits.iter().zip(&want_logits).filter(|(a,b)| a.to_bits() != b.to_bits()).count();
++                anyhow::ensure!(diff == 0 && logit_diff == 0, "{name} arm {arm}: {diff}/{} hidden and {logit_diff}/{} label logit words differ", want.len(), want_logits.len());
++            }
++            println!("{name}: tokens={} n_ro={} exact hidden={} label_logits={} ABBA_ms={:?}", ids.len(), ro.len(), want.len(), want_logits.len(), arms.iter().map(|a| a.1).collect::<Vec<_>>());
++        }
++        Ok(())
++    }
++}
++
+ #[cfg(test)]
+ mod fit_tests {
+     use super::{workspace_fits_in_heap, WORKSPACE_HEAP_MARGIN_PCT};

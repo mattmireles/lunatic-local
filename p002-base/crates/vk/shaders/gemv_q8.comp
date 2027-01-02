@@ -1,0 +1,213 @@
+#version 450
+// Q8_0 decode/verify GEMV via dp4a (128-bit ivec4 weight/act loads, 2 lanes/block, explicit scalar accumulators).
+// Sidecar Q8 layout:
+//   codes  : n_blocks * 32 B per row (2 ivec4s per 32-weight block)
+//   params : n_blocks * 2 B per row (f16 scale per block, 2 per u32)
+// Spec consts:
+//   M (id=0): batch size (1..=4 scalar fast path; >4 array fallback, supports M<=8 with ONE_ROW)
+//   ONE_ROW (id=1): 0 = 8 rows/WG (1 warp/row, dispatch ceil(n_rows/8))
+//                   1 = 1 row/WG (8 warps/row cooperating on K, dispatch n_rows) — 8x occupancy for small n_rows!
+#extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
+#extension GL_EXT_integer_dot_product : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+
+layout(local_size_x = 256) in;
+layout(constant_id = 0) const uint M = 1;
+layout(constant_id = 1) const uint ONE_ROW = 0;
+layout(constant_id = 2) const uint TWO_ROWS = 0;
+
+layout(binding = 0) readonly buffer Cd { ivec4 codes[]; } c;
+layout(binding = 1) readonly buffer Pr { uint params[]; } p;
+layout(binding = 2) readonly buffer A  { ivec4 a[]; } act;
+layout(binding = 3) readonly buffer S  { float s[]; } asc;
+layout(binding = 4) buffer O { float outv[]; } o;
+
+layout(push_constant) uniform PC {
+    uint n_rows;
+    uint n_blocks; // k / 32
+    uint mode;     // 0 = store, 1 = sigmoid_mul_inplace
+} pc;
+
+shared float sm0[8];
+shared float sm1[8];
+shared float sm2[8];
+shared float sm3[8];
+shared float sm_m[16][8];
+
+float h16_idx(uint idx) {
+    vec2 hp = unpackHalf2x16(p.params[idx >> 1u]);
+    return ((idx & 1u) == 0u) ? hp.x : hp.y;
+}
+
+int dp4a_v4(ivec4 w, ivec4 a) {
+    return dotPacked4x8EXT(w.x, a.x)
+         + dotPacked4x8EXT(w.y, a.y)
+         + dotPacked4x8EXT(w.z, a.z)
+         + dotPacked4x8EXT(w.w, a.w);
+}
+
+float warp_sum(float v) {
+    v += subgroupShuffleXor(v, 16u);
+    v += subgroupShuffleXor(v, 8u);
+    v += subgroupShuffleXor(v, 4u);
+    v += subgroupShuffleXor(v, 2u);
+    v += subgroupShuffleXor(v, 1u);
+    return v;
+}
+
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    uint lane = tid & 31u;
+    uint warp = tid >> 5u;
+    uint row0 = (ONE_ROW != 0u) ? gl_WorkGroupID.x : ((TWO_ROWS != 0u) ? ((gl_WorkGroupID.x * 8u + warp) * 2u) : (gl_WorkGroupID.x * 8u + warp));
+    if (row0 >= pc.n_rows) { return; }
+    uint n_r = (ONE_ROW == 0u && TWO_ROWS != 0u && (row0 + 1u) < pc.n_rows) ? 2u : 1u;
+
+    uint sub = tid & 1u;
+    uint blk0 = (ONE_ROW != 0u) ? (tid >> 1u) : (lane >> 1u);
+    uint blk_step = (ONE_ROW != 0u) ? 128u : 16u;
+
+    for (uint ri = 0u; ri < n_r; ++ri) {
+    uint row = row0 + ri;
+    uint cbase = row * pc.n_blocks * 2u;
+    uint pbase = row * pc.n_blocks;
+
+    if (M <= 4u) {
+        float acc0 = 0.0, acc1 = 0.0, acc2 = 0.0, acc3 = 0.0;
+        uint blk = blk0;
+        // Issue four independent sets of loads before consuming them. Keep
+        // the original accumulation order and leave partial tiles to the tail.
+        if (M == 1u && ONE_ROW == 0u) {
+            for (; blk + 48u < pc.n_blocks; blk += 64u) {
+                uint i = blk * 2u + sub;
+                ivec4 w0 = c.codes[cbase + i], w1 = c.codes[cbase + i + 32u];
+                ivec4 a0 = act.a[i], a1 = act.a[i + 32u];
+                float d0 = h16_idx(pbase + blk), d1 = h16_idx(pbase + blk + 16u);
+                float s0 = asc.s[blk], s1 = asc.s[blk + 16u];
+                ivec4 w2 = c.codes[cbase + i + 64u], w3 = c.codes[cbase + i + 96u];
+                ivec4 a2 = act.a[i + 64u], a3 = act.a[i + 96u];
+                float d2 = h16_idx(pbase + blk + 32u), d3 = h16_idx(pbase + blk + 48u);
+                float s2 = asc.s[blk + 32u], s3 = asc.s[blk + 48u];
+                acc0 += float(dp4a_v4(w0, a0)) * d0 * s0;
+                acc0 += float(dp4a_v4(w1, a1)) * d1 * s1;
+                acc0 += float(dp4a_v4(w2, a2)) * d2 * s2;
+                acc0 += float(dp4a_v4(w3, a3)) * d3 * s3;
+            }
+        }
+        // MTP verification: share each weight load across both activation
+        // vectors and overlap two 16-block stripes without reordering sums.
+        if (M == 2u && ONE_ROW == 0u) {
+            for (; blk + 16u < pc.n_blocks; blk += 32u) {
+                uint i = blk * 2u + sub;
+                uint j = i + pc.n_blocks * 2u;
+                ivec4 w0 = c.codes[cbase + i], w1 = c.codes[cbase + i + 32u];
+                ivec4 a0 = act.a[i], a1 = act.a[i + 32u];
+                ivec4 b0 = act.a[j], b1 = act.a[j + 32u];
+                float d0 = h16_idx(pbase + blk), d1 = h16_idx(pbase + blk + 16u);
+                acc0 += float(dp4a_v4(w0, a0)) * d0 * asc.s[blk];
+                acc0 += float(dp4a_v4(w1, a1)) * d1 * asc.s[blk + 16u];
+                acc1 += float(dp4a_v4(w0, b0)) * d0 * asc.s[pc.n_blocks + blk];
+                acc1 += float(dp4a_v4(w1, b1)) * d1 * asc.s[pc.n_blocks + blk + 16u];
+            }
+        }
+        for (; blk < pc.n_blocks; blk += blk_step) {
+            ivec4 wv = c.codes[cbase + blk * 2u + sub];
+            float d = h16_idx(pbase + blk);
+            {
+                ivec4 av = act.a[blk * 2u + sub];
+                acc0 += float(dp4a_v4(wv, av)) * d * asc.s[blk];
+            }
+            if (M > 1u) {
+                uint mb = pc.n_blocks + blk;
+                ivec4 av = act.a[mb * 2u + sub];
+                acc1 += float(dp4a_v4(wv, av)) * d * asc.s[mb];
+            }
+            if (M > 2u) {
+                uint mb = 2u * pc.n_blocks + blk;
+                ivec4 av = act.a[mb * 2u + sub];
+                acc2 += float(dp4a_v4(wv, av)) * d * asc.s[mb];
+            }
+            if (M > 3u) {
+                uint mb = 3u * pc.n_blocks + blk;
+                ivec4 av = act.a[mb * 2u + sub];
+                acc3 += float(dp4a_v4(wv, av)) * d * asc.s[mb];
+            }
+        }
+        acc0 = warp_sum(acc0);
+        if (M > 1u) { acc1 = warp_sum(acc1); }
+        if (M > 2u) { acc2 = warp_sum(acc2); }
+        if (M > 3u) { acc3 = warp_sum(acc3); }
+
+        if (ONE_ROW != 0u) {
+            if (lane == 0u) {
+                sm0[warp] = acc0;
+                if (M > 1u) { sm1[warp] = acc1; }
+                if (M > 2u) { sm2[warp] = acc2; }
+                if (M > 3u) { sm3[warp] = acc3; }
+            }
+            barrier();
+            if (tid == 0u) {
+                float s0 = sm0[0]+sm0[1]+sm0[2]+sm0[3]+sm0[4]+sm0[5]+sm0[6]+sm0[7];
+                if (pc.mode == 1u) { o.outv[row] *= 1.0 / (1.0 + exp(-s0)); } else { o.outv[row] = s0; }
+                if (M > 1u) {
+                    float s1 = sm1[0]+sm1[1]+sm1[2]+sm1[3]+sm1[4]+sm1[5]+sm1[6]+sm1[7];
+                    if (pc.mode == 1u) { o.outv[pc.n_rows + row] *= 1.0 / (1.0 + exp(-s1)); } else { o.outv[pc.n_rows + row] = s1; }
+                }
+                if (M > 2u) {
+                    float s2 = sm2[0]+sm2[1]+sm2[2]+sm2[3]+sm2[4]+sm2[5]+sm2[6]+sm2[7];
+                    if (pc.mode == 1u) { o.outv[2u * pc.n_rows + row] *= 1.0 / (1.0 + exp(-s2)); } else { o.outv[2u * pc.n_rows + row] = s2; }
+                }
+                if (M > 3u) {
+                    float s3 = sm3[0]+sm3[1]+sm3[2]+sm3[3]+sm3[4]+sm3[5]+sm3[6]+sm3[7];
+                    if (pc.mode == 1u) { o.outv[3u * pc.n_rows + row] *= 1.0 / (1.0 + exp(-s3)); } else { o.outv[3u * pc.n_rows + row] = s3; }
+                }
+            }
+        } else if (lane == 0u) {
+            if (pc.mode == 1u) {
+                o.outv[row] *= 1.0 / (1.0 + exp(-acc0));
+                if (M > 1u) { o.outv[pc.n_rows + row] *= 1.0 / (1.0 + exp(-acc1)); }
+                if (M > 2u) { o.outv[2u * pc.n_rows + row] *= 1.0 / (1.0 + exp(-acc2)); }
+                if (M > 3u) { o.outv[3u * pc.n_rows + row] *= 1.0 / (1.0 + exp(-acc3)); }
+            } else {
+                o.outv[row] = acc0;
+                if (M > 1u) { o.outv[pc.n_rows + row] = acc1; }
+                if (M > 2u) { o.outv[2u * pc.n_rows + row] = acc2; }
+                if (M > 3u) { o.outv[3u * pc.n_rows + row] = acc3; }
+            }
+        }
+        continue;
+    }
+
+    float acc[M];
+    for (uint m = 0u; m < M; ++m) { acc[m] = 0.0; }
+    for (uint blk = blk0; blk < pc.n_blocks; blk += blk_step) {
+        ivec4 wv = c.codes[cbase + blk * 2u + sub];
+        float d = h16_idx(pbase + blk);
+        for (uint m = 0u; m < M; ++m) {
+            uint m_blk = m * pc.n_blocks + blk;
+            ivec4 av = act.a[m_blk * 2u + sub];
+            acc[m] += float(dp4a_v4(wv, av)) * d * asc.s[m_blk];
+        }
+    }
+    for (uint m = 0u; m < M; ++m) { acc[m] = warp_sum(acc[m]); }
+    if (ONE_ROW != 0u) {
+        if (lane == 0u) {
+            for (uint m = 0u; m < M; ++m) { sm_m[m][warp] = acc[m]; }
+        }
+        barrier();
+        if (tid < M) {
+            float s = sm_m[tid][0] + sm_m[tid][1] + sm_m[tid][2] + sm_m[tid][3]
+                    + sm_m[tid][4] + sm_m[tid][5] + sm_m[tid][6] + sm_m[tid][7];
+            uint oidx = tid * pc.n_rows + row;
+            if (pc.mode == 1u) { o.outv[oidx] *= 1.0 / (1.0 + exp(-s)); }
+            else { o.outv[oidx] = s; }
+        }
+    } else if (lane == 0u) {
+        for (uint m = 0u; m < M; ++m) {
+            uint oidx = m * pc.n_rows + row;
+            if (pc.mode == 1u) { o.outv[oidx] *= 1.0 / (1.0 + exp(-acc[m])); }
+            else { o.outv[oidx] = acc[m]; }
+        }
+    }
+    }
+}

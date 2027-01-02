@@ -1,0 +1,15 @@
+PR 464 b811484e4baa0624684af9eac8dd856cc8e2459c, base M1 Metal, Qwen3.5-0.8B Q4_K_M bd258782e35f7f45, pinned file sidecar, NAX off.
+qwen_alpha_engine_probe.rs, narrowed to ctx 1024, prefix [0,512), append [512,640), head_dim == 256. Same test binary, three fresh processes. Not a timing comparison.
+
+mode=unset
+test qwen_alpha_engine_probe ... prefix: pos0=0 queries=512 full_logits=248320 digest=272505e1b066dade7f876225494c9d3fdac40f380fb04cf2c4a01d1d1e5813f7 gpu_ms=536.933 wall_ms=557.414
+append: pos0=512 queries=128 full_logits=248320 digest=a95c980e65a5b29bbcc7064a9be1c981808d7e2e06de133f408818702802baa6 gpu_ms=146.981 wall_ms=148.457
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.04s
+mode=0
+test qwen_alpha_engine_probe ... prefix: pos0=0 queries=512 full_logits=248320 digest=272505e1b066dade7f876225494c9d3fdac40f380fb04cf2c4a01d1d1e5813f7 gpu_ms=531.798 wall_ms=547.794
+append: pos0=512 queries=128 full_logits=248320 digest=a95c980e65a5b29bbcc7064a9be1c981808d7e2e06de133f408818702802baa6 gpu_ms=148.857 wall_ms=150.919
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.48s
+mode=1
+test qwen_alpha_engine_probe ... prefix: pos0=0 queries=512 full_logits=248320 digest=272505e1b066dade7f876225494c9d3fdac40f380fb04cf2c4a01d1d1e5813f7 gpu_ms=524.895 wall_ms=539.982
+append: pos0=512 queries=128 full_logits=248320 digest=a95c980e65a5b29bbcc7064a9be1c981808d7e2e06de133f408818702802baa6 gpu_ms=144.176 wall_ms=145.765
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.51s

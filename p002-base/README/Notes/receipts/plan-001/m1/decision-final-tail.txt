@@ -1,0 +1,10 @@
+
+running 1 test
+test nemotron_decision_gpu::compact_final_tail_probe::compact_final_tail_real_q4km ... q1-isolated: tokens=80 n_ro=1 exact hidden=4096 label_logits=4 ABBA_ms=[1263.875458, 1242.8522090000001, 1247.225834, 1259.051792]
+q8-isolated: tokens=771 n_ro=8 exact hidden=32768 label_logits=32 ABBA_ms=[8930.201125, 8688.238542000001, 8685.898958, 8923.052333]
+q8-shared: tokens=260 n_ro=8 exact hidden=32768 label_logits=32 ABBA_ms=[3347.842458, 3273.1927499999997, 3274.400708, 3346.071917]
+unsorted-duplicate: tokens=102 n_ro=5 exact hidden=20480 label_logits=20 ABBA_ms=[1496.1911670000002, 1481.3884170000001, 1469.445375, 1504.926792]
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 444 filtered out; finished in 77.91s
+

@@ -1,0 +1,94 @@
+diff --git a/crates/model/src/nemotron_decision_gpu.rs b/crates/model/src/nemotron_decision_gpu.rs
+index 6b50bde8..ea201152 100644
+--- a/crates/model/src/nemotron_decision_gpu.rs
++++ b/crates/model/src/nemotron_decision_gpu.rs
+@@ -476,6 +476,7 @@ struct NdWorkspace {
+     i_ro_f32: usize,
+     pipes: Vec<Pipe>,
+     steps: Vec<OpTemplate>,
++    pair_attn: bool,
+     cached_key: Option<(u32, u32, u32, u32)>,
+     /// Chained (watchdog-sized) submissions rather than one giant command buffer: a single queue
+     /// submit longer than the Xe (~5 s) or amdgpu (~2 s) job watchdog resets the device.
+@@ -557,6 +558,13 @@ impl NdWorkspace {
+         let nkv = cfg.n_kv;
+         let hd = cfg.head_dim;
+         let rope_pairs = cfg.rope_dims / 2;
++        let pair_attn = cfg!(target_os = "macos")
++            && std::env::var_os("ND_PAIR_HTTP").as_deref().is_some_and(|s| s == "1")
++            && (hd, nh, nkv) == (128, 32, 8);
++        let pair_src = pair_attn.then(|| {
++            include_str!("../tests/decision_gqa_share_candidate.metal")
++                .replace("[[buffer(30)]]", "[[buffer(5)]]")
++        });
+ 
+         // Initial layer 0 RMSNorm
+         {
+@@ -658,15 +666,18 @@ impl NdWorkspace {
+             }
+ 
+             {
+-                let p = pipe_nd_attn(
+-                    gpu,
+-                    hd,
+-                    &bufs[i_q16],
+-                    &bufs[i_k16],
+-                    &bufs[i_v16],
+-                    &bufs[i_attn16],
+-                    &bufs[i_segs],
+-                )?;
++                let p = if let Some(src) = &pair_src {
++                    gpu.native_pipe(
++                        src,
++                        &[&bufs[i_q16], &bufs[i_k16], &bufs[i_v16], &bufs[i_attn16], &bufs[i_segs]],
++                        std::mem::size_of::<PcNdAttn>() as u32, 384,
++                    )?
++                } else {
++                    pipe_nd_attn(
++                        gpu, hd, &bufs[i_q16], &bufs[i_k16], &bufs[i_v16], &bufs[i_attn16],
++                        &bufs[i_segs],
++                    )?
++                };
+                 pipes.push(p);
+                 steps.push(OpTemplate::Attn {
+                     pi: pipes.len() - 1,
+@@ -818,10 +829,12 @@ impl NdWorkspace {
+             i_ro_f32,
+             pipes,
+             steps,
++            pair_attn,
+             cached_key: None,
+             cached_cmd: None,
+         };
+         debug_assert_eq!(ws.bytes(), estimate_workspace_bytes(gpu, cfg, cap_n, cap_segs, cap_b));
++        eprintln!("nd-http workspace pair={} cap={cap_n}/{cap_segs}/{cap_b} bytes={}", u8::from(pair_attn), ws.bytes());
+         Ok(ws)
+     }
+ 
+@@ -906,7 +919,8 @@ impl NdWorkspace {
+                             scale: attn_scale,
+                         };
+                         pushes.push(bytemuck::bytes_of(&pc).to_vec());
+-                        meta.push((*pi, max_q_tiles.max(1), cfg.n_head, n_segs, *bar));
++                        let heads = if self.pair_attn { cfg.n_head / 2 } else { cfg.n_head };
++                        meta.push((*pi, max_q_tiles.max(1), heads, n_segs, *bar));
+                     }
+                 }
+             }
+@@ -1243,7 +1257,7 @@ impl NemotronDecisionGpu {
+         gpu.write_buf(&self.ws.bufs[self.ws.i_segs], bytemuck::cast_slice(segments))?;
+         gpu.write_buf(&self.ws.bufs[self.ws.i_ro_pos], bytemuck::cast_slice(readout_positions))?;
+ 
+-        let br = attn_br();
++        let br = if self.ws.pair_attn { 24 } else { attn_br() };
+         let max_q_tiles = segments
+             .iter()
+             .map(|s| s.q_end.saturating_sub(s.q_start).div_ceil(br))
+@@ -1253,6 +1267,7 @@ impl NemotronDecisionGpu {
+ 
+         self.ws
+             .submit(gpu, &self.cfg, n_tok as u32, max_q_tiles, n_segs as u32, n_ro as u32)?;
++        eprintln!("nd-http dispatch n_tok={n_tok} n_segs={n_segs} n_ro={n_ro} allocated={}", gpu.allocated.load(std::sync::atomic::Ordering::Relaxed));
+ 
+         let mut ro_f32 = vec![0.0f32; n_ro * n_embd];
+         gpu.read_buf(&self.ws.bufs[self.ws.i_ro_f32], bytemuck::cast_slice_mut(&mut ro_f32))?;

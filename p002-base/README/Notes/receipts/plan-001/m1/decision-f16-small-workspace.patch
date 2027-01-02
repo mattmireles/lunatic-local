@@ -1,0 +1,44 @@
+diff --git a/crates/model/src/nemotron_decision_gpu.rs b/crates/model/src/nemotron_decision_gpu.rs
+index 3837b38d..e309a27b 100644
+--- a/crates/model/src/nemotron_decision_gpu.rs
++++ b/crates/model/src/nemotron_decision_gpu.rs
+@@ -261,7 +261,7 @@ pub fn estimate_workspace_bytes_for_dims(
+         total = total.saturating_add(4 * 3); // i_q8_xn/i_q8_at/i_q8_ff
+         total = total.saturating_add(ws_f32_bytes(1) * 3); // i_sa_*
+     }
+-    if f16_copies {
++    if f16_copies && cap_n >= DECISION_F16_MIN_TOKENS as usize {
+         total = total.saturating_add((n(n_ff.max(q_dim), n_embd) * 2) as u64); // i_f16
+     }
+     total
+@@ -639,7 +639,7 @@ impl NdWorkspace {
+         let i_sa_ff = alloc_f32(&mut bufs, gpu, if use_i8 { cap_n * (ff / 32).max(1) } else { 1 })?;
+         // One projection's 16-bit copy at a time; the gate projection (n_ff by n_embd) is the
+         // largest whose copy the engine reads (the down projection keeps its quantized pipe).
+-        let i_f16 = if decision_f16_copies(gpu) {
++        let i_f16 = if cap_n >= DECISION_F16_MIN_TOKENS as usize && decision_f16_copies(gpu) {
+             alloc_bytes(&mut bufs, gpu, (ff.max(qd) * e * 2) as u64)?
+         } else {
+             usize::MAX
+@@ -927,6 +927,11 @@ impl NdWorkspace {
+             cached_cmd: None,
+         };
+         debug_assert_eq!(ws.bytes(), estimate_workspace_bytes(gpu, cfg, cap_n, cap_segs, cap_b));
++        if std::env::var_os("ND_F16_TRACE").is_some() {
++            let scratch = ws.bufs.get(ws.i_f16).map_or(0, |buf| buf.size);
++            eprintln!("nd-f16 workspace cap={cap_n} bytes={} estimate={} scratch={scratch}", ws.bytes(),
++                estimate_workspace_bytes(gpu, cfg, cap_n, cap_segs, cap_b));
++        }
+         Ok(ws)
+     }
+ 
+@@ -1030,6 +1035,9 @@ impl NdWorkspace {
+                 }
+             }
+ 
++            if std::env::var_os("ND_F16_TRACE").is_some() {
++                eprintln!("nd-f16 graph tokens={n_tok} fills={}", meta.len() - self.steps.len());
++            }
+             let items: Vec<Item> = meta
+                 .iter()
+                 .zip(pushes.iter())

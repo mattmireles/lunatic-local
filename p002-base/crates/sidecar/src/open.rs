@@ -1,0 +1,155 @@
+//! Choosing where a resident model's weight image lives: a `.qsc` file, or memory only.
+
+use crate::memory::build_in_memory;
+use crate::read::Sidecar;
+use crate::write::{build, image_bytes};
+use anyhow::{bail, ensure, Result};
+use gguf::Gguf;
+
+/// `--sidecar` / `LUNATIC_SIDECAR`. Only macOS honours it; elsewhere the image is always a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SidecarMode {
+    /// Use a fresh `.qsc` if there is one, else memory when the model fits comfortably, else a file.
+    Auto,
+    /// Lay the weights out in memory, ignoring any `.qsc`.
+    Memory,
+    /// Reuse `.qsc`, building it when missing or stale.
+    File,
+}
+
+impl SidecarMode {
+    pub const ENV: &'static str = "LUNATIC_SIDECAR";
+
+    pub fn parse(s: &str) -> Result<Self> {
+        Ok(match s.trim() {
+            "auto" => Self::Auto,
+            "memory" => Self::Memory,
+            "file" => Self::File,
+            other => bail!("expected --sidecar auto|memory|file, got '{other}'"),
+        })
+    }
+
+    pub fn from_env() -> Result<Self> {
+        match std::env::var(Self::ENV) {
+            Ok(s) if !s.trim().is_empty() => Self::parse(&s),
+            _ => Ok(Self::Auto),
+        }
+    }
+}
+
+/// Memory the image has to share with everything else.
+#[derive(Clone, Copy, Debug)]
+pub struct Room {
+    /// What the GPU may keep wired at once.
+    pub working_set: u64,
+    pub total_ram: u64,
+    /// Working set this process needs besides the image: KV, state, other models.
+    pub reserved: u64,
+    /// Weights of a drafter still to be opened for this model.
+    pub drafter: u64,
+}
+
+/// Installed RAM that must remain beyond this model's estimated needs before `Auto` picks memory: room
+/// for the OS, other apps and this process's host-side tables. RAM already in use is not looked at,
+/// so the choice is the same on every run.
+///
+/// macOS unwires both kinds of image once the GPU has been idle for some seconds. Under pressure it
+/// then drops pages of a `.qsc` and reads them back later, but has to compress or swap an image that
+/// has no file, so a tight machine is better served by the file.
+pub const FREE_RAM: u64 = 8 << 30;
+
+impl Room {
+    fn margin(&self) -> u64 {
+        (256u64 << 20).min(self.working_set / 16)
+    }
+
+    /// The rule resident MoE models already follow, plus room for memory that cannot be reclaimed.
+    fn fits_in_memory(&self, image: u64) -> bool {
+        let need = image.saturating_add(self.reserved).saturating_add(self.drafter);
+        need.saturating_add(self.margin()) <= self.working_set && need.saturating_add(FREE_RAM) <= self.total_ram
+    }
+}
+
+/// Open the weight image of a model that stays resident, building it where [`SidecarMode`] says.
+/// Never deletes a `.qsc`, and overwrites a stale one only when the image goes to a file.
+pub fn open_or_build(g: &Gguf, align: u64, room: Room) -> Result<Sidecar> {
+    let mut sc = place(g, align, room)?;
+    sc.reserved = room.reserved;
+    Ok(sc)
+}
+
+fn place(g: &Gguf, align: u64, room: Room) -> Result<Sidecar> {
+    let mode = if cfg!(target_os = "macos") { SidecarMode::from_env()? } else { SidecarMode::File };
+    let path = g.path.with_extension("qsc");
+    // Metal imports whole 16 KiB pages; elsewhere any 4 KiB-aligned file is usable as it is.
+    let usable = if cfg!(target_os = "macos") { align } else { align.min(4096) };
+    if mode != SidecarMode::Memory
+        && Sidecar::inspect(&path).is_ok_and(|s| !s.needs_rebuild(g) && s.header().align >= usable)
+    {
+        return Sidecar::open(&path);
+    }
+    let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
+    let started = std::time::Instant::now();
+    let in_memory = match mode {
+        SidecarMode::File => false,
+        SidecarMode::Auto => room.fits_in_memory(image_bytes(g, align)?),
+        SidecarMode::Memory => {
+            let image = image_bytes(g, align)?;
+            ensure!(
+                image <= room.working_set,
+                "--sidecar memory: {:.2} GiB of weights exceed the {:.2} GiB GPU working set; use --sidecar file",
+                gib(image),
+                gib(room.working_set)
+            );
+            true
+        }
+    };
+    if in_memory {
+        // Engines also copy the embedding table straight from the GGUF mapping, which the uncached
+        // reads below leave cold. Paging it in on demand would take seconds.
+        g.advise_willneed("token_embd.weight");
+        let sc = build_in_memory(g, align)?;
+        eprintln!(
+            "lunatic-local: laid out {:.2} GiB of weights in memory in {:.1}s, no .qsc written ({})",
+            gib(sc.raw_bytes().len() as u64),
+            started.elapsed().as_secs_f64(),
+            g.path.display()
+        );
+        return Ok(sc);
+    }
+    eprintln!("building sidecar {} (one pass over the weights)...", path.display());
+    let h = build(g, &path, align)?;
+    eprintln!("built: {} tensors, align {} in {:.1}s", h.tensors.len(), h.align, started.elapsed().as_secs_f64());
+    Sidecar::open(&path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GIB: u64 = 1 << 30;
+
+    #[test]
+    fn mode_names() {
+        assert_eq!(SidecarMode::parse("auto").unwrap(), SidecarMode::Auto);
+        assert_eq!(SidecarMode::parse(" memory ").unwrap(), SidecarMode::Memory);
+        assert_eq!(SidecarMode::parse("file").unwrap(), SidecarMode::File);
+        assert!(SidecarMode::parse("disk").is_err());
+    }
+
+    #[test]
+    fn auto_needs_the_working_set_and_spare_ram() {
+        let fits = |ram: u64, ws: u64, image: u64| {
+            Room { working_set: ws * GIB, total_ram: ram * GIB, reserved: GIB / 2, drafter: 0 }.fits_in_memory(image * GIB)
+        };
+        assert!(fits(48, 36, 22));
+        assert!(fits(36, 27, 22));
+        assert!(!fits(48, 36, 36), "KV must fit the working set too");
+        assert!(fits(16, 11, 5));
+        assert!(!fits(16, 11, 9), "within the working set, but only 6.5 GiB of 16 would remain");
+        assert!(!fits(8, 5, 2), "8 GiB Macs keep the reclaimable file");
+        let room = Room { working_set: 27 * GIB, total_ram: 36 * GIB, reserved: 2 * GIB, drafter: 0 };
+        assert!(room.fits_in_memory(24 * GIB));
+        assert!(!Room { drafter: GIB, ..room }.fits_in_memory(24 * GIB), "its drafter must fit too");
+    }
+}

@@ -1,0 +1,9 @@
+stock       16384 tokens: 840.944 ms a layer for all heads, 100% of the stock time
+noqk        16384 tokens: 364.029 ms a layer for all heads, 43% of the stock time
+qknotrans   16384 tokens: 833.276 ms a layer for all heads, 99% of the stock time
+nopv        16384 tokens: 710.724 ms a layer for all heads, 85% of the stock time
+norescale   16384 tokens: 813.762 ms a layer for all heads, 97% of the stock time
+nostats     16384 tokens: 720.064 ms a layer for all heads, 86% of the stock time
+noquant     16384 tokens: 835.628 ms a layer for all heads, 99% of the stock time
+nokvload    16384 tokens: 841.586 ms a layer for all heads, 100% of the stock time
+nobar       16384 tokens: 840.219 ms a layer for all heads, 100% of the stock time
