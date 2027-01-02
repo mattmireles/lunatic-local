@@ -525,10 +525,13 @@ LF_DEV uint8_t tp2_quant_e4m3_b32(float v, uint16_t& sc_u16, float& d) {
     return lf_e4m3_from_f32(v * inv);
 }
 
-// Fused single-CTA (`grid = [1, 1, 1], block = [hidden / 4, 1, 1]`) TP=2 BF16 AllReduce + 4-Stream
+// Fused TP=2 BF16 AllReduce + 4-Stream HC (`block = [hidden / 4, 1, 1]`).
+// Legacy rows 1..4: grid=[1,1,1], serial rows. Rows 5..8: grid=[rows,1,1],
+// one consumer CTA per row; CTA 0 publishes the full payload. The host bounds the grid
+// by SM count and disables PDL overlap; all CTAs must be able to make forward progress.
 // Hyper-Connection Combine (`res_hc += bf16(local + peer) * inject_w`) + optional Next-Layer 4-Stream
 // RMSNorm + `Q8_1_16` quant (`norm_w != nullptr`).
-// Eliminates 80 post-AllReduce kernel launches + `d_attn_out`/`d_moe_bf16_part` global round-trips per token!
+// Eliminates post-AllReduce launches and intermediate BF16 output round-trips.
 // Pointer mapping on `Tp2AllReduceArgs`:
 //   `local_in`    = `const bf16_t* [rows, hidden]`
 //   `residual_in` = `const float*  [rows, 4]` (`inject_w`)
@@ -544,7 +547,9 @@ extern "C" __global__ __launch_bounds__(1024, 1) void tp2_ar_hc_combine_norm_q8_
 
     int n4 = a.hidden >> 2;
     int total = a.rows * a.hidden;
-    if (total <= 0 || (a.hidden & 127) != 0 || a.hidden > 4096 || (int)blockDim.x != n4) {
+    bool row_parallel = gridDim.x > 1;
+    if (total <= 0 || (a.hidden & 127) != 0 || a.hidden > 4096 || (int)blockDim.x != n4
+        || (row_parallel && (a.rows < 5 || a.rows > 8 || (int)gridDim.x != a.rows))) {
         lf_pdl_launch();
         return;
     }
@@ -566,15 +571,26 @@ extern "C" __global__ __launch_bounds__(1024, 1) void tp2_ar_hc_combine_norm_q8_
     int n_u4 = total >> 3;
     const uint4* src_u4 = (const uint4*)a.local_in;
     uint4* rem_u4 = (uint4*)rem_buf;
-    for (int i = tid; i < n_u4; i += n4) {
-        tp2_st_wt_u4(rem_u4 + i, src_u4[i]);
+    // One producer CTA pushes the complete small payload; the other CTAs only
+    // consume rows. This preserves the existing single-CTA fast-release ordering
+    // and avoids thousands of system fences and a cross-CTA producer barrier.
+    if (!row_parallel || blockIdx.x == 0) {
+        for (int i = tid; i < n_u4; i += n4) {
+            tp2_st_wt_u4(rem_u4 + i, src_u4[i]);
+        }
+        __syncthreads();
+        if (tid == 0) tp2_release_desc(rem_flag, seq, 0u, 0u, (uint32_t)total * 2u);
     }
-
-    __syncthreads();
+    // Only CTA 0 polls across PCIe. GPU release/acquire fans out both readiness and
+    // UINT64_MAX abort to sibling CTAs. No HC output is touched before this barrier.
     if (tid == 0) {
-        tp2_release_desc(rem_flag, seq, 0u, 0u, (uint32_t)total * 2u);
         uint64_t f;
-        while ((f = tp2_ld_acquire_sys_u64(loc_flag)) < seq) {}
+        if (!row_parallel || blockIdx.x == 0) {
+            while ((f = tp2_ld_acquire_sys_u64(loc_flag)) < seq) {}
+            if (row_parallel) tp2_st_release_gpu_u64(&a.state->cta_done_seq[slot], f);
+        } else {
+            while ((f = tp2_ld_acquire_gpu_u64(&a.state->cta_done_seq[slot])) < seq) {}
+        }
         s_aborted = (f == UINT64_MAX) ? 1u : 0u;
     }
     __syncthreads();
@@ -589,7 +605,12 @@ extern "C" __global__ __launch_bounds__(1024, 1) void tp2_ar_hc_combine_norm_q8_
     float4* out_f32_4 = (float4*)a.norm_out;
     uint32_t* out_q8_4 = (uint32_t*)a.q8_out;
 
-    for (int r = 0; r < a.rows; ++r) {
+    // Identical per-row lane assignment, BF16 sum rounding, FMA/reduction tree and
+    // Q8 packing to the serial path. Only row ownership changes; shared reductions
+    // are CTA-local. Stream completion protects ring reuse, as in the unfused transport.
+    int row_begin = row_parallel ? (int)blockIdx.x : 0;
+    int row_end = row_parallel ? row_begin + 1 : a.rows;
+    for (int r = row_begin; r < row_end; ++r) {
         uint2 lv2 = __ldg(((const uint2*)a.local_in) + (int64_t)r * n4 + tid);
         uint2 pv2 = tp2_ld_cv_u2(((const uint2*)loc_buf) + (int64_t)r * n4 + tid);
         float s0, s1, s2, s3;
@@ -663,7 +684,7 @@ extern "C" __global__ __launch_bounds__(1024, 1) void tp2_ar_hc_combine_norm_q8_
                     }
                 }
             }
-            if (r + 1 < a.rows) __syncthreads();
+            if (r + 1 < row_end) __syncthreads();
         }
     }
     lf_pdl_launch();
@@ -1072,6 +1093,140 @@ LF_KERNEL(tp2_vocab_argmax_reduce, Tp2VocabRedArgs) {
         }
         if (best_i < 0 || (a.unpadded_vocab > 0 && best_i >= a.unpadded_vocab)) best_i = 0;
         a.out_toks[r] = best_i;
+    }
+}
+
+// Exact two-pass TP sampled-decoding candidate compaction. This deliberately
+// does not reuse tp2_sample_topk_stage1: four winners per partition are not enough.
+struct AsrOpArgs {
+    uint64_t b0, b1, b2, b3, b4, b5, b6;
+    uint32_t a0, a1, a2, a3, a4, a5;
+    float f0, f1;
+};
+static_assert(sizeof(AsrOpArgs) == 88, "AsrOpArgs ABI mismatch");
+
+// Integer comparisons preserve subnormals even with FTZ compiler flags. Treat
+// +/-0 as equal, but carry the original bits through selection and output.
+LF_DEV uint32_t tp_vocab_top64_key(uint32_t bits) {
+    if ((bits & 0x7fffffffu) == 0u) return 0x80000000u;
+    return lf_xor_b32(bits, (bits >> 31) ? 0xffffffffu : 0x80000000u);
+}
+
+LF_DEV bool tp_vocab_top64_better(uint32_t vb, uint32_t id, uint32_t ob, uint32_t oi) {
+    uint32_t vk = tp_vocab_top64_key(vb), ok = tp_vocab_top64_key(ob);
+    return vk > ok || (vk == ok && id < oi);
+}
+
+LF_DEV void tp_vocab_top64_warp(uint32_t& bits, uint32_t& id) {
+    #pragma unroll
+    for (int delta = 16; delta > 0; delta >>= 1) {
+        uint32_t vb = __shfl_down_sync(0xffffffffu, bits, delta);
+        uint32_t vi = __shfl_down_sync(0xffffffffu, id, delta);
+        if (tp_vocab_top64_better(vb, vi, bits, id)) { bits = vb; id = vi; }
+    }
+}
+
+// AsrOpArgs ABI (all other fields unused):
+//   b0 = input, b1 = output (non-overlapping device buffers).
+//   a0 = input width, a1 = vocab_offset, a2 = unpadded_vocab (exclusive ID bound),
+//   a3 = mode: 0 dense float input [rows, a0]; 1 candidate input with a0=4096,
+//        each row [4096 float values, 4096 u32 global IDs]; a1 ignored in mode 1.
+//   a4 = candidates to retain per partition, 1..64; 0 keeps the legacy 64.
+//        Both passes must use the same value. Packet strides remain fixed at 64.
+// Launch exactly block=[256,1,1]. Pass 1: mode=0, grid=[64,rows,1], a0<=262144.
+// Pass 2: mode=1, grid=[1,rows,1], b0=pass-1 output. Valid IDs must be unique per row
+// (as produced by pass 1). Dense IDs a1+c must fit u32 and be < a2 to be valid.
+// With parts=gridDim.x, output is per row [parts*64 floats, parts*64 u32 IDs],
+// partition p at p*64 in each half. Partition p covers [p*a0/parts,(p+1)*a0/parts).
+// Each partition emits descending values, ties by smaller global ID; ignore all
+// nonfinite values and padding. Unused entries are (-inf, UINT32_MAX).
+// The host may fall back if the top-k boundary is zero for CPU +/-0 semantics.
+//
+// Each partition has <=4096 inputs: retain ALL <=16 candidates/thread, not a
+// truncated local shortlist. Scalar-indexed, fully unrolled arrays permit register
+// allocation without local-memory indexing; a modest launch bound avoids an
+// aggressive occupancy register cap (verify spill counts when building).
+// Only the winning thread rescans its candidates after each shared winner reduction.
+// Any global top-k entry is in its partition's top-k, so both passes are exact.
+extern "C" __global__ __launch_bounds__(256, 1) void tp_vocab_top64(const __grid_constant__ AsrOpArgs a) {
+    if (blockDim.x != 256 || blockDim.y != 1 || blockDim.z != 1 || gridDim.z != 1
+        || a.a3 > 1 || a.a4 > 64 || (a.a3 == 0 && (a.a0 > 262144 || gridDim.x != 64))
+        || (a.a3 == 1 && (a.a0 != 4096 || gridDim.x != 1))) return;
+
+    const uint32_t invalid_bits = 0xff800000u, invalid_id = 0xffffffffu;
+    const uint32_t tid = threadIdx.x, lane = tid & 31u, warp = tid >> 5;
+    const uint32_t parts = gridDim.x, width = a.a0;
+    const uint32_t begin = blockIdx.x * width / parts;
+    const uint32_t end = (blockIdx.x + 1) * width / parts;
+    const uint64_t input_stride = (a.a3 == 0 ? 1ull : 2ull) * width;
+    const uint32_t* input = (const uint32_t*)a.b0 + blockIdx.y * input_stride;
+    const uint32_t output_width = parts * 64;
+    const uint32_t keep = a.a4 ? a.a4 : 64;
+    uint32_t* output = (uint32_t*)a.b1 + (uint64_t)blockIdx.y * output_width * 2;
+    if (tid >= keep && tid < 64) {
+        output[blockIdx.x * 64 + tid] = invalid_bits;
+        output[output_width + blockIdx.x * 64 + tid] = invalid_id;
+    }
+    __shared__ uint32_t warp_bits[8], warp_ids[8], winner_id;
+
+    uint32_t values[16], ids[16];
+    uint32_t head_bits = invalid_bits, head_id = invalid_id;
+    #pragma unroll
+    for (int j = 0; j < 16; ++j) {
+        uint32_t c = begin + tid + j * 256;
+        uint32_t bits = invalid_bits, id = invalid_id;
+        if (c < end) {
+            bits = input[c];
+            if (a.a3 == 0) {
+                uint64_t global_id = (uint64_t)a.a1 + c;
+                if (global_id < a.a2) id = (uint32_t)global_id;
+            } else {
+                id = input[width + c];
+            }
+            if ((bits & 0x7f800000u) == 0x7f800000u || id >= a.a2) {
+                bits = invalid_bits;
+                id = invalid_id;
+            }
+        }
+        values[j] = bits;
+        ids[j] = id;
+        if (tp_vocab_top64_better(bits, id, head_bits, head_id)) {
+            head_bits = bits;
+            head_id = id;
+        }
+    }
+
+    #pragma unroll 1
+    for (uint32_t rank = 0; rank < keep; ++rank) {
+        uint32_t bits = head_bits, id = head_id;
+        tp_vocab_top64_warp(bits, id);
+        if (lane == 0) { warp_bits[warp] = bits; warp_ids[warp] = id; }
+        __syncthreads();
+        if (warp == 0) {
+            bits = lane < 8 ? warp_bits[lane] : invalid_bits;
+            id = lane < 8 ? warp_ids[lane] : invalid_id;
+            tp_vocab_top64_warp(bits, id);
+            if (lane == 0) {
+                winner_id = id;
+                uint32_t dst = blockIdx.x * 64 + rank;
+                output[dst] = bits;
+                output[output_width + dst] = id;
+            }
+        }
+        __syncthreads();
+        if (rank + 1 < keep && head_id != invalid_id && head_id == winner_id) {
+            uint32_t removed = head_id;
+            head_bits = invalid_bits;
+            head_id = invalid_id;
+            #pragma unroll
+            for (int j = 0; j < 16; ++j) {
+                if (ids[j] == removed) { values[j] = invalid_bits; ids[j] = invalid_id; }
+                if (tp_vocab_top64_better(values[j], ids[j], head_bits, head_id)) {
+                    head_bits = values[j];
+                    head_id = ids[j];
+                }
+            }
+        }
     }
 }
 

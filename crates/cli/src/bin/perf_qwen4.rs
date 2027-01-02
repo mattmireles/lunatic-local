@@ -5,6 +5,16 @@ use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+/// Stable output fingerprint for comparing like benchmark configurations across builds.
+#[cfg(feature = "cuda")]
+fn report_tokens(label: &str, tokens: &[u32]) {
+    let hash = tokens.iter().flat_map(|t| t.to_le_bytes()).fold(
+        0xcbf29ce484222325u64,
+        |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3),
+    );
+    println!("[tokens {label}] count={} fnv1a64={hash:016x}", tokens.len());
+}
+
 #[cfg(feature = "cuda")]
 #[allow(clippy::too_many_arguments)]
 fn run_cuda(
@@ -24,10 +34,15 @@ fn run_cuda(
     long_test: usize,
     do_parity: bool,
     do_sampled: bool,
+    sample_top_k: usize,
+    coding: bool,
     ppl_file: Option<String>,
     max_ppl_toks: usize,
     dflash_path: Option<&Path>,
 ) -> Result<()> {
+    if do_sampled {
+        println!("[sample-config] temperature=0.6 top_k={sample_top_k} top_p=0.95 seed=7632647173703958409");
+    }
     let t0 = Instant::now();
     let g = gguf::Gguf::open(model_path)?;
     let sc_path = model_path.with_extension("qsc");
@@ -238,7 +253,11 @@ fn run_cuda(
     }
 
     if ppl_file.is_none() {
-        let bench_prompt = "Write a clear technical explanation of how transformer attention works, covering queries, keys, values, and multi-head attention.";
+        let bench_prompt = if coding {
+            "<|im_start|>user\nImplement a Python LRU cache with a configurable TTL, an injectable monotonic clock, and thread safety. Include unit tests for expiry, eviction, and replacing an existing key. Return code only.<|im_end|>\n<|im_start|>assistant\n<think></think>"
+        } else {
+            "Write a clear technical explanation of how transformer attention works, covering queries, keys, values, and multi-head attention."
+        };
         let ids = tok.encode(bench_prompt)?;
 
         eng.reset()?;
@@ -257,7 +276,21 @@ fn run_cuda(
             eng.vram_used_bytes() as f64 / (1u64 << 30) as f64
         );
 
+        report_tokens("plain", &out_plain);
         if eng.has_dflash() {
+            let prompts = if coding {
+                [
+                    ("code_async", "<|im_start|>user\nWrite a Python asyncio worker pool with bounded concurrency, retries with exponential backoff, cancellation propagation, and ordered results. Include tests with unittest.IsolatedAsyncioTestCase. Return code only.<|im_end|>\n<|im_start|>assistant\n<think></think>"),
+                    ("code_patch", "<|im_start|>user\nReview this Python code and return a unified diff fixing the mutable default, path traversal and missing validation. Include regression tests in the diff.\nfrom pathlib import Path\ndef save(root, name, items=[]):\n    items.append(name)\n    Path(root, name).write_text(str(items))\n    return items\n<|im_end|>\n<|im_start|>assistant\n<think></think>"),
+                    ("tool_json", "<|im_start|>user\nReturn only a JSON array of 12 coding-agent tool calls to investigate and repair a flaky worker-pool test in a repository. Each object has id, tool (read, search, edit or test), arguments, and depends_on listing earlier ids. Use realistic paths and detailed arguments, including an edit and a final regression-test run.<|im_end|>\n<|im_start|>assistant\n<think></think>"),
+                ]
+            } else {
+                [
+                    ("math", "<|im_start|>user\nDerive the sum of the first n squares concisely.<|im_end|>\n<|im_start|>assistant\n<think></think>"),
+                    ("python", "<|im_start|>user\nWrite a Python function `quicksort(xs)` cleanly.<|im_end|>\n<|im_start|>assistant\n<think></think>"),
+                    ("json", "<|im_start|>user\nReturn a JSON array of 10 planets with name, mass_earth, and moons.<|im_end|>\n<|im_start|>assistant\n<think></think>"),
+                ]
+            };
             eng.reset()?;
             let t_m = Instant::now();
             let (out_spec, st_m) = eng.generate_stream(&ids, n_gen, None, &mut |_| true)?;
@@ -281,11 +314,8 @@ fn run_cuda(
                 if cuda::draft_tree::tree_enabled() { "on" } else { "off" },
                 eng.vram_used_bytes() as f64 / (1u64 << 30) as f64
             );
-            for (name, p) in [
-                ("math", "<|im_start|>user\nDerive the sum of the first n squares concisely.<|im_end|>\n<|im_start|>assistant\n<think></think>"),
-                ("python", "<|im_start|>user\nWrite a Python function `quicksort(xs)` cleanly.<|im_end|>\n<|im_start|>assistant\n<think></think>"),
-                ("json", "<|im_start|>user\nReturn a JSON array of 10 planets with name, mass_earth, and moons.<|im_end|>\n<|im_start|>assistant\n<think></think>"),
-            ] {
+            report_tokens("df2", &out_spec);
+            for &(name, p) in &prompts {
                 let pids = tok.encode(p)?;
                 eng.reset()?;
                 let tp = Instant::now();
@@ -307,6 +337,8 @@ fn run_cuda(
                     sd.draft_secs * 1e3,
                     sd.verify_secs * 1e3,
                 );
+                report_tokens(&format!("plain_{name}"), &op);
+                report_tokens(&format!("df2_{name}"), &od);
                 if ex < op.len() && do_parity {
                     let lo = ex.saturating_sub(2);
                     let hi = (ex + 6).min(op.len()).min(od.len());
@@ -320,7 +352,7 @@ fn run_cuda(
                 }
             }
             if do_sampled {
-                let scfg = cuda::CudaSampleCfg { temp: 0.6, top_k: 20, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 };
+                let scfg = cuda::CudaSampleCfg { temp: 0.6, top_k: sample_top_k, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 };
                 let sarg = Some((&scfg, 7_632_647_173_703_958_409u64));
                 if do_parity {
                     let s_ids = tok.encode("The capital of France is")?;
@@ -337,11 +369,7 @@ fn run_cuda(
                         tok.decode(&sd24)
                     );
                 }
-                for (name, p) in [
-                    ("math", "<|im_start|>user\nDerive the sum of the first n squares concisely.<|im_end|>\n<|im_start|>assistant\n<think></think>"),
-                    ("python", "<|im_start|>user\nWrite a Python function `quicksort(xs)` cleanly.<|im_end|>\n<|im_start|>assistant\n<think></think>"),
-                    ("json", "<|im_start|>user\nReturn a JSON array of 10 planets with name, mass_earth, and moons.<|im_end|>\n<|im_start|>assistant\n<think></think>"),
-                ] {
+                for &(name, p) in &prompts {
                     let pids = tok.encode(p)?;
                     eng.reset()?;
                     let tp = Instant::now();
@@ -363,6 +391,8 @@ fn run_cuda(
                         sd.draft_secs * 1e3,
                         sd.verify_secs * 1e3,
                     );
+                    report_tokens(&format!("sample_plain_{name}"), &op);
+                    report_tokens(&format!("sample_df2_{name}"), &od);
                     if ex < op.len() && do_parity {
                         let lo = ex.saturating_sub(2);
                         let hi = (ex + 6).min(op.len()).min(od.len());
@@ -405,8 +435,9 @@ fn run_cuda(
                 out_plain.len().min(out_mtp.len()),
                 eng.vram_used_bytes() as f64 / (1u64 << 30) as f64
             );
+            report_tokens("mtp", &out_mtp);
             if do_sampled {
-                let scfg = cuda::CudaSampleCfg { temp: 0.6, top_k: 20, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 };
+                let scfg = cuda::CudaSampleCfg { temp: 0.6, top_k: sample_top_k, top_p: 0.95, min_p: 0.0, presence_penalty: 0.0 };
                 let sarg = Some((&scfg, 7_632_647_173_703_958_409u64));
                 eng.reset()?;
                 let tp = Instant::now();
@@ -666,6 +697,8 @@ fn main() -> Result<()> {
                 long_test,
                 do_parity,
                 do_sampled,
+                flag_str("--sample-top-k").map(|v| v.parse::<usize>()).transpose()?.unwrap_or(20),
+                has("--coding"),
                 ppl_file,
                 max_ppl,
                 dflash_path.as_deref(),
