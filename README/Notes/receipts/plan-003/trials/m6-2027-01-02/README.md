@@ -72,6 +72,22 @@ A follow-up run added no-prefetch R=2/R=3/R=6 kernels. The exact source delta is
 
 On this rerun removing V-prefetch helps R=2/R=3 by roughly 3%, while R=6 is neutral. R=6 remains the M6 leader; the earlier failed console-only attempt is superseded by this raw JSON receipt.
 
+### Split-count sweep: the largest M6 kernel lever
+
+`S` was swept from 2 to 32 for R=1/2/3/6 at 32,000 positions and 16 layers. Raw timing is `kv-repeat/s-sweep-all.jsonl`; all small-shape R×S combinations were revalidated independently in `kv-repeat/s-validate.jsonl` with the same `3.8846e-6` maximum relative error. Reproduction loop: `scripts/run-s-sweep.sh`.
+
+| kernel | best S | GPU ms median | S=32 baseline | change |
+|---|---:|---:|---:|---:|
+| `kv_r1_nopref` | 2 | 23.120 | 81.424 | −71.6% |
+| `kv_r1_pf` | 2 | 23.182 | 81.855 | −71.7% |
+| `kv_r2` | 2 | 14.534 | 42.058 | −65.4% |
+| `kv_r3` | 6 | **13.638** | 28.430 | −52.0% |
+| `kv_r6` | 6 | 18.220 | 19.926 | −8.6% |
+
+R=3 / S=6 is the M6 winner so far: 31.5% below the earlier R=6 / S=32 configuration and 52% below the published kernel at its default split. The full R=3 curve is non-monotonic (S=2 14.461, S=4 16.262, S=6 13.638, S=8 17.624, S=12 18.747, S=16 22.519, S=24 28.544, S=32 28.430), so `S` must be measured per chip and per R rather than derived from the R=32 default. This is isolated-kernel evidence; full-step reduction, pressure and replay checks remain required.
+
+For scale, the unique K/V bytes for one token at these dimensions are `16 layers × 4 KV heads × 32,000 positions × 512 bytes × 2 (K+V) = 2.097 GB`. At the measured 157.49 GB/s stream rate the unique-byte floor is about 13.33 ms. R=3 / S=6 reaches 13.638 ms while logically touching each KV head twice, which is consistent with L2 reuse between the two query groups. R=6 / S=32 touches each KV head once but leaves 19.926 ms, so raw DRAM-traffic accounting alone does not choose the fastest schedule.
+
 ## Measured memory bandwidth
 
 The coordinator's `bandwidth.mm` stream test (1 GiB read, 256-thread threadgroups, 7 timed reps per thread count) gives a best median of **157.49 GB/s** here; medians by thread count are 147.44 / 157.33 / 156.70 / 156.90 / 154.08 / 151.01 GB/s for 262,144 through 8,388,608 threads. Raw samples are in `bandwidth.jsonl` (stderr, if any, in `bandwidth.log`). This is a measured stream ceiling for useful-byte roofline accounting, not a memory-controller counter. Re-reading it makes the repeated-KV R=1 scan already reach about 98% of that ceiling in the table above; R=6 changes the work per token rather than increasing the available bandwidth.
