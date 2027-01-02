@@ -120,3 +120,14 @@ Gate decision (plan lane #1511 Track B, gate ≥25% share and ≥1.5× headroom)
 - Unmeasured: staging and the remaining ~35 s of this request (dense multiplies and other ops share it). Not ablated here; the previous whole-pass split already puts dense multiplies at 18% (tile path).
 
 Not measured: non-NAX (M2 Ultra / M4 Max) receipts, pending the machines returning.
+
+### Track B follow-up: staging ablation and QK repeat pairs (plan-lane #1531)
+
+Same base (`3f517fa3`, NAX branch, `LUNATIC_DEC_ATTN=1`, `DEC_QS=1`, Q=1, 32,768-token state). Driver `ndk_profile/ndk_profile2.py`; log `ndk_profile/timing3_kvconst_and_noscore_pairs.log`. Assertions: the driver checks `LUNATIC_DEC_ATTN=1` and `DEC_QS=1` in the child env, and the patched kernel is built from a clean worktree with the source restored after build.
+
+- **kvconst (staging)**: both `matmul2d` K and V operand tensors take row stride 0 (same compute, K/V rows not distinct in memory). Output is wrong by design; timing only. Alternating pairs vs stock: 58.23→51.11 (−12.2%), 57.42→50.06 (−12.8%), 57.26→50.40 (−12.0%). Median share **12.2%**, below the 25% gate, closed. Caveat: K-operand loads also belong to the QK bucket and V-operand loads to PV, so this number overlaps those buckets and is not additive.
+- **noscore (QK matmul) repeat**: five stock/noscore pairs (two from run 2, three fresh): 22.4%, 25.1%, 23.4%, 24.2%, 24.0%. Median **24.0%**, below the 25% gate. Headroom stays about 4x (≈22 TFLOPS derived vs 95.4 f16 peak), so it fails on share alone; the gate is a joint test. Closed at 24.0%.
+- PV matmul ~12%, in-loop barriers ~3%, softmax exp ~0: closed from run 2 (not re-ablated here).
+- Not ablated: the residual. Stock (median 57.1 s) minus QK (≈13.4 s), PV (≈7 s) and barriers (≈2 s) and the dense projections (≈19 s, from the roofline) leaves roughly 13 s, about 23% of the request. It is the Q-staging, score write-out, reductions and output path of the NAX kernel. That residue was never isolated by a timing-only ablation, so it is the one unclosed number. Closing it needs another ablation arm (score write-out + reductions removed); the plan lane decides whether to spend that run.
+
+Verdict on the gate (≥25% share and ≥1.5× headroom): no ablated bucket passes. QK is the nearest at 24.0%. The attention kernel is not the next target unless the residual ablation produces a bucket that passes.
