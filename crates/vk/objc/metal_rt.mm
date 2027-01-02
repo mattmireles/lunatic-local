@@ -19,6 +19,27 @@
 #include <cstdio>
 #include "metal_rt.h"
 
+// Opt-in (`LUNATIC_SPIN_WAIT=1`): wait for a command buffer by polling its status instead of
+// blocking in the kernel, so the waiting thread never parks and is not migrated or down-clocked
+// while the GPU works. Experiment for the first-request-after-idle penalty; default is the
+// blocking wait.
+static inline void lunatic_wait_completed(id<MTLCommandBuffer> cb) {
+    static const bool spin = []() {
+        const char* v = getenv("LUNATIC_SPIN_WAIT");
+        return v != nullptr && v[0] == '1';
+    }();
+    if (!spin) {
+        [cb waitUntilCompleted];
+        return;
+    }
+    for (;;) {
+        MTLCommandBufferStatus st = cb.status;
+        if (st == MTLCommandBufferStatusCompleted || st == MTLCommandBufferStatusError) {
+            return;
+        }
+    }
+}
+
 #if !defined(LUNATIC_FORCE_MTL3_SDK) && defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
 #define LUNATIC_HAS_MTL4_SDK 1
 #else
@@ -51,6 +72,7 @@ static double now_secs() {
 
 static const char* kBuiltinUtilMsl = R"(
 #include <metal_stdlib>
+
 using namespace metal;
 
 struct FillPc {
@@ -588,10 +610,10 @@ static int retire_slot_locked(
 
     if (cb != nil || cb_pre != nil) {
         if (cb_pre != nil) {
-            [cb_pre waitUntilCompleted];
+            lunatic_wait_completed(cb_pre);
         }
         if (cb != nil) {
-            [cb waitUntilCompleted];
+            lunatic_wait_completed(cb);
         }
         std::atomic_thread_fence(std::memory_order_seq_cst);
         double t1 = now_secs();
@@ -2056,7 +2078,7 @@ static int execute_step_spans_locked(
         *out_async_ticket = tk;
         return 0;
     }
-    [cb waitUntilCompleted];
+    lunatic_wait_completed(cb);
     std::atomic_thread_fence(std::memory_order_seq_cst);
     double t1 = now_secs();
     if (cb.status == MTLCommandBufferStatusError) {
@@ -2265,7 +2287,7 @@ extern "C" LmtlRecorded* lmtl_record_ops(
                         [blit optimizeIndirectCommandBuffer:icb withRange:NSMakeRange(0, ci)];
                         [blit endEncoding];
                         [opt_cb commit];
-                        [opt_cb waitUntilCompleted];
+                        lunatic_wait_completed(opt_cb);
                     }
                     rec->icb = icb;
                     rec->n_icb_cmds = ci;
@@ -2296,7 +2318,7 @@ extern "C" int lmtl_submit_streaming(LmtlDevice* dev, LmtlRecorded* const* recs,
         }
         // Drain even on failure: commands reference the caller's live buffers.
         if (pending) {
-            [pending waitUntilCompleted];
+            lunatic_wait_completed(pending);
             if (!rc && pending.status == MTLCommandBufferStatusError) {
                 set_err(err_out, err_cap, pending.error ? [[pending.error localizedDescription] UTF8String] : "streaming command buffer failed");
                 rc = -1;
@@ -2393,7 +2415,7 @@ static int submit_recorded_impl_locked(
             *out_async_ticket = tk;
             return 0;
         }
-        [cb waitUntilCompleted];
+        lunatic_wait_completed(cb);
         double t1 = now_secs();
         if (cb.status == MTLCommandBufferStatusError) {
             set_err(err_out, err_cap, cb.error ? [[cb.error localizedDescription] UTF8String] : "ICB command buffer failed");
@@ -2753,7 +2775,7 @@ extern "C" int lmtl_submit_runs_gated_start(
 
         id<MTLCommandBuffer> cb2 = [dev->queue3 commandBufferWithUnretainedReferences];
         if (!cb2) {
-            [cb1 waitUntilCompleted];
+            lunatic_wait_completed(cb1);
             set_err(err_out, err_cap, "MTLCommandQueue commandBufferWithUnretainedReferences returned nil (post)");
             release_gate_on_err();
             return -1;
