@@ -58,19 +58,19 @@ Source `kv-repeat/` at `22a6ef53`, same Qwen35 24Q/4KV/HD256/16-layer geometry, 
 
 M6 ordering differs from M5: R=6 is fastest here, while R=3 already removes 64.5% of the R=1 scan. This is kernel-isolated evidence only. A full-step R=6 candidate requires its own opt-in diagnostic build, parity, pressure and replay checks; the published R3 patch only covers R=3.
 
-A follow-up run replaced the KV-prefetch variants with no-prefetch R=2/R=3/R=6 kernels. Console output is preserved in `kv-repeat/nopref-run.log`:
+A follow-up run added no-prefetch R=2/R=3/R=6 kernels. The exact source delta is `kv-repeat/nopref.patch`; the rerun had its output directory created, so raw reps are in `kv-repeat/nopref-results.jsonl` (summary `nopref-summary.json`, console `nopref-rerun.log`).
 
 | kernel | R | GPU ms median | min–max ms |
 |---|---:|---:|---:|
-| `kv_r1_nopref` | 1 | 81.629 | 81.189–82.437 |
-| `kv_r2` | 2 | 42.528 | 41.756–44.395 |
-| `kv_r3` | 3 | 28.208 | 27.940–28.805 |
-| `kv_r6` | 6 | 19.934 | 19.878–19.979 |
-| `kv_r2_nopref` | 2 | 42.197 | 41.395–45.257 |
-| `kv_r3_nopref` | 3 | 27.956 | 27.771–28.381 |
-| `kv_r6_nopref` | 6 | 19.890 | 19.820–19.986 |
+| `kv_r1_nopref` | 1 | 82.3530 | 81.906–83.617 |
+| `kv_r2` | 2 | 42.9060 | 42.723–43.258 |
+| `kv_r3` | 3 | 29.0953 | 28.240–29.600 |
+| `kv_r6` | 6 | 19.9208 | 19.861–20.117 |
+| `kv_r2_nopref` | 2 | 41.5393 | 41.471–42.356 |
+| `kv_r3_nopref` | 3 | 28.1388 | 28.048–28.191 |
+| `kv_r6_nopref` | 6 | 19.9564 | 19.837–20.106 |
 
-The run's final JSON write failed because the output directory was not created, so the table above is the console result, not a replacement raw-rep JSON. Removing V-prefetch changes the medians by well under 1%; R=6 remains the M6 leader.
+On this rerun removing V-prefetch helps R=2/R=3 by roughly 3%, while R=6 is neutral. R=6 remains the M6 leader; the earlier failed console-only attempt is superseded by this raw JSON receipt.
 
 ## Measured memory bandwidth
 

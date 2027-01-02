@@ -1,0 +1,44 @@
+validate kv_r1_nopref   max_rel=3.88e-06
+validate kv_r2          max_rel=3.88e-06
+validate kv_r3          max_rel=3.88e-06
+validate kv_r6          max_rel=3.88e-06
+validate kv_r2_nopref   max_rel=3.88e-06
+validate kv_r3_nopref   max_rel=3.88e-06
+validate kv_r6_nopref   max_rel=3.88e-06
+kv_r1_nopref   R=1 gpu_ms=82.353 [81.906,83.617] traffic=12.583GB implied=153GB/s
+kv_r2          R=2 gpu_ms=42.906 [42.723,43.258] traffic=6.291GB implied=147GB/s
+kv_r3          R=3 gpu_ms=29.095 [28.240,29.600] traffic=4.194GB implied=144GB/s
+kv_r6          R=6 gpu_ms=19.921 [19.860,20.117] traffic=2.097GB implied=105GB/s
+kv_r2_nopref   R=2 gpu_ms=41.539 [41.470,42.356] traffic=6.291GB implied=151GB/s
+kv_r3_nopref   R=3 gpu_ms=28.139 [28.048,28.191] traffic=4.194GB implied=149GB/s
+kv_r6_nopref   R=6 gpu_ms=19.956 [19.837,20.106] traffic=2.097GB implied=105GB/s
+{
+ "kv_r1_nopref": {
+  "R": 1,
+  "gpu_ms": 82.353
+ },
+ "kv_r2": {
+  "R": 2,
+  "gpu_ms": 42.906042
+ },
+ "kv_r3": {
+  "R": 3,
+  "gpu_ms": 29.09525
+ },
+ "kv_r6": {
+  "R": 6,
+  "gpu_ms": 19.920833
+ },
+ "kv_r2_nopref": {
+  "R": 2,
+  "gpu_ms": 41.53925
+ },
+ "kv_r3_nopref": {
+  "R": 3,
+  "gpu_ms": 28.13875
+ },
+ "kv_r6_nopref": {
+  "R": 6,
+  "gpu_ms": 19.956417000000002
+ }
+}

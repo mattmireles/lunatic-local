@@ -1,0 +1,23 @@
+--- a/kv_attn.metal
++++ b/kv_attn_nopref.metal
+@@ -152,3 +152,6 @@
+ KV_KERNEL(kv_r2, 2, true)
+ KV_KERNEL(kv_r3, 3, true)
+ KV_KERNEL(kv_r6, 6, true)
++KV_KERNEL(kv_r2_nopref, 2, false)
++KV_KERNEL(kv_r3_nopref, 3, false)
++KV_KERNEL(kv_r6_nopref, 6, false)
+--- a/run_kv_repeat.py
++++ b/run_kv_repeat_nopref.py
+@@ -18,8 +18,9 @@
+ HERE = pathlib.Path(__file__).resolve().parent
+ BENCH = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/kvbench")
+ LIB = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else "/tmp/kv_attn.metallib")
+-OUTDIR = pathlib.Path(sys.argv[3]) if len(sys.argv) > 3 else HERE
+-KERNELS = [("kv_r1_nopref", 1), ("kv_r1_pf", 1), ("kv_r2", 2), ("kv_r3", 3), ("kv_r6", 6)]
++OUTDIR = pathlib.Path(sys.argv[3]) if len(sys.argv) > 3 else HERE / "nopref-results"
++KERNELS = [("kv_r1_nopref", 1), ("kv_r2", 2), ("kv_r3", 3), ("kv_r6", 6),
++           ("kv_r2_nopref", 2), ("kv_r3_nopref", 3), ("kv_r6_nopref", 6)]
+ N_HEADS, N_KV, HD = 24, 4, 256
+ 
+ 
