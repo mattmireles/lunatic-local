@@ -22,6 +22,8 @@ Matt asked on December 27 how close Lunatic is to the hardware limit. The Decemb
 
 Sixteen cold prompts sharing 2,048 positions plus 128 unique positions each require **4,096** trunk rows if evaluated once per shared span, versus **34,816** independently. That cuts the row count by a factor of 8.5. Measure the time to copy state, read experts and deliver responses separately.
 
+**Target models (owner, 2027-01-01).** The dedicated focus list is [Target models](../Notes/target-models.md): local decision models first (Nemotron-3.5-Decision-8B, GLiDE 27B, mammoth-1 27B), local coding models second (Qwen4-35B-A3B, Qwen3.8-27B, Qwen3.8-Flash-Next, PrismML Ternary Bonsai 2.5 27B, Inkling-2-Mini), and long context prioritized within both tiers. Optimizations outside that list need an owner addition or a concrete dependency justification.
+
 ## Scope and Constraints
 
 **Baseline and contributions.** The audit used `7caa5b0` and planning began at `1808056`. The December 31 control is LunaRoute [`ae4568f`](https://github.com/lunaroute/lunatic-local/commit/ae4568f) on fork `93e2626`. It includes [live token counters](https://github.com/lunaroute/lunatic-local/pull/408), [Metal interleaving](https://github.com/lunaroute/lunatic-local/pull/400) and [DFlash snapshot changes](https://github.com/lunaroute/lunatic-local/pull/414). When upstream changes, record the revision, recheck each proposed change against it and rerun the unmodified control. Develop on the [fork](../README.md#working-on-the-fork), keep upstream fetch-only and submit independently verified changes as focused LunaRoute PRs. Keep contributor research on the fork. Include reproducible tests and scoped measurements in each PR.
