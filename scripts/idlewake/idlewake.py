@@ -7,7 +7,7 @@ times the first streamed token of an extension request (prefix cached, suffix ne
   python3 scripts/idlewake/idlewake.py --bin target/release/lunatic-local \
       --model Qwen3.5-0.8B-Q4_K_M.gguf --out tmp/idlewake-m5.json [--pairs 10] [--energy]
 
-Arms: none | cpu_all (every core but one busy) | gpu (tiny keepwarm runs through the idle and the request) | gpu_mem (keepwarm streaming 512 MB per tick) | cpu (busy loop, no GPU)
+Arms: none | cpu_all (every core but one busy) | gpu (tiny keepwarm runs through the idle and the request) | gpu_mem (keepwarm streaming 512 MB per tick) | cpu (busy loop, no GPU) | cpu_duty_P (one core busy P% of every 10 ms, e.g. cpu_duty_10, cpu_duty_1)
       | gpu_stop_<ms> (keepwarm stops <ms> before the request).
 Hold the GPU lock (/tmp/qween-gpu.lock) before running; nothing else may use the GPU.
 --energy adds a 60 s idle per arm under `sudo -n powermetrics` (mean CPU/GPU/combined mW).
@@ -84,11 +84,15 @@ def kwcmd(c, which=None):
         k.stdin.write(c + '\n'); k.stdin.flush(); k.stdout.readline()
 
 spin_proc = None
-def cpu(on, n=1):
-    """n busy cores in separate processes (a thread here would contend for the client's GIL)."""
+def cpu(on, n=1, duty=100):
+    """n busy cores in separate processes (a thread here would contend for the client's GIL).
+    duty < 100: spin `duty` percent of every 10 ms period and sleep the rest."""
     global spin_proc
     if on and not spin_proc:
-        spin_proc = [subprocess.Popen([sys.executable, '-c', 'while True: pass']) for _ in range(n)]
+        code = 'while True: pass' if duty >= 100 else (
+            'import time\nd=%r/100*0.01\nwhile True:\n t=time.perf_counter()+d\n'
+            ' while time.perf_counter()<t: pass\n time.sleep(0.01-d)' % duty)
+        spin_proc = [subprocess.Popen([sys.executable, '-c', code]) for _ in range(n)]
     elif not on and spin_proc:
         for q in spin_proc: q.kill()
         for q in spin_proc: q.wait()
@@ -100,6 +104,7 @@ def wait_idle(arm, idle):
     elif arm == 'gpu_mem': kwcmd('on', 'mem')
     elif arm == 'cpu': cpu(True)
     elif arm == 'cpu_all': cpu(True, os.cpu_count() - 1)
+    elif arm.startswith('cpu_duty_'): cpu(True, 1, int(arm.split('_')[-1]))
     elif arm.startswith('gpu_stop_'):
         kwcmd('on', 'tiny'); time.sleep(max(0, idle - int(arm.split('_')[-1]) / 1000)); kwcmd('off')
         time.sleep(int(arm.split('_')[-1]) / 1000); return
@@ -142,6 +147,7 @@ try:
             elif arm == 'gpu_mem': kwcmd('on', 'mem')
             elif arm == 'cpu': cpu(True)
             elif arm == 'cpu_all': cpu(True, os.cpu_count() - 1)
+            elif arm.startswith('cpu_duty_'): cpu(True, 1, int(arm.split('_')[-1]))
             elif arm.startswith('gpu_stop_'): continue
             out = subprocess.run(['sudo', '-n', 'powermetrics', '--samplers', 'cpu_power,gpu_power', '-i', '1000', '-n', '60'],
                                  capture_output=True, text=True).stdout
