@@ -465,7 +465,28 @@ On this chip the penalty after idle is small, under 4 percent of the first-token
 
 Two limits of this run. Every one of the 140 requests reported `cached_tokens` 0, so the timed request was a full prefill of about 170 tokens, not the extension of a cached prefix that the harness was written for; the arms are still compared on the same request, but the times are not the cached-extension latency. Energy use was not measured; this Mac has no sudoers line for `powermetrics`.
 
-Rows: [idlewake-m2-air.json](receipts/plan-001/m2-air/idlewake-m2-air.json) and [the log](receipts/plan-001/m2-air/idlewake-m2-air.txt).
+Rows: [idlewake-m2-air.json](receipts/plan-001/m2-air/idlewake-m2-air.json) and [the log](receipts/plan-001/m2-air/idlewake-m2-air.txt). These rows are miss mode: a full prefill each time.
+
+### Second run, chat shape, with an idle-0 control
+
+The plan lead's harness v2 (commit `1b7a03b0`) sends the shape a conversation takes: a warm turn whose 8-token reply comes back from the server, then after the idle a request made of that turn and a new user message. The server restores the warm turn and prefills only the new rows, so the timed request is a cached-prefix extension. Same stock build, model, machine and GPU lock; 10 pairs; idles 0, 3 and 30 s; six arms. `cached_tokens` was 157 to 159 of 187 to 192 prompt tokens on all 180 requests.
+
+| Arm | Idle 0 s: median (min to max) | Idle 3 s: median (min to max) | Idle 30 s: median (min to max) | Rise, 0 s to 30 s |
+| --- | ---: | ---: | ---: | ---: |
+| Nothing | 96.0 ms (95 to 99) | 134.3 ms (129 to 140) | 145.4 ms (113 to 156) | 49 ms |
+| GPU keep-warm | 96.1 ms (95 to 101) | 136.5 ms (131 to 143) | 140.1 ms (114 to 155) | 44 ms |
+| GPU keep-warm, streaming 512 MB per tick | 120.1 ms (113 to 126) | 161.9 ms (141 to 181) | 167.1 ms (157 to 183) | 47 ms |
+| CPU busy loop | 96.3 ms (96 to 100) | 113.4 ms (108 to 118) | 115.1 ms (108 to 120) | 19 ms |
+| CPU busy loop on every core but one | 107.2 ms (99 to 128) | 143.2 ms (130 to 160) | 146.9 ms (120 to 196) | 40 ms |
+| GPU keep-warm stopped 100 ms before | 118.9 ms (113 to 130) | 135.9 ms (121 to 140) | 135.4 ms (125 to 157) | 17 ms |
+
+With a cached prefix the penalty is larger than in miss mode and most of it arrives within 3 s: the first token is 96 ms at idle 0 and 134 ms after 3 s, and 30 s adds 11 ms more. The GPU keep-warm removes none of it at any idle. One busy CPU core holds the first token at 113 to 115 ms, 21 percent under doing nothing after 3 s or 30 s and 17 ms above idle 0; with every core but one busy the gain is gone. The first token after idle therefore depends on the state of the CPU that receives the request, and it settles within 3 s. Energy use was not measured.
+
+Rows: [idlewake-v2lead-m2air.json](receipts/plan-001/m2-air/idlewake-v2lead-m2air.json) and [the log](receipts/plan-001/m2-air/idlewake-v2lead-m2air.txt).
+
+### Why appending words to the last user message restores nothing
+
+The first v2 harness timed a request made of the warm prompt with new words appended to the same user message, and every row showed `cached_tokens` 0, with one or two generated tokens and in streaming or not. Token ids show the cause (Qwen3.5-0.8B tokenizer): the warm prompt is 157 tokens, the same prompt with an added question is 163, and they agree on the first 152, which is the whole user text. The saved state exists at the end of the whole prompt (159 rows) and after the reply, never at the end of the user text, so no saved state lies at or before the point where the two prompts part, and nothing can be restored. An exact repeat of a prompt restores all of it (160 of 160), and the next turn of a conversation restores the earlier turns (157 of 174). This is where a key and value cache keeps its saved states, not a regression. A request that extends the last message by a few words is served as a full prefill.
 
 ---
 
