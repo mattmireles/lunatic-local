@@ -1,0 +1,4 @@
+2027-01-02T02:54:38-0800
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded

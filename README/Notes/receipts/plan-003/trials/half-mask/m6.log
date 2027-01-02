@@ -1,0 +1,13 @@
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+1919abd03f84f10ae0e6815b6764b603ff92a5efa28638bfb62f6cce4c4c26ef  qualify
+8a8b30701ed9169ca148f8f475fbd09881607e49db8fd5d74063ea27eeeff71d  default.metallib
+277d8a562b287f6c35728f5f0a12b024efb00e4b92088b70cc9061879c04d32e  strict.metallib
+CPU PASS fields=1280 exact_lanes=264192 stress_lanes=8192 order_sensitive=5865
+device=Apple M6 library=default.metallib
+fields_failed=0 exact_lanes_failed=0 stress_lanes_failed=0 stress_diff_ordered=3521/8192 max_abs_over_scaled_l1=4.94011122e-07 strict=0
+METAL PASS
+device=Apple M6 library=strict.metallib
+fields_failed=0 exact_lanes_failed=0 stress_lanes_failed=0 stress_diff_ordered=0/8192 max_abs_over_scaled_l1=4.78192095e-07 strict=1
+METAL PASS
