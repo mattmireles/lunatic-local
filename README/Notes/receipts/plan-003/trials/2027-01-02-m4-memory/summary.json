@@ -1777,6 +1777,160 @@
           "margin_cand": 7.50558376
         }
       }
+    },
+    {
+      "name": "lunatic-q4-file-49152-pf256",
+      "kind": "lunatic",
+      "status": "complete",
+      "ctx": 49152,
+      "mmap": null,
+      "mlock": null,
+      "kv": null,
+      "sidecar_in_memory": false,
+      "sidecar_bytes": 16805543936,
+      "working_set_bytes": 20228096000,
+      "load_ms": 513.943375,
+      "open_ms": 1272.076708,
+      "env": {
+        "CAP": "49152",
+        "LUNATIC_ATTN_SPLIT": "0",
+        "LUNATIC_ATTN_STAGE": "4",
+        "LUNATIC_BANK_BUDGET_MB": "0",
+        "LUNATIC_Q35_PF_CHUNK": "256",
+        "LUNATIC_SIDECAR": "file",
+        "P003_EXTEND": "1"
+      },
+      "dispatch": {
+        "attn_stage": 4,
+        "recorded_m1": true,
+        "split_graph_recorded": false,
+        "split_for_pos": 32,
+        "split_selected_at_pos": false,
+        "cpu_lane": false
+      },
+      "prefill_ms": 209812.835207,
+      "prefill_tps": null,
+      "chunks_sum_ms": 209812.835207,
+      "decode_ms_per_step": 64.70825926984128,
+      "decode_tps": 15.453977765494804,
+      "decode_step_median_ms": 64.632041,
+      "cached_ttft_ms": 1032.950541,
+      "cached_ms_per_step": 64.6273286984127,
+      "cached_tps": 15.4733302480528,
+      "cached_step_median_ms": 64.714375,
+      "top1": null,
+      "top2": null,
+      "margin": null,
+      "cached_head": null,
+      "lifecycle": [
+        {
+          "event": "after_prefill",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 4598810816,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 25606651904,
+            "page_size": 16384
+          }
+        },
+        {
+          "event": "after_prefix_decode",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 4645996736,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 25652412416,
+            "page_size": 16384
+          }
+        },
+        {
+          "event": "after_cached",
+          "memory": {
+            "host_rc": 0,
+            "proc_rc": 0,
+            "pressure_rc": 0,
+            "phys_bytes": 4842440896,
+            "swapouts": 689480,
+            "pressure": 1,
+            "wired_bytes": 25805914112,
+            "page_size": 16384
+          }
+        }
+      ],
+      "memory_gib": {
+        "idle_wired": 3.9466,
+        "phys_peak": 4.51,
+        "phys_settled": 4.5099,
+        "rss_peak": 19.0308,
+        "wired_peak_growth": 20.0893,
+        "wired_settled_growth": 20.0871,
+        "compressed_growth_peak": 0.0,
+        "swapouts_delta": 0.0,
+        "swapins_delta": 20.0,
+        "max_pressure": 1,
+        "samples": 2154
+      },
+      "prefix_ids_sha256": "8c895c993df6c95bc468692cc5886913fb60c6bdcf1735467b0f36ff0877fd44",
+      "cached_ids_sha256": "67d0bee920b0b145e3cc5c7e909d10cbf64c8c03f9b6bd65eba3713d10278c68",
+      "prefix_ids_first8": [
+        262,
+        25170,
+        283,
+        2958,
+        198,
+        262,
+        585,
+        283
+      ],
+      "cached_ids_first8": [
+        4147,
+        11140,
+        13,
+        198,
+        198,
+        2,
+        2604,
+        4821
+      ],
+      "logits_sha256": {
+        "prefix": "7b0bca0b10f2d75d8eac26857b0e39d238365219543258b2446ee7955cb7c86e",
+        "cached": "ab2d6cbd06c6fb02e67170a5ce3d693c4c5f45bfce66d705bcc9a6728842245f"
+      },
+      "parity_vs_baseline": {
+        "baseline": "lunatic-q4-file-49152-control-r2",
+        "prefix_first_diff": null,
+        "cached_first_diff": null,
+        "prefix_logits": {
+          "n": 248320,
+          "cosine": 0.999994314028,
+          "max_abs": 0.033575058,
+          "top1_ref": 262,
+          "top1_cand": 262,
+          "top1_match": true,
+          "kl": 3.51249702e-07,
+          "nll_ref_top": 0.0745607003,
+          "margin_ref": 3.75498772,
+          "margin_cand": 3.75749969
+        },
+        "cached_logits": {
+          "n": 248320,
+          "cosine": 0.99999399463,
+          "max_abs": 0.0701386929,
+          "top1_ref": 4147,
+          "top1_cand": 4147,
+          "top1_match": true,
+          "kl": 5.81348088e-08,
+          "nll_ref_top": 0.00125447417,
+          "margin_ref": 7.50558376,
+          "margin_cand": 7.50529099
+        }
+      }
     }
   ],
   "partial_arms": [

@@ -1,0 +1,41 @@
+[
+  {
+    "event": "after_prefill",
+    "memory": {
+      "host_rc": 0,
+      "proc_rc": 0,
+      "pressure_rc": 0,
+      "phys_bytes": 4598810816,
+      "swapouts": 689480,
+      "pressure": 1,
+      "wired_bytes": 25606651904,
+      "page_size": 16384
+    }
+  },
+  {
+    "event": "after_prefix_decode",
+    "memory": {
+      "host_rc": 0,
+      "proc_rc": 0,
+      "pressure_rc": 0,
+      "phys_bytes": 4645996736,
+      "swapouts": 689480,
+      "pressure": 1,
+      "wired_bytes": 25652412416,
+      "page_size": 16384
+    }
+  },
+  {
+    "event": "after_cached",
+    "memory": {
+      "host_rc": 0,
+      "proc_rc": 0,
+      "pressure_rc": 0,
+      "phys_bytes": 4842440896,
+      "swapouts": 689480,
+      "pressure": 1,
+      "wired_bytes": 25805914112,
+      "page_size": 16384
+    }
+  }
+]
