@@ -60,4 +60,10 @@ M6 ordering differs from M5: R=6 is fastest here, while R=3 already removes 64.5
 
 ## Full-step Q4 R1/R3 status
 
-The first ABBA attempt used a 15.65 GiB in-memory sidecar at CAP=49152. It reached pressure 4 after sidecar load and more than 600,000 new swapout pages in the first arm, so those timings are invalid and are excluded from this receipt. A file-backed sidecar run was started at CAP=49152. It is valid only if pressure and swap remain clean; otherwise full-step Q4 timing stays blocked on this 32 GB host.
+No valid full-step result is published for this 32 GB host.
+
+- The first ABBA attempt used a 15.65 GiB in-memory sidecar at CAP=49152. It reached pressure 4 after sidecar load and more than 600,000 new swapout pages in the first arm.
+- A file-backed sidecar rerun reduced resident process memory, but still recorded pressure 2 and roughly 100,000 additional swapout pages during the first prefill (about 1.6 GB of swap writes).
+- Both runs were stopped under the coordinator's stability rule before completing an R1/R3 comparison. Their partial logs remain in scratch (`tmp/p003-m6/r3-runtime/`, `tmp/p003-m6/r3-runtime-file/`) and are excluded from this receipt. No full-step timing or parity claim is made on M6.
+
+The isolated transform, prefill-tile and repeated-KV results above ran without the 16.8 GB sidecar and are the M6 evidence for this round.
