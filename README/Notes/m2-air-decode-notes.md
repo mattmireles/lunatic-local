@@ -536,6 +536,8 @@ The Elon Musk algorithm, applied to this seat's work:
 
 **Local or global maximum?** The decision tier at 32K to 100K context is the commercial priority, but this chip (Apple8, no Neural Accelerators) cannot run the accelerator attention path; that work lives on the M1, M4 Max, M5 Ultra and M6 lanes. The lead ruled no kernel work on this chip for decision: the state pass is about 86 percent of a request, not bound by attention reads, and the remaining levers are the shared layout and the state cache, both owned by other lanes. This seat's global maximum is therefore: keep the M2 Air rows honest, ship the exact defaults, and validate the decision tier here when the workspace and host-memory branch is published as a pull request.
 
+**PR 481 at 32K context on this chip.** One 32K-state decision request (30,880 input tokens) with the split-source state cache: the first call took 903 s (hot GPU, fanless, this Mac throttles under sustained load), the identical repeat took 2.99 s, and Q8 over the same state took 18.56 s. Footprint after: 4,400 MB, peak 5,858 MB. The cache turns a 15-minute decision call into a 3-second one on the weakest supported Mac. Rows: [dec8b-32k-481.jsonl](receipts/plan-001/m2-air/dec8b-32k-481.jsonl).
+
 **Am I ratholing?** No. The idle-wake workstream was assigned and is closed. The remaining open items are PR 480 review and the decision branch.
 
 ## Measurement rules for this machine

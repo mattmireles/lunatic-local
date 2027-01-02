@@ -52,6 +52,7 @@ Models: `Qwen3.5-0.8B-Q4_K_M.gguf` (SHA-256 `bd258782e35f7f45…`), `Qwen3.5-4B-
 | `idlewake-spin-unset1`, `idlewake-spin-spin`, `idlewake-spin-unset2` (`.json`, `.txt`), `idlewake-spin-summary.txt`, `idlewake-spin-cost.txt` | The same test with the GPU completion polled instead of waited for, in the order unset, on, unset, plus the first-token and decode cost rows of that setting on the 0.8B and 4B models, on a build of `perf/spinwait-idle-01a2` `947a97f7` |
 | `idlewake-duty-m2air.json`, `idlewake-duty-m2air.txt` | The first-token-after-idle test with a duty-cycled busy core (one core busy 10 or 1 percent of each 10 ms) next to doing nothing and a full busy core (0, 3 and 30 s idle, chat shape) on the stock build of main `596a56ed` |
 | `dec8b-rows-481cacheon.jsonl`, `dec8b-rows-481cacheoff.jsonl` | Decision-8B rows with the split-source state cache on and off (PR 481), Apple M2 Air, state_sees_no_questions layout, Q=1/Q=2/Q=8 and footprint by region |
+| `dec8b-32k-481.jsonl` | One 32K-state decision request, its repeat and Q8, with the split-source state cache (PR 481), Apple M2 Air, 30,880 input tokens |
 | `seq10.txt`, `run_seq10.sh` | The staged build through the server: replies of 128 tokens at positions with short replies on either side, once staged and once with `LUNATIC_ATTN_STAGE=0` |
 
 Sources of the microbenchmarks, which compile with `xcrun clang++ -O2 -std=c++17 -framework Metal -framework Foundation <file>.mm`:
