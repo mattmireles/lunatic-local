@@ -1,0 +1,193 @@
+{
+ "date": "2027-01-02",
+ "chip": "Apple M5 Ultra",
+ "block": 1024,
+ "transform": "normalized-sylvester-walsh-hadamard",
+ "order_forward": "sign then H",
+ "order_embedding_inverse": "H then sign",
+ "gdn_perm": "tiled [rep=3,nk=16,hd=128] -> grouped [nk=16,rep=3,hd=128]",
+ "output_dir_note": "binary .in/.out/sign files live in the --out scratch directory; regenerate with gen_fixture.py",
+ "gguf_sha256": "929560ec9d37cf3cadd4b00cc87b51c570082a628dd830b4692dc0b2ed18dbbe",
+ "signs_files": {
+  "5120": {
+   "f32": {
+    "file": "signs_5120.f32",
+    "sha256": "fe9b385d6df223fb923be087c3fdc8419b57683923c20a17d70950015f5e2c1e"
+   },
+   "f16": {
+    "file": "signs_5120.f16",
+    "sha256": "f099238738e5545b6e46ad4da3bb26c6c47caf4409385c2630cbd8f185097701"
+   }
+  },
+  "6144": {
+   "f32": {
+    "file": "signs_6144.f32",
+    "sha256": "7c57851cabfb5b244c521b9e9fb348323c85a19ab37300846786454159949829"
+   },
+   "f16": {
+    "file": "signs_6144.f16",
+    "sha256": "4db74bc47c03bcbc0a7c59a87e40bd53aff5eabc874c72666f43718fafa4ebbc"
+   }
+  },
+  "17408": {
+   "f32": {
+    "file": "signs_17408.f32",
+    "sha256": "b6430548fe575c3e861fbce0fa0eeb3c9b2914cb0655f4096fa900832ed3e3cf"
+   },
+   "f16": {
+    "file": "signs_17408.f16",
+    "sha256": "96d1b34ecd1ac99f732a05c7ef27b1665892f3dfc13893176e0348bf09e4d408"
+   }
+  }
+ },
+ "synthetic_forward": [
+  {
+   "name": "std_5120_m1_f32",
+   "width": 5120,
+   "rows": 1,
+   "perm": 0,
+   "dtype": "f32",
+   "input": "std_5120_m1_f32.in",
+   "input_sha256": "2884eacda319f935156f0bd5192ccce9141a4ec857517396d6571a046bbb0ad7",
+   "expected": "std_5120_m1_f32.out",
+   "expected_sha256": "788e3ca81d7cf5fc814a951c2b4469f42ed85660a2b8db7b20dd2638fa17a6a1"
+  },
+  {
+   "name": "gdn_6144_perm_m1_f32",
+   "width": 6144,
+   "rows": 1,
+   "perm": 1,
+   "dtype": "f32",
+   "input": "gdn_6144_perm_m1_f32.in",
+   "input_sha256": "98cbd2623efbe7f84bce7592cb6ae822ffd098870a371793caff79076111fe95",
+   "expected": "gdn_6144_perm_m1_f32.out",
+   "expected_sha256": "5855a58632b78d860745415a4ac93b3803e5c8bfbe1b41901b57766eb62b90c9"
+  },
+  {
+   "name": "gdn_6144_plain_m1_f32",
+   "width": 6144,
+   "rows": 1,
+   "perm": 0,
+   "dtype": "f32",
+   "input": "gdn_6144_plain_m1_f32.in",
+   "input_sha256": "43f6bf68e11c6829423c43f37de645f8d8fcfa34fef47bde6922daefa5327dfe",
+   "expected": "gdn_6144_plain_m1_f32.out",
+   "expected_sha256": "1c2e791c4de2a918441bd4eff494f3c48315f56e6893407dd864285028eb1c51"
+  },
+  {
+   "name": "gatef_17408_m1_f32",
+   "width": 17408,
+   "rows": 1,
+   "perm": 0,
+   "dtype": "f32",
+   "input": "gatef_17408_m1_f32.in",
+   "input_sha256": "11a4425a05beff6124553be36477258c0a480e5a6a493209d32adae0b34f7b0a",
+   "expected": "gatef_17408_m1_f32.out",
+   "expected_sha256": "9c0490654d8f86ea3c30ec80c8c906483a64886e3d9d0ceb6c2325ab81fd6d1f"
+  },
+  {
+   "name": "std_5120_m4_f16",
+   "width": 5120,
+   "rows": 4,
+   "perm": 0,
+   "dtype": "f16",
+   "input": "std_5120_m4_f16.in",
+   "input_sha256": "f67c4dcb6e7a4df4af2250ac4d907739bb92633e3d760ed5a2fcb2b64ac3ad5d",
+   "expected": "std_5120_m4_f16.out",
+   "expected_sha256": "7d9ede06ab964e94f3113058458293b951d8c92cbb08d9ba657022fb3837331e"
+  },
+  {
+   "name": "gdn_6144_perm_m4_f16",
+   "width": 6144,
+   "rows": 4,
+   "perm": 1,
+   "dtype": "f16",
+   "input": "gdn_6144_perm_m4_f16.in",
+   "input_sha256": "e1701974bdd63daed6519919cf9480b6d2160887b2059e1bf04eac5fcbe0b9da",
+   "expected": "gdn_6144_perm_m4_f16.out",
+   "expected_sha256": "cdcdab4cf8c7774acbca3f30512fa20d37a857765e348a331119a16a920f725f"
+  },
+  {
+   "name": "gatef_17408_m4_f16",
+   "width": 17408,
+   "rows": 4,
+   "perm": 0,
+   "dtype": "f16",
+   "input": "gatef_17408_m4_f16.in",
+   "input_sha256": "fe9fca6bedec807d5b5885b2edb3ea25c763d96db25e89e4eca29fa025823e87",
+   "expected": "gatef_17408_m4_f16.out",
+   "expected_sha256": "3b760e7c5b9dcf7aa2738694c6ffae845a07afd09df0c3b1a245e97254e6f427"
+  }
+ ],
+ "real_m128": [
+  {
+   "name": "real_std_5120_m128",
+   "label": "std_5120",
+   "width": 5120,
+   "rows": 128,
+   "perm": 0,
+   "input": "xn.f32",
+   "input_sha256": "75a9d540e458c3c823a71b80f32554564b0f73da6d1feba3c2042550076c73a1",
+   "expected": "real_std_5120_m128.out",
+   "expected_sha256": "283bfd5a68463944efab552dd0aba98f776c4e664324b8512e75f0520129d08a",
+   "expected_f16_as_f32_sha256": "8080456799e7a3e3d606f7216c4c925a3cb4da0dc2ab86287b859a27f2c46205"
+  },
+  {
+   "name": "real_gdn_6144_perm_m128",
+   "label": "gdn_6144_perm",
+   "width": 6144,
+   "rows": 128,
+   "perm": 1,
+   "input": "gdn.f32",
+   "input_sha256": "60d1f84b4f06aae334da3812b86de854aed1f11ae132ea1ded3a8563a95aed88",
+   "expected": "real_gdn_6144_perm_m128.out",
+   "expected_sha256": "f76ab225277300f9aa63c722b49ab56f35dc7d9a217d8ec01be2c919e27bc899",
+   "expected_f16_as_f32_sha256": "40e5a32769d47ae3cfa90f948f6fb4ee9047b21ae38bd35f2f738fd333c7bf27"
+  },
+  {
+   "name": "real_gdn_6144_plain_m128",
+   "label": "gdn_6144_plain",
+   "width": 6144,
+   "rows": 128,
+   "perm": 0,
+   "input": "gdn.f32",
+   "input_sha256": "60d1f84b4f06aae334da3812b86de854aed1f11ae132ea1ded3a8563a95aed88",
+   "expected": "real_gdn_6144_plain_m128.out",
+   "expected_sha256": "d587f333a72e6b7f0da2bd69c08b4fcfdeb675dc01614c2b6d7715be5b4724c6",
+   "expected_f16_as_f32_sha256": "900ef47c8199237b07e8b370cf3838cd6a1c82d53e6b735381d1174ac01279db"
+  },
+  {
+   "name": "real_gatef_17408_m128",
+   "label": "gatef_17408",
+   "width": 17408,
+   "rows": 128,
+   "perm": 0,
+   "input": "gatef.f32",
+   "input_sha256": "9d0e9eaea9fe8f08f8d7e20492d96dc35deaa2d315a480267a4111243cee7cbb",
+   "expected": "real_gatef_17408_m128.out",
+   "expected_sha256": "7d7cb2b224c266db5302d2f98204b95b4e25cfe0f424bcab4b6d08e9654b28ad",
+   "expected_f16_as_f32_sha256": "b88852dba49be084235f78af3227fc67a9bd1bbb8b64f84cde3d170bf0bf09b3"
+  }
+ ],
+ "inverse": [
+  {
+   "name": "emb_inv_5120_m1_f32",
+   "width": 5120,
+   "rows": 1,
+   "dtype": "f32",
+   "order": "H then sign",
+   "input": "emb_inv_5120_m1_f32.in",
+   "input_sha256": "416ae5f692f6e6d8d51431d80cd9fbf18d4655ae878c5bde28444a0ae8317e6a",
+   "expected": "emb_inv_5120_m1_f32.out",
+   "expected_sha256": "c7b36db509f3cf52fda1f64dc9b8776ca3cd208605a9031e5eb186312218cf67",
+   "composition": "forward_input(inverse_embedding_row(z)) == z"
+  }
+ ],
+ "rotated_tsv_verified": {
+  "file": "rotated.tsv",
+  "rows": 15,
+  "sha256": "2e31afca9b900e6d78d9bdc4ab35ae92241a5c01ed86567a66f3f8e1c0ea4385"
+ },
+ "common_fixture_sha256sums": "aa7f0a5716e00a4469c7ea4992ee56bc2511eb71d067fd1b0a0c265860c5e783",
+ "real_m128_verified_against_rotated_tsv": true
+}
