@@ -52,8 +52,13 @@ contiguous input and timing is perm-independent.
   28% slower and `pf_n64_seq` 37% slower in the 400-projection GPU sum. The
   extra accumulators/shared tile (occupancy) and extra barriers outweigh the
   halved activation traffic.
-- Per-shape medians, ranges/full raw reps (regenerated after the receipt correction) and
-  wall times are in `results.jsonl`; `summary.json` has the weighted sums.
+- Per-shape medians/ranges and wall times for the primary checked run
+  (`pf_ref` 89.2384 ms GPU / 93.3979 ms wall) are in `results.jsonl`; a
+  follow-up raw-rep rerun is stored separately as `results_raw_rerun.jsonl`
+  and `summary_raw_rerun.json` (all 7 raw reps; `pf_ref` 90.9464 ms GPU /
+  94.0234 ms wall, `pf_n64` 116.183 / 119.741, `pf_n64_seq` 118.890 / 122.057
+  — absolute clock drift, same ordering and conclusion). `run_prefill.py` now
+  writes raw reps for future runs.
 
 ## Reproduce
 

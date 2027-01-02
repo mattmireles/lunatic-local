@@ -1,0 +1,7 @@
+1798884810 Jan  2 02:13:30 2027 /Users/matt/p003-m5/trials/attn-decode/attn-auto/run.jsonl
+1798885100 Jan  2 02:18:20 2027 /Users/matt/p003-m5/trials/attn-decode/attn-chunk2048/run.jsonl
+1798885223 Jan  2 02:20:23 2027 /Users/matt/p003-m5/trials/attn-decode/attn-gdn_fast_off/run.jsonl
+1798885163 Jan  2 02:19:23 2027 /Users/matt/p003-m5/trials/attn-decode/attn-gdn_off/run.jsonl
+1798884888 Jan  2 02:14:48 2027 /Users/matt/p003-m5/trials/attn-decode/attn-off/run.jsonl
+1798885038 Jan  2 02:17:18 2027 /Users/matt/p003-m5/trials/attn-decode/attn-s16/run.jsonl
+1798884976 Jan  2 02:16:16 2027 /Users/matt/p003-m5/trials/attn-decode/attn-s8/run.jsonl

@@ -1,0 +1,64 @@
+{
+ "kv_r3": {
+  "n_reps": 14,
+  "median_gpu_us": 4807.291,
+  "min_gpu_us": 2595.708,
+  "max_gpu_us": 5629.292
+ },
+ "kv_r1_nopref": {
+  "n_reps": 14,
+  "median_gpu_us": 10302.084,
+  "min_gpu_us": 6526.375,
+  "max_gpu_us": 14213.417
+ },
+ "kv_r2": {
+  "n_reps": 7,
+  "median_gpu_us": 4513.042,
+  "min_gpu_us": 4025.875,
+  "max_gpu_us": 5630.542
+ },
+ "kv_r6": {
+  "n_reps": 7,
+  "median_gpu_us": 8584.708,
+  "min_gpu_us": 8440.458,
+  "max_gpu_us": 12031.833
+ },
+ "runs": [
+  {
+   "invocation": 1,
+   "kernel": "kv_r3",
+   "R": 3,
+   "median_gpu_us": 4808.25
+  },
+  {
+   "invocation": 2,
+   "kernel": "kv_r1_nopref",
+   "R": 1,
+   "median_gpu_us": 12832.458
+  },
+  {
+   "invocation": 3,
+   "kernel": "kv_r1_nopref",
+   "R": 1,
+   "median_gpu_us": 6916.417
+  },
+  {
+   "invocation": 4,
+   "kernel": "kv_r3",
+   "R": 3,
+   "median_gpu_us": 4142.458
+  },
+  {
+   "invocation": 5,
+   "kernel": "kv_r2",
+   "R": 2,
+   "median_gpu_us": 4513.042
+  },
+  {
+   "invocation": 6,
+   "kernel": "kv_r6",
+   "R": 6,
+   "median_gpu_us": 8584.708
+  }
+ ]
+}

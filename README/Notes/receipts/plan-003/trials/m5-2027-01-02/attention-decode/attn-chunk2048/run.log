@@ -1,0 +1,15 @@
+lunatic-local: laid out 15.65 GiB of weights in memory in 1.4s, no .qsc written (data/q.gguf)
+engine warm in 3019.7ms
+prefix 4096/32000 1035.4 tok/s, cumulative 4.0s
+prefix 8192/32000 971.0 tok/s, cumulative 8.2s
+prefix 12288/32000 920.4 tok/s, cumulative 12.6s
+prefix 16384/32000 868.5 tok/s, cumulative 17.3s
+prefix 20480/32000 812.6 tok/s, cumulative 22.4s
+prefix 24576/32000 776.3 tok/s, cumulative 27.7s
+prefix 28672/32000 737.5 tok/s, cumulative 33.2s
+/Users/matt/p003-m5/trials/attn-decode/attn-chunk2048/32000/prefix prompt=32000 cached=0 ttft=37948.727ms decode=23.078tok/s
+/Users/matt/p003-m5/trials/attn-decode/attn-chunk2048/32000/cached prompt=32128 cached=32063 ttft=212.916ms decode=22.992tok/s
+completed 32000 with fixed-state replays
+real 58.71
+user 3.02
+sys 15.21

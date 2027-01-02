@@ -4,7 +4,10 @@ Provenance: Apple M5 Ultra (64 GPU cores, 96 GiB, macOS 27.3.0), `xcrun metal`
 32023.928. Branch `plan/003-bonsai-25-metal` at `da2955027869f96c0a67ec3c8834d0d47eeaf5e3`
 (clean coord revision; isolated scratch kernels, no production wiring). Host lock
 `/tmp/qween-gpu.lock` + `heavy.sh --quiet`. Timings were taken before the M5→M6
-rsync transfer started (01:53 PT); the later clean rerun overwrites `results.jsonl`.
+rsync transfer started (01:53 PT). Primary `results.jsonl` is the checked clean
+run. Raw-rep output capture was added after that run, so a follow-up rerun is
+kept separately as `results_raw_rerun.jsonl` / `summary_raw_rerun.json` rather
+than overwriting the checked medians; future runs preserve all 7 raw reps.
 
 ## What is here
 
@@ -96,11 +99,14 @@ Weighted wall sums for the same 256 M=128 transforms: `fw_ref256` 4.323424 ms,
 
 Ranges (min/max over 7 reps) and wall times are in `results.jsonl`. The 17408
 F32 row shows visible clock/cache variability across batches (`fw_ref256`
-12.09–33.52 µs, `fw_f32_vec8` 11.81–25.41 µs across the timed reps; another
-batch measured `vec8` 3.515 ms vs `f16_vec8` 2.982 ms weighted). Robust result:
-`fw_f32_vec8` improves the 257-transform decode sum by ~19% (1.500 → 1.216 ms)
-and the 256-transform M=128 sum by ~25% (3.789 → 2.856 ms); F16 vec8 is not
-consistently faster than F32 vec8 despite half the traffic.
+12.09–33.52 µs, `fw_f32_vec8` 11.81–25.41 µs across the timed reps). A separate
+raw-rep rerun (`results_raw_rerun.jsonl`, all 7 raw reps per shape) measured
+weighted GPU sums M=128: `fw_ref256` 4.474 ms, `fw_f32_shared8` 3.597,
+`fw_f32_vec8` 3.512, `fw_f16_shared8` 3.324, `fw_f16_vec8` 2.959; decode257:
+`fw_ref256` 1.515 ms, `fw_f32_shared8` 1.233, `fw_f32_vec8` 1.264 (warps
+9.819). Robust result across both batches: improved 8-warp layouts cut the
+decode sum ~16–19% and M=128 sum ~21–25%; F16 is not consistently faster than
+F32 vec8 despite half the traffic.
 
 ## Cost of not sharing transforms (decode)
 

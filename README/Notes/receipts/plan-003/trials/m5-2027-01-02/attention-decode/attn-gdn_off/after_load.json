@@ -1,0 +1,13 @@
+{
+  "open_ms": 3072.2733749999998,
+  "memory": {
+    "host_rc": 0,
+    "proc_rc": 0,
+    "pressure_rc": 0,
+    "phys_bytes": 36421939040,
+    "swapouts": 30247681,
+    "pressure": 1,
+    "wired_bytes": 48457564160,
+    "page_size": 16384
+  }
+}

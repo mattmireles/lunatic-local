@@ -1,0 +1,12 @@
+{
+ "inverse_cases": 1,
+ "m128_f32_fw_f32_shared8_ms": 3.5974,
+ "m128_f32_fw_f32_vec8_ms": 3.512,
+ "m128_f32_fw_ref256_ms": 4.4743,
+ "m128_f16_fw_f16_shared8_ms": 3.3241,
+ "m128_f16_fw_f16_vec8_ms": 2.9589,
+ "decode257_fw_ref256_ms": 1.5151,
+ "decode257_fw_f32_shared8_ms": 1.2334,
+ "decode257_fw_f32_vec8_ms": 1.2637,
+ "decode257_fw_f32_warp_ms": 9.8189
+}

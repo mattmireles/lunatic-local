@@ -1,0 +1,243 @@
+{
+ "run_dir": "/Users/matt/p003-m5/trials/attn-decode",
+ "arms": [
+  {
+   "arm": "auto",
+   "config": "LUNATIC_ATTN_NAX=1",
+   "prefill_ms": 38018.246749,
+   "prefix_ms_per_step": 36.337638222222225,
+   "prefix_decode_tps": 27.519675161179066,
+   "prefix_decode_ms": 2289.271208,
+   "cached_tokens": 32063,
+   "cached_ttft_ms": 212.479667,
+   "cached_ms_per_step": 36.53712963492063,
+   "cached_decode_tps": 27.3694187253353,
+   "pressure_max": 1,
+   "swapouts_delta": 0,
+   "wired_bytes_end": 48828071936,
+   "phys_bytes_end": 36767674352,
+   "prefix_logits_sha256": "af0e367d4fc9e738731d13d4d16fa1354080fadb586881813fbc5532f1e4d2cb",
+   "prefix_top1": 262,
+   "cached_logits_sha256": "88d7b3abcc1c5362406ecb844d9b38038dd872c45af7481e518f2dbf590e4201",
+   "cached_top1": 4147,
+   "prefix_vs_auto": {
+    "cosine": 1.0,
+    "max_abs": 0.0,
+    "same_sha": true,
+    "same_top1": true
+   },
+   "prefix_ids_match_auto": true,
+   "cached_vs_auto": {
+    "cosine": 1.0,
+    "max_abs": 0.0,
+    "same_sha": true,
+    "same_top1": true
+   },
+   "cached_ids_match_auto": true
+  },
+  {
+   "arm": "off",
+   "config": "LUNATIC_ATTN_NAX=1; LUNATIC_ATTN_SPLIT=0",
+   "prefill_ms": 38081.697541,
+   "prefix_ms_per_step": 175.38069642857144,
+   "prefix_decode_tps": 5.701881794084888,
+   "prefix_decode_ms": 11048.983875,
+   "cached_tokens": 32063,
+   "cached_ttft_ms": 210.35554100000002,
+   "cached_ms_per_step": 175.76367526984126,
+   "cached_decode_tps": 5.689457724781583,
+   "pressure_max": 1,
+   "swapouts_delta": 0,
+   "wired_bytes_end": 49058906112,
+   "phys_bytes_end": 36760989728,
+   "prefix_logits_sha256": "af0e367d4fc9e738731d13d4d16fa1354080fadb586881813fbc5532f1e4d2cb",
+   "prefix_top1": 262,
+   "cached_logits_sha256": "8e7010823254ce80071977bdff81e37382cf7e8689a06d5094eb5daf6bc55081",
+   "cached_top1": 4147,
+   "prefix_vs_auto": {
+    "cosine": 1.0,
+    "max_abs": 0.0,
+    "same_sha": true,
+    "same_top1": true
+   },
+   "prefix_ids_match_auto": true,
+   "cached_vs_auto": {
+    "cosine": 0.9999946299274851,
+    "max_abs": 0.0646829605102539,
+    "same_sha": false,
+    "same_top1": true
+   },
+   "cached_ids_match_auto": true
+  },
+  {
+   "arm": "s8",
+   "config": "LUNATIC_ATTN_NAX=1; LUNATIC_ATTN_SPLIT=8",
+   "prefill_ms": 37629.372501,
+   "prefix_ms_per_step": 44.48318517460317,
+   "prefix_decode_tps": 22.480404586021663,
+   "prefix_decode_ms": 2802.440666,
+   "cached_tokens": 32063,
+   "cached_ttft_ms": 209.059875,
+   "cached_ms_per_step": 45.1118888888889,
+   "cached_decode_tps": 22.16710549325504,
+   "pressure_max": 1,
+   "swapouts_delta": 0,
+   "wired_bytes_end": 48526999552,
+   "phys_bytes_end": 36767739936,
+   "prefix_logits_sha256": "af0e367d4fc9e738731d13d4d16fa1354080fadb586881813fbc5532f1e4d2cb",
+   "prefix_top1": 262,
+   "cached_logits_sha256": "20a865acd9a926894b996d9af876dbe782de68ea38f5ad90d3130f871c33ed67",
+   "cached_top1": 4147,
+   "prefix_vs_auto": {
+    "cosine": 1.0,
+    "max_abs": 0.0,
+    "same_sha": true,
+    "same_top1": true
+   },
+   "prefix_ids_match_auto": false,
+   "cached_vs_auto": {
+    "cosine": 0.9999584674476297,
+    "max_abs": 0.20903706550598145,
+    "same_sha": false,
+    "same_top1": true
+   },
+   "cached_ids_match_auto": true
+  },
+  {
+   "arm": "s16",
+   "config": "LUNATIC_ATTN_NAX=1; LUNATIC_ATTN_SPLIT=16",
+   "prefill_ms": 37837.765834000005,
+   "prefix_ms_per_step": 43.468803571428566,
+   "prefix_decode_tps": 23.005003999173464,
+   "prefix_decode_ms": 2738.534625,
+   "cached_tokens": 32063,
+   "cached_ttft_ms": 211.210375,
+   "cached_ms_per_step": 43.87971163492064,
+   "cached_decode_tps": 22.789575472145387,
+   "pressure_max": 1,
+   "swapouts_delta": 0,
+   "wired_bytes_end": 48987815936,
+   "phys_bytes_end": 36767608792,
+   "prefix_logits_sha256": "af0e367d4fc9e738731d13d4d16fa1354080fadb586881813fbc5532f1e4d2cb",
+   "prefix_top1": 262,
+   "cached_logits_sha256": "6f577e6e4274891671c672bbdf1c1ca3e04bfbff53cb05d612c488a5b334a1f6",
+   "cached_top1": 4147,
+   "prefix_vs_auto": {
+    "cosine": 1.0,
+    "max_abs": 0.0,
+    "same_sha": true,
+    "same_top1": true
+   },
+   "prefix_ids_match_auto": true,
+   "cached_vs_auto": {
+    "cosine": 0.999994436643574,
+    "max_abs": 0.0693960189819336,
+    "same_sha": false,
+    "same_top1": true
+   },
+   "cached_ids_match_auto": true
+  },
+  {
+   "arm": "chunk2048",
+   "config": "LUNATIC_ATTN_NAX=1; LUNATIC_ATTN_SPLIT_CHUNK=2048",
+   "prefill_ms": 37948.726708999995,
+   "prefix_ms_per_step": 43.331685841269845,
+   "prefix_decode_tps": 23.0778004729182,
+   "prefix_decode_ms": 2729.896208,
+   "cached_tokens": 32063,
+   "cached_ttft_ms": 212.915959,
+   "cached_ms_per_step": 43.493893523809525,
+   "cached_decode_tps": 22.991733298206054,
+   "pressure_max": 1,
+   "swapouts_delta": 0,
+   "wired_bytes_end": 48532258816,
+   "phys_bytes_end": 36767281112,
+   "prefix_logits_sha256": "af0e367d4fc9e738731d13d4d16fa1354080fadb586881813fbc5532f1e4d2cb",
+   "prefix_top1": 262,
+   "cached_logits_sha256": "6f577e6e4274891671c672bbdf1c1ca3e04bfbff53cb05d612c488a5b334a1f6",
+   "cached_top1": 4147,
+   "prefix_vs_auto": {
+    "cosine": 1.0,
+    "max_abs": 0.0,
+    "same_sha": true,
+    "same_top1": true
+   },
+   "prefix_ids_match_auto": true,
+   "cached_vs_auto": {
+    "cosine": 0.999994436643574,
+    "max_abs": 0.0693960189819336,
+    "same_sha": false,
+    "same_top1": true
+   },
+   "cached_ids_match_auto": true
+  },
+  {
+   "arm": "gdn_off",
+   "config": "LUNATIC_ATTN_NAX=1; LUNATIC_GDN_NAX=0",
+   "prefill_ms": 39727.120125,
+   "prefix_ms_per_step": 36.10426653968254,
+   "prefix_decode_tps": 27.69755754215061,
+   "prefix_decode_ms": 2274.568792,
+   "cached_tokens": 32063,
+   "cached_ttft_ms": 217.30925000000002,
+   "cached_ms_per_step": 36.072876333333326,
+   "cached_decode_tps": 27.721659641428282,
+   "pressure_max": 1,
+   "swapouts_delta": 0,
+   "wired_bytes_end": 48572284928,
+   "phys_bytes_end": 36959891368,
+   "prefix_logits_sha256": "19d00337289022c5e5e47553bd05a8bf4f203fa9fea7f4b838fb764baf74aad7",
+   "prefix_top1": 262,
+   "cached_logits_sha256": "6fe66dd26073caf1285f7d40a2cd2c9c98c6dd93f648c2f08f451d7526898840",
+   "cached_top1": 4147,
+   "prefix_vs_auto": {
+    "cosine": 0.9999928398707156,
+    "max_abs": 0.03593564033508301,
+    "same_sha": false,
+    "same_top1": true
+   },
+   "prefix_ids_match_auto": true,
+   "cached_vs_auto": {
+    "cosine": 0.9999944429930393,
+    "max_abs": 0.06885433197021484,
+    "same_sha": false,
+    "same_top1": true
+   },
+   "cached_ids_match_auto": true
+  },
+  {
+   "arm": "gdn_fast_off",
+   "config": "LUNATIC_ATTN_NAX=1; LUNATIC_GDN_FAST=0",
+   "prefill_ms": 37889.177834,
+   "prefix_ms_per_step": 35.79483863492064,
+   "prefix_decode_tps": 27.936988631216305,
+   "prefix_decode_ms": 2255.074834,
+   "cached_tokens": 32063,
+   "cached_ttft_ms": 210.612417,
+   "cached_ms_per_step": 35.80339087301587,
+   "cached_decode_tps": 27.930315414724454,
+   "pressure_max": 1,
+   "swapouts_delta": 0,
+   "wired_bytes_end": 48393961472,
+   "phys_bytes_end": 36767412232,
+   "prefix_logits_sha256": "30bf8a0ac1d4d64dc9bd9237eb3fe6b2c7d4325795f6e9b95fcc75222ee2575c",
+   "prefix_top1": 262,
+   "cached_logits_sha256": "848df62cf25367113f1f909c33dbeead086a19dc715363a47cdee7aee4ce6b56",
+   "cached_top1": 4147,
+   "prefix_vs_auto": {
+    "cosine": 0.9999928986510133,
+    "max_abs": 0.03854703903198242,
+    "same_sha": false,
+    "same_top1": true
+   },
+   "prefix_ids_match_auto": true,
+   "cached_vs_auto": {
+    "cosine": 0.9999934927943217,
+    "max_abs": 0.07953828573226929,
+    "same_sha": false,
+    "same_top1": true
+   },
+   "cached_ids_match_auto": true
+  }
+ ]
+}

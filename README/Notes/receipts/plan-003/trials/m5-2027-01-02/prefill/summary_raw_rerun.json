@@ -1,0 +1,17 @@
+{
+ "pf_ref": {
+  "count": 400,
+  "sum_gpu_ms": 90.9464,
+  "sum_wall_ms": 94.0234
+ },
+ "pf_n64": {
+  "count": 400,
+  "sum_gpu_ms": 116.183,
+  "sum_wall_ms": 119.7411
+ },
+ "pf_n64_seq": {
+  "count": 400,
+  "sum_gpu_ms": 118.89,
+  "sum_wall_ms": 122.0573
+ }
+}
