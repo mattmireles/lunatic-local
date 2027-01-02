@@ -123,7 +123,7 @@ Setup: Nemotron-3.5-Decision-8B Q4_K_M, one 32K-token state, Q=1, the NAX accele
 
 | Bucket | Method | Delta vs stock | Share of request | Headroom vs 95.4 TFLOPS f16 peak | Gate (25% share and 1.5x headroom) | Status |
 |---|---|---:|---:|---|---|---|
-| Dense multiplies | roofline ablation on the tile path (`ND_ABLATE`); accelerator-path figure derived as about 19 s of 55.5 s | about 19 s | 18% on the tile path (about 106.6 s request); about 35% on the accelerator path | not measured against the f16 peak for this bucket | passes share on the accelerator path (35%) but headroom is unmeasured, so the joint gate is not shown to pass; the dense-tile lane (#1515) found 1.011x on a 4B 32K request with exact outputs | open question, not opened |
+| Dense multiplies | roofline ablation on the tile path (`ND_ABLATE`); accelerator-path figure derived as about 19 s of 55.5 s | about 19 s | 18% on the tile path (about 106.6 s request); about 35% on the accelerator path | about 3.7x (achieved about 25.6 TFLOPS, derived: 2 x 7.416e9 block params x 32,768 tokens = 4.86e14 FLOPs over 19 s; 95.4 / 25.6) | passes the joint gate on the accelerator path (35% share, 3.7x headroom); the dense-tile lane (#1515) found 1.011x on a 4B 32K request with exact outputs | open, passes the gate; kernel decision with plan lane (#1536) |
 | QK^T score matmul | `noscore`, five pairs | about -13.7 s | 24.0% median (22.4 to 25.1) | about 4x (22 to 23 TFLOPS, derived from FLOPs) | fails share (24.0 < 25) | closed, not opened |
 | PV matmul | `nopv`, one pair | about -6.8 s | about 12% | about 2.2x (43 TFLOPS, derived) | fails share | closed |
 | K/V operand staging | row stride 0 (`kvconst`), three pairs | 12.2%, 12.8%, 12.0% | 12.2% median | not applicable | fails share; overlaps QK and PV | closed |
@@ -137,6 +137,15 @@ Split at 32K, stock tile path, from the roofline receipt (`README/Notes/receipts
 
 Split at 32K, accelerator path (PR 476 default, NAX): attention is the largest share of the request through its QK^T score matmul (24%) and PV (12%), and the dense multiplies (about 35%) are now the largest single bucket. Staging, barriers and softmax together are under 16%, and the residual (about 23%) is not attributed.
 
-Verdict: no attention bucket clears the joint gate (share at least 25% and headroom at least 1.5x). The closest, QK^T, is at 24.0% median and is not opened. The dense multiplies are the one bucket whose share on the accelerator path (about 35%) clears 25%; their headroom against the f16 peak was never measured for this path, so the joint gate is open for them and is recorded here rather than closed by assertion. The residual is the only open question, and at about 23% it cannot pass the gate as a single bucket. Track B is closed per plan-lane #1532 and #1533.
+Verdict: no attention bucket clears the joint gate (share at least 25% and headroom at least 1.5x). The closest, QK^T, is at 24.0% median and is not opened. The dense multiplies are the one bucket that passes the joint gate on the accelerator path: about 35% share and about 3.7x headroom (derived achieved rate about 25.6 TFLOPS; the plan-lane close threshold was 63 TFLOPS, under 1.5x). Both numbers are derived from a subtracted 19 s and the block parameter count, not counter-measured. The residual (about 23%) cannot pass the gate as a single bucket. Track B attention stays closed per plan-lane #1532 and #1533.
+
+Dense arm, 32K Q=1, accelerator attention on (`LUNATIC_DEC_ATTN` default), `pr476` binary, 3 alternating pairs, under the GPU lock (`tmp/f16arm/timing.log`). On M5 Ultra the default already reads 16-bit weight copies (`decision_f16_copies`), so `LUNATIC_DEC_F16=1` equals default here; the informative arm is `LUNATIC_DEC_F16=0` (quantized kernel) against default (copies):
+
+| Arm | Totals (s) | Mean |
+|---|---|---:|
+| default (16-bit copies) | 92.03 (pair 1, cold outlier, excluded), 55.23, 55.81 | 55.5 |
+| `LUNATIC_DEC_F16=0` (quantized) | 55.92, 57.09, 56.78 | 56.6 |
+
+The copies are about 1.9% faster on the mean, with non-overlapping ranges on three pairs. Answers are identical in all six runs. This arm does not separate the one-time dequantizing dispatch from the 16-bit matmul, since both sit inside the timed copy path. What it does show: neither dense path is near peak (both about 25 to 27 TFLOPS equivalent), and dequantization is not the dominant cost. Any dense kernel work targets the matmul structure, and that call belongs to the plan lane.
 
 Default decision for 32K: the accelerator attention default (PR 476, head `93afdaab`, paired gate 121.7 s to 62.5 s, about 1.95x at 32K, 0 flips in the frozen set) is the shipped tier. The state cache (#466) is the other lever that has landed. Stand down on decision kernels until the maintainer merges PR 476 or a new measurement changes a bucket's share.
