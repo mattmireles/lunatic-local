@@ -1,0 +1,25 @@
+{
+  "project_sha": "90d744430f25f92266014714623e1c467330359766f662d214ae53a90edd7e72",
+  "runner_sha": "aee7d6aaf88e878e805b1f19d1d9cf0267574115918234a6771407f261c1ca67",
+  "gguf_sha": "929560ec9d37cf3cadd4b00cc87b51c570082a628dd830b4692dc0b2ed18dbbe",
+  "manifest_sha": "9cb932e4faa46ab6f18f81bd87ca0b062b12419e9199b2d57c6c0829241a6034",
+  "order": [
+    "a0",
+    "b1",
+    "c1",
+    "d0"
+  ],
+  "projections": 401,
+  "limit": 0.002,
+  "weighted_ms": {
+    "a0": 62.08700656536,
+    "b1": 69.908521524048,
+    "c1": 77.069879509968,
+    "d0": 51.673324498448
+  },
+  "failed": [],
+  "off_ms": 56.880165531904,
+  "on_ms": 73.489200517008,
+  "off_over_on": 0.773993527371956,
+  "identical_across_modes": []
+}

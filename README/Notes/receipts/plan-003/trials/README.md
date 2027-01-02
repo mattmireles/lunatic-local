@@ -1,6 +1,6 @@
 # Plan 003 cross-Mac trials
 
-[Plan and owners](../../../../Plans/003-prism-bonsai-25-metal-plan.md) · [Original measurements](../../../bonsai-25-metal-benchmarks.md) · [Reproduction](../README.md)
+[Five-Mac results](results.md) · [Plan and owners](../../../../Plans/003-prism-bonsai-25-metal-plan.md) · [Original measurements](../../../bonsai-25-metal-benchmarks.md) · [Reproduction](../README.md)
 
 ## Handoff on 2027-01-02 PT
 
@@ -38,3 +38,4 @@ Identical prompt IDs produced different low bits on different chips. The origina
 1. In a copy of the shared directory run `shasum -a 256 -c /path/to/trials/common.sha256`. Then run `python3 -B /path/to/trials/verify_fixture.py . /path/to/bonsai.gguf` with NumPy and the [verified checkpoint](../fetch.py). The checker recomputes all 15 post-rotation digests from the raw activations and GGUF signs.
 2. For regeneration, capture `evidence/q/32000/{xn,gdn,gatef}.f32` and `fixture_ids.json` from the M2 run. Use [inputs.py](../inputs.py) for the short and suffix files. For `rotated.tsv`, take the Prism rows from the [M2 kernel log](../m2-ultra/evidence/kernels.jsonl) in order, with tab-separated fields `m k n name input_sha` and one newline per row. If a recapture differs, publish its new hashes and use the same copy on both machines.
 3. [kernels.py](../kernels.py) reads the three arrays at `evidence/q/32000/`. Run in fresh scratch. Test the 6,144-wide grouped permutation before signs for GDN output, and omit it for attention output. Use block-1024 signed transforms with division by 32. Round M=128 inputs to FP16 and widen back to FP32. Compare the eight M=1 and seven M=128 input hashes separately. An unfused dot timing with CPU-rotated inputs does not establish GPU fusion parity.
+4. To export the paired M=1 inputs, add `--decode-out /fresh/path` to step 1. From that new directory run `shasum -a 256 -c /path/to/trials/decode.sha256`. The [four hashes](decode.sha256) identify three rotated FP32 rows and the eight representative matrices in `shapes.json`. Offsets are absolute bytes in the pinned GGUF. Counts weight the eight timings to 401 projections. Report all eight errors and times, include the LM head, and charge GPU transforms separately. Reordering the bytes also requires a load-time and memory measurement.
