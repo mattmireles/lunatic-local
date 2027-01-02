@@ -123,20 +123,20 @@ Setup: Nemotron-3.5-Decision-8B Q4_K_M, one 32K-token state, Q=1, the NAX accele
 
 | Bucket | Method | Delta vs stock | Share of request | Headroom vs 95.4 TFLOPS f16 peak | Gate (25% share and 1.5x headroom) | Status |
 |---|---|---:|---:|---|---|---|
-| Dense multiplies | roofline ablation (`ND_ABLATE`) | about -19 s | about 35% | n/a | fails share at 32K on the accelerator path | closed |
+| Dense multiplies | roofline ablation on the tile path (`ND_ABLATE`); accelerator-path figure derived as about 19 s of 55.5 s | about 19 s | 18% on the tile path (about 106.6 s request); about 35% on the accelerator path | not measured against the f16 peak for this bucket | passes share on the accelerator path (35%) but headroom is unmeasured, so the joint gate is not shown to pass; the dense-tile lane (#1515) found 1.011x on a 4B 32K request with exact outputs | open question, not opened |
 | QK^T score matmul | `noscore`, five pairs | about -13.7 s | 24.0% median (22.4 to 25.1) | about 4x (22 to 23 TFLOPS, derived from FLOPs) | fails share (24.0 < 25) | closed, not opened |
 | PV matmul | `nopv`, one pair | about -6.8 s | about 12% | about 2.2x (43 TFLOPS, derived) | fails share | closed |
 | K/V operand staging | row stride 0 (`kvconst`), three pairs | 12.2%, 12.8%, 12.0% | 12.2% median | not applicable | fails share; overlaps QK and PV | closed |
 | In-loop threadgroup barriers | `nobars`, one run | about -1.9 s | about 3% | not applicable | fails share | closed |
 | Softmax exponentials | `noexp` | about 0 | about 0% | not applicable | fails share | closed |
-| Activation quantization | roofline ablation | about 0.6 s of 6.4 s at 8K | under 1% | not applicable | fails share | closed |
+| Activation quantization | roofline ablation at 8K (removed: 6.50 s; full: 6.41 s) | none measurable | under 1% | not applicable | fails share | closed |
 | Other elementwise ops | roofline ablation | about 0 | under 1% | not applicable | fails share | closed |
 | Unattributed residual | stock minus the buckets above | about 13 s | about 23% | not applicable | below 25% even if treated as one bucket | closed, not ablated |
 
 Split at 32K, stock tile path, from the roofline receipt (`README/Notes/receipts/plan-001/decision-long-context/roofline_32768/`): full request about 106.6 s on that run; attention 81% (removed 20.27 s), dense multiplies 18% (removed 87.38 s), quantization 0.9%, other ops 0.9%, host gaps about 1%.
 
-Split at 32K, accelerator path (PR 476 default, NAX): attention is the only bucket that passes the share gate. Its largest component is the QK^T score matmul (24%), then PV (12%). Staging, barriers and softmax together are under 16%, and the residual (about 23%) is not attributed.
+Split at 32K, accelerator path (PR 476 default, NAX): attention is the largest share of the request through its QK^T score matmul (24%) and PV (12%), and the dense multiplies (about 35%) are now the largest single bucket. Staging, barriers and softmax together are under 16%, and the residual (about 23%) is not attributed.
 
-Verdict: no Track B bucket clears the joint gate (share at least 25% and headroom at least 1.5x). The closest, QK^T, is at 24.0% median and is not opened. The residual is the only open question, and at about 23% it cannot pass the gate as a single bucket. Track B is closed per plan-lane #1532 and #1533.
+Verdict: no attention bucket clears the joint gate (share at least 25% and headroom at least 1.5x). The closest, QK^T, is at 24.0% median and is not opened. The dense multiplies are the one bucket whose share on the accelerator path (about 35%) clears 25%; their headroom against the f16 peak was never measured for this path, so the joint gate is open for them and is recorded here rather than closed by assertion. The residual is the only open question, and at about 23% it cannot pass the gate as a single bucket. Track B is closed per plan-lane #1532 and #1533.
 
 Default decision for 32K: the accelerator attention default (PR 476, head `93afdaab`, paired gate 121.7 s to 62.5 s, about 1.95x at 32K, 0 flips in the frozen set) is the shipped tier. The state cache (#466) is the other lever that has landed. Stand down on decision kernels until the maintainer merges PR 476 or a new measurement changes a bucket's share.
