@@ -1,0 +1,2 @@
+{"state_target":32000,"ctx":36864,"arm":"off-32k","total_s":963.873,"prompt_tokens":null,"answers":{"is_duplicate":{"type":"noul","noul":0.998941}}}
+{"state_target":32000,"ctx":36864,"arm":"default-32k","total_s":745.789,"prompt_tokens":null,"answers":{"is_duplicate":{"type":"noul","noul":0.998941}}}
