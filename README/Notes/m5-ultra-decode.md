@@ -301,3 +301,14 @@ generated tokens the text was identical for both, but TTFT did not improve:
 The larger threadgroups did not beat the 16-query baseline (32-query is slower,
 64-query flat), so this is not a >=1.5x headroom bucket and the exact-tile lane
 was closed without merging.
+
+### Dense 128-token trunk tile follow-up (2027-01-01)
+
+The direct NAX dense path was extended from a 64x64 to a 64x128 token tile, and
+the F16 weight-copy trunk was allowed to use it (`LUNATIC_PF_TRUNK_BN=128`).
+Both the copy path and the quantized path are bit-exact on Qwen3.5-4B at 32K:
+logits `cos=1.000000000`, `max_abs=0.000000`, identical argmax and 128/128
+free-running tokens. The TTFT gain is only `8.052 s -> 7.965 s` (`1.011x`), so
+the lane is closed under the 1.5x headroom rule. The Priority 2 roofline split
+measured dense multiplies at 18% of the 32K decision pass, below the 25%
+share gate, so no kernel work is taken there.
