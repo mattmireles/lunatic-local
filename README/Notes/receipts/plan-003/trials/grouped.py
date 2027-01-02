@@ -22,6 +22,13 @@ PROMPTS = {
     256000: "13981a34995184a26ec825a55d5ca100f5f8d53e538221d07fc95164eaa181f6",
 }
 ARMS = ("attn-r1a", "attn-r3b", "attn-r3c", "attn-r1d")
+LONG = ("controls_r3_long", "50b9690a5f9b7f2deffbcceccc2090b6022fc797edcd0f143628f13d48280429")
+CONTROLS = {
+    32000: ("controls_r3", "ebfe33f7b251efc5088455fe04a97f13e6857cb5f195b95559ec1f101a4bf172"),
+    64000: ("controls_r3_64", "557a4697edffbc91e0cdfc6c68178247fd864815c2afbd1b88790a5c77b842ce"),
+    128000: LONG,
+    256000: LONG,
+}
 
 
 def check(ok, where):
@@ -45,12 +52,14 @@ def verify(folder, raw=None):
           and hashes["suffix.json"] == "f4e1e2a10e36350ef30a38fcd5577ba4f5befb6f8947ac21112ecbf78110e231", "inputs")
     n = load(folder / ARMS[0] / "run.jsonl")["n"]
     prompt = "short.json" if n == 32000 else f"prompt{n//1000}k.json"
-    check(hashes[prompt] == PROMPTS[n], prompt)
+    exe, binary = CONTROLS[n]
+    check(hashes[exe] == binary and hashes[prompt] == PROMPTS[n], prompt)
     prism = next(x["ms"] for x in load(M5 / "summary.json")["b"]["rows"] if x["ctx"] == n)
     cap = load(folder / ARMS[0] / "info.json")["ctx"]
-    check(n + 191 <= cap <= 262144 and positive(prism), "capacity")
+    check(cap == (65536 if n == 64000 else 262144) and positive(prism), "capacity")
     rows, splits, logits, ids = [], {}, {}, {}
     frozen_ids_match = True
+    initial_swaps = load(folder / ARMS[0] / "info.json")["before"]["swapouts"]
     for arm in ARMS:
         path = folder / arm
         out = path / str(n)
@@ -61,13 +70,16 @@ def verify(folder, raw=None):
         check(info["gpu"] == "Apple M5 Ultra" and info["ctx"] == cap and info["sidecar_in_memory"]
               and run["n"] == n and run["incremental_from"] == 0, path)
         samples = [info["before"], info["after_sidecar"], load(path / "after_load.json")["memory"]]
-        cursor = 0
+        cursor, prefill = 0, 0.0
         for line in (path / "chunks.jsonl").read_text().splitlines():
             chunk = json.loads(line)
-            check(chunk["from"] == cursor < chunk["to"] and positive(chunk["wall_ms"]), path)
+            check(chunk["from"] == cursor < n and chunk["to"] == min(n, cursor + 4096)
+                  and bool(chunk.get("head")) == (chunk["to"] == n) and positive(chunk["wall_ms"]), path)
+            prefill += chunk["wall_ms"]
             samples.append(chunk["memory"])
             cursor = chunk["to"]
-        check(cursor == n and math.isclose(run["cumulative_prefill_ms"], run["prefix"]["ttft_ms"]), path)
+        check(cursor == n and math.isclose(prefill, run["cumulative_prefill_ms"])
+              and math.isclose(prefill, run["prefix"]["ttft_ms"]), path)
         row = {}
         for k, length, hit in [("prefix", n, 0), ("cached", n + 128, n + 63)]:
             x = load(out / f"{k}.json")
@@ -93,7 +105,7 @@ def verify(folder, raw=None):
                 check(all(map(math.isfinite, scores))
                       and scores.index(max(scores)) == x["generated"][0], raw / key)
         check(all(s["host_rc"] == s["proc_rc"] == s["pressure_rc"] == 0 and s["pressure"] == 1
-                  and s["swapouts"] == samples[0]["swapouts"] for s in samples), f"{arm} pressure")
+                  and s["swapouts"] == initial_swaps for s in samples), f"{arm} pressure")
         replay = load(out / "replay.json")
         splits[arm] = replay["split"]
         check(replay["pos"] == n and 1 < replay["split"] <= 32 and (n > 64000 or replay["split"] == 32)
@@ -108,6 +120,7 @@ def verify(folder, raw=None):
             row[k] = median(d[k] for d in draws[4:])
         rows.append(row)
 
+    check(len(set(splits.values())) == 1, "split changed within the comparison")
     # Matched Q4 denominator in each arm. Remaining budget includes the FWHT.
     result = dict(n=n, ctx=cap, split=splits, raw_checked=bool(raw), prism_ms=prism,
                   frozen_q4_ids_match=frozen_ids_match)
